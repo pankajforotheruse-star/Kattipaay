@@ -132,6 +132,7 @@ func _ready() -> void:
 	_make_coin_visual()
 	_make_result_visual()
 	_make_phase_hud()
+	_make_territory_signs()
 	_make_pause_menu()
 	# Delay ground graph sampling until the physics bodies are registered.
 	call_deferred("_begin_navigation")
@@ -574,13 +575,14 @@ func _human_strike_visible() -> void:
 func _advance_phase() -> void:
 	if phase == "RESULT":
 		return
-	if draw_controller != null and draw_controller.current != null:
-		draw_controller._end_stroke()
+	_reset_match_input()
 	five_second_warned = false
 	drawing_mode = false
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if phase == "DRAWING":
 		phase = "MEETING"
+		coin_panel.show()
+		coin_face_label.text = "?"
 		phase_left = configured_meeting_seconds
 		walker.global_position = Vector3(-2, 0.85, 0)
 		cpu_body.global_position = Vector3(2, 0.85, 0)
@@ -595,8 +597,9 @@ func _advance_phase() -> void:
 		_animate_coin_flip()
 		if coin_call < 0:
 			coin_call = rng.randi_range(0, 1)
+			_set_feedback("No call made — randomly assigned %s" % ("HEADS" if coin_call == 0 else "TAILS"))
 		first_searcher = ChalkMatchRules.first_searcher(coin_face, coin_call)
-		message = "Coin %s — first search goes to %s" % ["heads" if coin_face == 0 else "tails", "you" if first_searcher == HUMAN_ID else "the CPU"]
+		message = "Call: %s | Toss: %s | First search: %s" % ["HEADS" if coin_call == 0 else "TAILS", "HEADS" if coin_face == 0 else "TAILS", "you" if first_searcher == HUMAN_ID else "CPU"]
 		search_number = 1
 		_begin_search(first_searcher)
 	elif phase == "SEARCHING" and search_number == 1:
@@ -688,9 +691,9 @@ func _update_hud() -> void:
 		interaction_hint.text = hint_feedback if rejecting else _phase_hint()
 		interaction_hint.add_theme_color_override("font_color", Color(1.0, 0.72, 0.55) if rejecting else Color(0.96, 0.90, 0.75))
 	_update_mobile_buttons()
-	info.add_theme_font_size_override("font_size", 16)
+	info.add_theme_font_size_override("font_size", 20)
 	info.text = "%s\n%s" % [
-		"YOU SEARCH" if phase == "SEARCHING" and searcher == HUMAN_ID else "CPU SEARCHES" if phase == "SEARCHING" else "RESULT" if phase == "RESULT" else "DRAW / MEET",
+		"YOU SEARCH" if phase == "SEARCHING" and searcher == HUMAN_ID else "CPU SEARCHES" if phase == "SEARCHING" else "RESULT" if phase == "RESULT" else "COIN MEETING" if phase == "MEETING" else "DRAWING",
 		message]
 
 ## One hint line per phase, naming only the controls that actually act now.
@@ -1453,3 +1456,21 @@ func _make_readiness_panel() -> void:
 	leave.text = "MAIN MENU"
 	leave.pressed.connect(_return_to_menu)
 	stack.add_child(leave)
+
+func _make_territory_signs() -> void:
+	for side in [-1, 1]:
+		var sign := Label3D.new()
+		sign.text = "YOUR TERRITORY" if side < 0 else "CPU TERRITORY"
+		sign.position = Vector3(side * 5.0, 3.2, 0.0)
+		sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sign.font_size = 64
+		sign.pixel_size = 0.012
+		sign.modulate = Color(0.55, 0.85, 1.0) if side < 0 else Color(1.0, 0.65, 0.4)
+		add_child(sign)
+	var meeting := Label3D.new()
+	meeting.text = "COIN MEETING"
+	meeting.position = Vector3(0, 3.5, 0)
+	meeting.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	meeting.font_size = 56
+	meeting.pixel_size = 0.01
+	add_child(meeting)
