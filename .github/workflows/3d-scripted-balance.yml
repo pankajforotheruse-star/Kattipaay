@@ -1,5 +1,8 @@
-name: 3D Scripted Balance Study (manual, 100+ full matches per difficulty)
+name: 3D Scripted Balance Study (100+ full matches per difficulty)
 on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['.github/workflows/3d-scripted-balance.yml']
   workflow_dispatch:
     inputs:
       rounds:
@@ -28,10 +31,10 @@ jobs:
           chmod +x Godot_v4.4-stable_linux.x86_64
       - name: Import 3D assets
         run: |
-          ./Godot_v4.4-stable_linux.x86_64 --headless --editor --path . --quit
+          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import
       - name: Run full-clock seeded 3D scripted matches
         env:
-          ROUNDS: ${{ inputs.rounds }}
+          ROUNDS: ${{ inputs.rounds || '100' }}
           DIFFICULTY: ${{ matrix.difficulty }}
         run: |
           set -euo pipefail

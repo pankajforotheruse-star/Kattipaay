@@ -135,7 +135,7 @@ func _movement(frame: int, profile: int) -> Vector2:
 		_: return Vector2(0.9, -0.25)
 
 func _scripted_surface_mark(game: Node3D, mark_index: int) -> bool:
-	var eye: Vector3 = game.walker.global_position + Vector3(0, 1.45, 0)
+	var eye: Vector3 = game.walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var offset := Vector3(0.35 + float(mark_index % 3) * 0.25, -2.3, -1.1)
 	var query := PhysicsRayQueryParameters3D.create(eye, eye + offset)
 	query.exclude = [game.walker.get_rid()]
@@ -147,12 +147,14 @@ func _scripted_surface_mark(game: Node3D, mark_index: int) -> bool:
 		return false
 	var point: Vector3 = hit["position"]
 	var normal: Vector3 = hit["normal"]
-	if not Territory3D.can_draw(1, point) or eye.distance_to(point) > 8.5:
+	if not DrawController3D.physical_reject_reason(hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
 		return false
 	var second_origin := point + Vector3(0.34, 0.0, 0.0) + normal * 0.35
 	var second_query := PhysicsRayQueryParameters3D.create(second_origin, second_origin - normal * 0.7)
 	var second_hit := game.get_world_3d().direct_space_state.intersect_ray(second_query)
 	if second_hit.is_empty() or second_hit.get("collider") != surface:
+		return false
+	if not DrawController3D.physical_reject_reason(second_hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
 		return false
 	var stroke := ChalkStroke3D.new()
 	stroke.stroke_id = 500000 + mark_index

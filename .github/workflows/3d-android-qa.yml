@@ -1,5 +1,8 @@
-name: 3D Android QA APK (manual)
+name: 3D Android QA APK
 on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['.github/workflows/3d-android-qa.yml']
   workflow_dispatch:
     inputs:
       quality:
@@ -49,7 +52,7 @@ jobs:
       - name: Export 3D Android QA debug APK (not a release build)
         env:
           GODOT_BIN: ./Godot_v4.4-stable_linux.x86_64
-          QUALITY: ${{ inputs.quality }}
+          QUALITY: ${{ inputs.quality || 'balanced' }}
         run: |
           set -euo pipefail
           bash scripts/android_3d_qa.sh build "$QUALITY"
@@ -58,7 +61,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: chalk-gaon-3d-android-qa-${{ inputs.quality }}
+          name: chalk-gaon-3d-android-qa-${{ inputs.quality || 'balanced' }}
           path: |
             build/chalk-gaon-3d-qa-*.apk
           if-no-files-found: warn
