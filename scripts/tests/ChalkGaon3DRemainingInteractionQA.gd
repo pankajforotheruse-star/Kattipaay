@@ -166,7 +166,13 @@ func _cover_and_target() -> void:
 	game.camera.global_position = Vector3(27,1.7,2.4)
 	game.camera.look_at(Vector3(27.5,1.1,-1.9))
 	await physics_frame
+	await process_frame
+	# The real viewport can update its projection on the next rendered frame.
+	# Exercise targeting once the camera and viewport are both settled.
+	if rendered:
+		await RenderingServer.frame_post_draw
 	game._reveal_nearby_cpu_strokes()
+	print("RETICLE_QA target=%s right=%s left=%s viewport=%s" % [str(game.current_target),str(right),str(left),str(game.camera.get_viewport().get_visible_rect().size)])
 	_check(game.current_target == right, "V53 reticle selects right mark despite left-first registry")
 	await _capture("03_target_right")
 	game._human_strike_visible()
