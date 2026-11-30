@@ -1005,7 +1005,7 @@ func _phase_hint() -> String:
 		return "H: HEADS  •  T: TAILS  —  CALL THE COIN"
 	if phase == "DRAWING":
 		if drawing_mode:
-			return "CHALK MODE — DRAG ON WALLS / FLOOR • DRAW TO STOP" if _uses_touch_controls() else "CHALK MODE ON — LEFT DRAG ON WALLS & FLOOR  •  F: STOP"
+			return "CHALK MODE — STOP CLOSE TO SURFACE • DRAG • DRAW TO WALK" if _uses_touch_controls() else "CHALK MODE ON — LEFT DRAG ON NEARBY SURFACE  •  WASD: RELOCATE"
 		return "DRAW: CHALK MODE • DRAG TO WALK / LOOK" if _uses_touch_controls() else "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK  •  ESC: PAUSE"
 	if phase == "SEARCHING":
 		if searcher == HUMAN_ID:
@@ -1754,7 +1754,7 @@ func _make_readiness_panel() -> void:
 	stack.add_theme_constant_override("separation", 12)
 	readiness_panel.add_child(stack)
 	var guide := Label.new()
-	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nOne continuous valid stroke counts as one mark. Stay within reach.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
+	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nOne continuous valid stroke counts as one mark. Walk close enough for the chalk to touch, stop, then draw.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
 	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	guide.add_theme_font_size_override("font_size", 20)
 	stack.add_child(guide)

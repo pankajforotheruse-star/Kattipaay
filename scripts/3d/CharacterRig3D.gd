@@ -37,6 +37,8 @@ var contact_normal := Vector3.UP
 var stroke_tangent := Vector3.RIGHT
 var hover_left := 0.0
 var hand_lift := 0.0
+var display_contact := Vector3.ZERO
+var contact_initialized := false
 var contact_error := 0.0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
 @export var opponent := false
@@ -170,6 +172,9 @@ func set_chalk_contact(point: Vector3, normal: Vector3) -> void:
 		var tangent := direction.slide(normal.normalized()).normalized()
 		if tangent.length_squared() > 0.01:
 			stroke_tangent = tangent
+	if not contact_initialized or writing_state == "carry" or writing_state == "idle":
+		display_contact = point
+		contact_initialized = true
 	contact_point = point
 	contact_normal = normal.normalized()
 	contact_active = true
@@ -180,8 +185,17 @@ func set_chalk_contact(point: Vector3, normal: Vector3) -> void:
 func prepare_chalk_contact(point: Vector3, normal: Vector3) -> void:
 	if contact_active:
 		return
-	set_chalk_contact(point, normal)
-	end_chalk_contact()
+	carrying_chalk = true
+	if not contact_initialized or writing_state == "idle" or writing_state == "carry":
+		display_contact = point
+		contact_initialized = true
+		stroke_tangent = normal.cross(Vector3.UP).normalized()
+		if stroke_tangent.length_squared() < 0.01:
+			stroke_tangent = Vector3.RIGHT
+	contact_point = point
+	contact_normal = normal.normalized()
+	hover_left = HOVER_SECONDS
+	writing_state = "hover"
 
 func end_chalk_contact() -> void:
 	if contact_active:
@@ -193,6 +207,7 @@ func cancel_writing() -> void:
 	contact_active = false
 	hover_left = 0.0
 	hand_lift = 0.0
+	contact_initialized = false
 	writing_state = "carry" if carrying_chalk else "idle"
 
 func set_pose(action: String, seconds: float = 0.35) -> void:
@@ -272,7 +287,10 @@ func _process(delta: float) -> void:
 	elbows[0].rotation.x = lerpf(elbows[0].rotation.x, -0.14 - absf(swing) * 0.45, 1.0 - exp(-12.0 * delta))
 	if writing:
 		hand_lift = move_toward(hand_lift, 0.0 if contact_active else TIP_LIFT, delta * 0.8)
-		_solve_writing_arm(contact_point + contact_normal * hand_lift)
+		# During a mark the tip follows accepted samples exactly; between nearby
+		# marks, glide laterally with only a tiny clearance above the surface.
+		display_contact = contact_point if contact_active else display_contact.lerp(contact_point, 1.0 - exp(-32.0 * delta))
+		_solve_writing_arm(display_contact + contact_normal * hand_lift)
 	else:
 		contact_error = 0.0
 		var blend := 1.0 - exp(-14.0 * delta)

@@ -1,0 +1,213 @@
+extends SceneTree
+## Actual surface raycasts and mouse-coordinate samples, fixed bone grip,
+## contiguous local strokes, carry/relocation, and live CPU contact/score tests.
+var failures: Array[String] = []
+var rendered := false
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _run() -> void:
+	rendered = DisplayServer.get_name() != "headless"
+	ProjectSettings.set_setting("chalk_gaon/3d_match_seed", 290013)
+	ProjectSettings.set_setting("chalk_gaon/solo_drawing_seconds", 40.0)
+	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)
+	if rendered:
+		root.mode = Window.MODE_WINDOWED
+		root.size = Vector2i(1280, 720)
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-writing-frames"))
+	await _human_fixture()
+	await _cpu_live()
+	if failures.is_empty():
+		print("CHALK_GAON_3D_WRITING_QA: PASS")
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("3D WRITING QA: " + issue)
+		quit(1)
+
+func _human_fixture() -> void:
+	var world := Node3D.new()
+	root.add_child(world)
+	var actor := CharacterBody3D.new()
+	actor.position = Vector3(-27, 0.75, 0)
+	var capsule := CollisionShape3D.new()
+	var shape := CapsuleShape3D.new()
+	shape.radius = 0.35
+	shape.height = 1.7
+	capsule.shape = shape
+	actor.add_child(capsule)
+	var human := CharacterRig3D.new()
+	human.name = "HumanAvatar"
+	actor.add_child(human)
+	world.add_child(actor)
+	var floor_body := _fixture_surface(world, Vector3(-27, -0.6, 0), Vector3(8, 1, 8))
+	var wall := _fixture_surface(world, Vector3(-27, 0.9, -0.70), Vector3(3, 2, 0.2))
+	var camera := Camera3D.new()
+	world.add_child(camera)
+	camera.position = Vector3(-25.8, 2.0, 2.1)
+	camera.look_at(Vector3(-27, 1.0, -0.60))
+	camera.current = true
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-45, -35, 0)
+	world.add_child(light)
+	var drawer := DrawController3D.new()
+	world.add_child(drawer)
+	drawer.configure(camera, actor)
+	human.set_carrying_chalk(true)
+	await physics_frame
+	await physics_frame
+	_check(human.visual_root.name == "HumanBody" and human.head.get_node_or_null("Face") != null, "Human has original face and non-robot body")
+	_check(human.right_wrist.get_node_or_null("Thumb") != null and human.right_wrist.get_node_or_null("IndexFinger") != null, "Chalk has a real pinching grip")
+	_check(human.chalk_tip.get_parent() == human.right_wrist, "Tip is attached to wrist grip")
+	var first := Vector3(-27.10, 0.88, -0.60)
+	var last := Vector3(-27.10, 1.10, -0.60)
+	var first_screen := camera.unproject_position(first)
+	var last_screen := camera.unproject_position(last)
+	_check(not drawer._trace(first_screen).is_empty(), "Real camera ray reaches nearby wall")
+	drawer._begin_stroke(first_screen)
+	drawer._append_stroke(last_screen)
+	for i in range(24):
+		await process_frame
+	_check(drawer.current != null and drawer.current.local_points.size() >= 2, "Actual freehand samples create a stroke")
+	_check(human.contact_active and human.writing_state == "contact", "Actual sample drives writing contact")
+	_check(human.contact_error < 0.045, "Wall chalk tip reaches accepted sample: %.4f m" % human.contact_error)
+	print("WRITING_WALL_TIP_ERROR_M=%.5f" % human.contact_error)
+	await _capture("01_human_wall_contact")
+	drawer.reset_input()
+	_check(drawer.strokes.size() == 1 and human.writing_state == "hover", "Release scores one mark and retains the writing posture")
+	for i in range(3):
+		await process_frame
+	_check(human.hand_lift <= CharacterRig3D.TIP_LIFT + 0.001 and human.hand_lift > 0.0, "Between strokes only a small tip lift")
+	var adjacent_first := first + Vector3.RIGHT * 0.13
+	var adjacent_last := last + Vector3.RIGHT * 0.13
+	human.prepare_chalk_contact(adjacent_first, Vector3.BACK)
+	_check(human.writing_state == "hover", "Adjacent reposition does not return to a carry stance")
+	drawer._begin_stroke(camera.unproject_position(adjacent_first))
+	drawer._append_stroke(camera.unproject_position(adjacent_last))
+	for i in range(8):
+		await process_frame
+	_check(human.contact_active and human.contact_error < 0.045, "Adjacent mark maintains physical tip contact")
+	await _capture("02_human_adjacent_lines")
+	actor.velocity = Vector3(2.0, 0.0, 0.0)
+	drawer._process(0.016)
+	human._process(0.016)
+	_check(drawer.current == null and drawer.strokes.size() == 2, "Movement ends existing stroke without scoring more marks")
+	_check(human.writing_state == "carry" and not human.contact_active and human.chalk_tool.visible, "While walking chalk is held normally and drawing stops")
+	_check(drawer._trace(first_screen).is_empty(), "Moving actor cannot start another stroke")
+	await _capture("03_human_carry")
+	actor.velocity = Vector3.ZERO
+	var floor_point := actor.global_position + Vector3(0.25, -0.85, 0.40)
+	var floor_hit := {"collider": floor_body, "position": floor_point}
+	var physics := world.get_world_3d().direct_space_state
+	_check(DrawController3D.chalk_contact_reject_reason(floor_hit, 1, actor, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty(), "Ground is a reachable physical writing surface")
+	human.prepare_chalk_contact(floor_point, Vector3.UP)
+	for i in range(24):
+		await process_frame
+	human.set_chalk_contact(floor_point, Vector3.UP)
+	for i in range(12):
+		await process_frame
+	_check(human.contact_error < 0.045, "Bent stance reaches floor without extending arm: %.4f m" % human.contact_error)
+	print("WRITING_FLOOR_TIP_ERROR_M=%.5f" % human.contact_error)
+	await _capture("04_human_ground_contact")
+	_check(not CharacterRig3D.can_reach_contact(actor.global_position, actor.global_position + Vector3(1.5, 0, 0)), "Remote painting is rejected")
+	_check(is_instance_valid(wall), "Real wall remained present")
+	world.queue_free()
+	await process_frame
+
+func _fixture_surface(world: Node3D, at: Vector3, size: Vector3) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.position = at
+	body.add_to_group("graybox_surfaces")
+	var collision := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	collision.shape = box
+	body.add_child(collision)
+	var visual := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	visual.mesh = mesh
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.49, 0.36, 0.25)
+	visual.material_override = material
+	body.add_child(visual)
+	world.add_child(body)
+	return body
+
+func _cpu_live() -> void:
+	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
+	var game := packed.instantiate()
+	root.add_child(game)
+	await process_frame
+	if game.waiting_for_ready:
+		for i in range(8):
+			await process_frame
+		game._start_ready_match()
+	var robot := game.cpu_body.get_node_or_null("CpuAvatar") as CharacterRig3D
+	_check(robot.visual_root.name == "RobotBody" and robot.head.get_node_or_null("OpticalVisor") != null and robot.head.get_node_or_null("Face") == null, "CPU uses visibly different robot geometry, not a recolored human")
+	_check(robot.torso.get_node_or_null("PowerCore") != null, "Robot has mechanical power core")
+	var progress_seen := false
+	var carry_seen := false
+	var adjacent_seen := false
+	var contact_seen := false
+	var movement_error := false
+	var score_before_completion := false
+	var count := 0
+	var max_error := 0.0
+	for frame in range(1800):
+		await process_frame
+		if game.phase != "DRAWING":
+			break
+		var active: bool = is_instance_valid(game.cpu_pending_stroke)
+		var speed: float = Vector2(game.cpu_body.velocity.x, game.cpu_body.velocity.z).length()
+		if active and game.cpu_contact_progress > 0.0 and game.cpu_contact_progress < 1.0:
+			progress_seen = true
+			if game.cpu_lines.has(game.cpu_pending_stroke):
+				score_before_completion = true
+			if speed > CharacterRig3D.MOVING_SPEED or game.cpu_draw_travelling:
+				movement_error = true
+		if robot.writing_state == "contact":
+			contact_seen = true
+			max_error = maxf(max_error, robot.contact_error)
+			if speed > CharacterRig3D.MOVING_SPEED:
+				movement_error = true
+		if active and game.drawn_cpu_count > 0 and robot.writing_state == "hover" and not game.cpu_draw_travelling:
+			adjacent_seen = true
+		if game.cpu_draw_travelling and speed > CharacterRig3D.MOVING_SPEED:
+			carry_seen = carry_seen or (robot.writing_state == "carry" and robot.chalk_tool.visible)
+		if game.drawn_cpu_count > count:
+			count = game.drawn_cpu_count
+		if progress_seen and contact_seen and carry_seen and adjacent_seen and game.cpu_contact_relocations >= 1 and count >= 13:
+			break
+	_check(progress_seen and contact_seen, "Live CPU draws progressively instead of instant mark creation")
+	_check(not movement_error, "CPU never writes during physical travel")
+	_check(not score_before_completion, "Incomplete CPU stroke cannot enter score registry")
+	_check(carry_seen, "Live CPU carries chalk during actual navigation")
+	_check(adjacent_seen, "CPU holds the writing posture between adjacent marks")
+	_check(count >= 13 and game.cpu_contact_relocations >= 1, "CPU completes a patch and relocates before another patch")
+	print("WRITING_CPU_COMPLETED=%d RELOCATIONS=%d MAX_CONTACT_ERROR_M=%.4f" % [count, game.cpu_contact_relocations, max_error])
+	# Capture the robot without exposing any hidden marks in actual gameplay.
+	if rendered:
+		game.set_physics_process(false)
+		game.set_process(false)
+		var bot_pos: Vector3 = game.cpu_body.global_position
+		game.camera.global_position = bot_pos + Vector3(1.4, 1.1, 2.2)
+		game.camera.look_at(bot_pos + Vector3.UP * 0.15)
+		robot.cancel_writing()
+		robot.set_carrying_chalk(true)
+		await _capture("05_robot_carry")
+	game.queue_free()
+	await process_frame
+
+func _capture(label: String) -> void:
+	if not rendered:
+		return
+	await process_frame
+	await RenderingServer.frame_post_draw
+	var image := root.get_texture().get_image()
+	_check(image != null and not image.is_empty() and image.save_png("res://3d-writing-frames/%s.png" % label) == OK, "Rendered screenshot: " + label)
+
+func _check(ok: bool, label: String) -> void:
+	if not ok:
+		failures.append(label)

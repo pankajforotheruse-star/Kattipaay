@@ -216,6 +216,12 @@ func _report_rejection(reason: String) -> void:
 		draw_rejected.emit(reason)
 
 func _process(_delta: float) -> void:
+	var moving := is_instance_valid(player) and (Vector2(player.velocity.x, player.velocity.z).length() > CharacterRig3D.MOVING_SPEED or absf(player.velocity.y) > 0.8)
+	if moving and (current != null or active_touch_id >= 0 or mouse_drawing):
+		reset_input()
+		if is_instance_valid(actor_rig):
+			actor_rig.cancel_writing()
+		return
 	if not enabled and (current != null or active_touch_id >= 0 or mouse_drawing):
 		reset_input()
 	elif mesh_dirty and is_instance_valid(current):
