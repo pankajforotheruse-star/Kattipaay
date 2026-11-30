@@ -5,7 +5,7 @@ extends SceneTree
 ## change_scene_to_file("res://scenes/main.tscn") while GameState was still
 ## MAIN_MENU: Bootstrap only routed on SPLASH, so the tree was left holding a
 ## bare Node with no UI. This drives both exits a player can take — the RESULT
-## hold expiring and PAUSE -> "EXIT TO MAIN MENU" — and asserts each one ends on
+## menu button and PAUSE -> "EXIT TO MAIN MENU" — and asserts each one ends on
 ## a HomeScreen with visible Controls.
 ##
 ## Run: godot --headless --path . --script res://scripts/tests/ChalkGaon3DExitToMenu.gd
@@ -18,7 +18,7 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
-	await _case_result_hold_exit()
+	await _case_result_menu_exit()
 	await _case_pause_exit()
 	if failures.is_empty():
 		print("CHALK_GAON_3D_EXIT: PASS")
@@ -29,7 +29,7 @@ func _run() -> void:
 		print("CHALK_GAON_3D_EXIT: FAIL")
 		quit(1)
 
-func _case_result_hold_exit() -> void:
+func _case_result_menu_exit() -> void:
 	await _ensure_village_menu()
 	_check(_is_home(current_scene), "village menu is the current scene before launching 3D")
 	await _launch_3d()
@@ -42,8 +42,17 @@ func _case_result_hold_exit() -> void:
 		game._advance_phase()
 	_check(game.phase == "RESULT", "3D match reaches RESULT")
 	game.result_hold_left = 0.01
+	for _frame in 5:
+		await process_frame
+	_check(_is_3d_world(current_scene), "Result remains until explicit action")
+	var menu := _find_button(game.result_panel, "MAIN MENU")
+	_check(menu != null, "Result exposes MAIN MENU")
+	if menu == null:
+		return
+	menu.pressed.emit()
 	await _await_village_menu()
-	_check(_is_home(current_scene), "result hold exit lands on the village menu")
+	_check(_is_home(current_scene), "result menu button lands on the village menu")
+	_check(Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "Menu releases captured cursor")
 	_check(_gs().current == _gs().State.MAIN_MENU, "top-level state returns to MAIN_MENU after the match")
 	_check(_visible_control_count(current_scene) > 0, "village menu draws visible Controls (no bare gray node)")
 
