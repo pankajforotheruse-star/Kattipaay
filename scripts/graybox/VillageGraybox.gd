@@ -191,6 +191,8 @@ func _build_zone(cx: float, index: int) -> void:
 	_add_box("Ruined shed lintel", Vector3(cx + 20, 2.6, 13), Vector3(6, 0.5, 0.45), wall)
 	_add_box("Bush cover", Vector3(cx - 15, 0.45, -17), Vector3(3.4, 0.9, 2.7), Color(0.29, 0.45, 0.22))
 	_add_movable_crate(Vector3(cx - 8, 0.6, 6))
+	_add_small_cover("LooseBrick", Vector3(cx - 3.2, 0.04, 2.4), Vector3(0.75, 0.26, 0.55), Color(0.56, 0.28, 0.18), 2.5)
+	_add_small_cover("LeafCover", Vector3(cx + 1.4, 0.0, 6.4), Vector3(1.05, 0.18, 0.8), Color(0.42, 0.36, 0.18), 0.9)
 	_add_box("Stone steps lower", Vector3(cx - 16, 0.24, -6), Vector3(2.5, 0.48, 1.5), Color(0.47, 0.42, 0.35))
 	_add_box("Stone steps upper", Vector3(cx - 16, 0.52, -4.5), Vector3(2.5, 1.04, 1.5), Color(0.47, 0.42, 0.35))
 	_add_box("Haystack obstacle", Vector3(cx + 17, 0.8, -4), Vector3(2.5, 1.6, 2.5), Color(0.69, 0.53, 0.25))
@@ -457,3 +459,25 @@ func _safe_camera_position(target: Vector3, desired: Vector3) -> Vector3:
 
 func _desired_horizontal_motion(move: Vector3, speed: float, _delta: float) -> Vector3:
 	return move * speed
+
+func _add_small_cover(label: String, at: Vector3, dimensions: Vector3, color: Color, mass_value: float) -> void:
+	var body := RigidBody3D.new()
+	body.name = "%s_%d" % [label, get_child_count()]
+	body.position = at
+	body.mass = mass_value
+	body.linear_damp = 3.0
+	body.angular_damp = 4.0
+	body.add_to_group("graybox_surfaces")
+	body.add_to_group("future_movable_props")
+	var collision := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = dimensions
+	collision.shape = shape
+	body.add_child(collision)
+	var visual := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = dimensions
+	visual.mesh = box
+	visual.material_override = _cached_surface_material(label, color)
+	body.add_child(visual)
+	add_child(body)

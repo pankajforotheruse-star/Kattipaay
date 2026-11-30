@@ -81,6 +81,14 @@ var cpu_view_yaw := 0.0
 var strike_prompt: Label3D
 var current_target: ChalkStroke3D
 var phase_banner_seconds := 0.0
+var phase_banner: Label
+var territory_status: Label
+var draw_preview: MeshInstance3D
+var draw_preview_clock := 0.0
+var search_grace_triggered := false
+var old_content_scale := Vector2i.ZERO
+var content_scale_changed := false
+var match_difficulty := 1
 var five_second_warned := false
 var clock_warning_count := 0
 var result_hold_left := 0.0
@@ -121,6 +129,7 @@ var cpu_roof_anchor: Vector3 = Vector3.INF
 var cpu_roof_base: Vector3 = Vector3.INF
 
 func _ready() -> void:
+	_apply_match_viewport()
 	super._ready()
 	var supplied_seed := int(ProjectSettings.get_setting("chalk_gaon/3d_match_seed", -1))
 	if supplied_seed >= 0:
@@ -135,6 +144,7 @@ func _ready() -> void:
 	phase_left = configured_draw_seconds
 	cheating_enabled = bool(ProjectSettings.get_setting("chalk_gaon/solo_cheating_enabled", false))
 	var difficulty := clampi(GameState.cpu_difficulty, 0, 3)
+	match_difficulty = difficulty
 	cpu_speed = float(CPU_SEARCH_SPEEDS[difficulty])
 	cpu_inspection_radius = ChalkMatchRules.DISCOVERY_DISTANCE_METRES
 	cpu_strike_delay = float(CPU_STRIKE_DELAYS[difficulty])
@@ -231,7 +241,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	super._unhandled_input(event)
 
 func _physics_process(delta: float) -> void:
-	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT":
+	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0:
 		return
 	# Existing graybox controller moves one controllable human.
 	# Disable original debug territory switch; enforce phase gates here.
@@ -311,12 +321,19 @@ func _process(delta: float) -> void:
 	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
 	if draw_controller.enabled and draw_controller.current != null:
 		_actor_pose(HUMAN_ID, "draw")
+	_update_draw_preview(delta)
 	if practice_active:
 		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
 		_update_hud()
 		return
 	if phase == "RESULT":
 		result_hold_left -= delta
+		_update_hud()
+		return
+	if phase_banner_seconds > 0.0:
+		phase_banner_seconds = maxf(0.0, phase_banner_seconds - delta)
+		if phase_banner_seconds <= 0.0 and phase_banner != null:
+			phase_banner.hide()
 		_update_hud()
 		return
 	phase_left -= delta
@@ -367,6 +384,7 @@ func _process(delta: float) -> void:
 			if find_interact_requested:
 				_human_strike_visible()
 		find_interact_requested = false
+		_check_search_completion()
 	if phase_left <= 0.0:
 		_advance_phase()
 	_update_hud()
@@ -620,6 +638,9 @@ func _human_strike_visible() -> void:
 func _advance_phase() -> void:
 	if phase == "RESULT" or practice_active or waiting_for_ready:
 		return
+	phase_banner_seconds = 0.0
+	if phase_banner != null:
+		phase_banner.hide()
 	_reset_match_input()
 	five_second_warned = false
 	drawing_mode = false
@@ -639,6 +660,7 @@ func _advance_phase() -> void:
 		_update_player_camera(0.0, true)
 		_restore_open_cover()
 		message = "Meeting — choose heads or tails"
+		_show_phase_banner("MEET AT THE ALLEY", configured_meeting_seconds)
 		_actor_pose(HUMAN_ID, "coin")
 		_actor_pose(CPU_ID, "coin")
 		_play_cue("play_coin_flip")
@@ -691,6 +713,7 @@ func _begin_search(who: int) -> void:
 	human_idle_seconds = 0.0
 	bot_follow_refresh = 0.0
 	searcher = who
+	search_grace_triggered = false
 	argument_delay = 0.0
 	human_strike_delay = 0.0
 	cpu_path.clear()
@@ -708,6 +731,7 @@ func _begin_search(who: int) -> void:
 	_choose_cpu_destination()
 	cpu_idle_time = 2.0
 	message = "Search %d: %s" % [search_number, "your turn to search" if who == HUMAN_ID else "CPU searches"]
+	_show_phase_banner("SEARCH %d OF 2 — %s" % [search_number, "YOUR TURN" if who == HUMAN_ID else "DEFEND YOUR MARKS"], configured_search_seconds)
 
 func _finish_match() -> void:
 	if phase == "RESULT":
@@ -756,10 +780,11 @@ func _update_hud() -> void:
 		interaction_hint.text = hint_feedback if rejecting else _phase_hint()
 		interaction_hint.add_theme_color_override("font_color", Color(1.0, 0.72, 0.55) if rejecting else Color(0.96, 0.90, 0.75))
 	_update_mobile_buttons()
-	info.add_theme_font_size_override("font_size", 20)
-	info.text = "%s\n%s" % [
-		"YOU SEARCH" if phase == "SEARCHING" and searcher == HUMAN_ID else "CPU SEARCHES" if phase == "SEARCHING" else "RESULT" if phase == "RESULT" else "COIN MEETING" if phase == "MEETING" else "DRAWING",
-		message]
+	info.text = message
+	if territory_status != null:
+		var zone := Territory3D.zone_of(walker.global_position)
+		var territory := "YOUR HALF" if zone == Territory3D.Zone.PLAYER else "CPU HALF" if zone == Territory3D.Zone.CPU else "CENTRAL ALLEY"
+		territory_status.text = "%s  |  %s  |  %s" % [territory, ["EASY", "NORMAL", "HARD", "NIGHTMARE"][match_difficulty], "CHALK MODE" if drawing_mode else "MOVE / LOOK"]
 	if practice_notice != null:
 		practice_notice.visible = practice_active
 
@@ -775,8 +800,8 @@ func _phase_hint() -> String:
 		return "H: HEADS  •  T: TAILS  —  CALL THE COIN"
 	if phase == "DRAWING":
 		if drawing_mode:
-			return "CHALK MODE ON — LEFT DRAG ON WALLS & FLOOR  •  F: STOP"
-		return "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK"
+			return "CHALK MODE — DRAG ON WALLS / FLOOR • DRAW TO STOP" if DisplayServer.is_touchscreen_available() else "CHALK MODE ON — LEFT DRAG ON WALLS & FLOOR  •  F: STOP"
+		return "DRAW: CHALK MODE • DRAG TO WALK / LOOK" if DisplayServer.is_touchscreen_available() else "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK  •  ESC: PAUSE"
 	if phase == "SEARCHING":
 		if searcher == HUMAN_ID:
 			return "E: STRIKE TARGETED CHALK / FIND" if is_instance_valid(current_target) else "E: STRIKE / INSPECT COVER  •  AIM AND WALK CLOSE"
@@ -998,20 +1023,16 @@ func _toggle_cover_body(body: RigidBody3D) -> void:
 func _toggle_aimed_cover() -> bool:
 	if phase != "DRAWING" and not (phase == "SEARCHING" and searcher == HUMAN_ID):
 		return false
-	var origin := walker.global_position + Vector3(0, 1.0, 0)
-	var direction := -camera.global_transform.basis.z
-	var query := PhysicsRayQueryParameters3D.create(origin, origin + direction * 3.0)
-	query.exclude = [walker.get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	if hit.is_empty():
+	var body := _find_aimed_cover()
+	if body == null:
 		return false
-	var body := hit.get("collider") as RigidBody3D
-	if body == null or not body.is_in_group("future_movable_props"):
-		return false
-	if body.global_position.distance_to(walker.global_position) > 3.5:
-		return false
+	var before := bool(body.get_meta("cover_lifted", false))
 	_toggle_cover_body(body)
-	message = "You lifted the cover" if body.get_meta("cover_lifted", false) else "You put the cover back"
+	var after := bool(body.get_meta("cover_lifted", false))
+	if before != after:
+		message = "You lifted the cover — inspect underneath" if after else "You put the cover back"
+		_set_feedback(message)
+		_actor_pose(HUMAN_ID, "inspect")
 	return true
 
 func _inspect_nearby_public_cover() -> void:
@@ -1025,8 +1046,11 @@ func _inspect_nearby_public_cover() -> void:
 			continue
 		if cpu_body.global_position.distance_to(body.global_position) >= 2.6:
 			continue
-		var eye := cpu_body.global_position + Vector3(0, 1.4, 0)
-		var query := PhysicsRayQueryParameters3D.create(eye, body.global_position + Vector3.UP * 0.35)
+		var eye := cpu_body.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+		var view := Vector3(-sin(cpu_view_yaw), -0.5, -cos(cpu_view_yaw)).normalized()
+		if (body.global_position - eye).normalized().dot(view) < ChalkMatchRules.VIEW_MIN_DOT:
+			continue
+		var query := PhysicsRayQueryParameters3D.create(eye, body.global_position)
 		query.exclude = [cpu_body.get_rid()]
 		var hit := get_world_3d().direct_space_state.intersect_ray(query)
 		if hit.is_empty() or hit.get("collider") != body:
@@ -1131,8 +1155,8 @@ func _make_coin_visual() -> void:
 	coin_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	coin_panel.offset_left = -108.0
 	coin_panel.offset_right = 108.0
-	coin_panel.offset_top = 100.0
-	coin_panel.offset_bottom = 316.0
+	coin_panel.offset_top = 155.0
+	coin_panel.offset_bottom = 371.0
 	coin_panel.pivot_offset = Vector2(108, 108)
 	coin_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
@@ -1174,11 +1198,11 @@ func _make_result_visual() -> void:
 	result_panel = Panel.new()
 	result_panel.name = "ResultBanner"
 	result_panel.set_anchors_preset(Control.PRESET_CENTER)
-	result_panel.offset_left = -260.0
-	result_panel.offset_right = 260.0
+	result_panel.offset_left = -320.0
+	result_panel.offset_right = 320.0
 	result_panel.offset_top = -150.0
 	result_panel.offset_bottom = 150.0
-	result_panel.pivot_offset = Vector2(260, 150)
+	result_panel.pivot_offset = Vector2(320, 150)
 	result_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.13, 0.16, 0.95)
@@ -1191,7 +1215,8 @@ func _make_result_visual() -> void:
 	result_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	result_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	result_label.add_theme_font_size_override("font_size", 26)
+	result_label.add_theme_font_size_override("font_size", 22)
+	result_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	result_label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.86))
 	result_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result_panel.add_child(result_label)
@@ -1217,7 +1242,8 @@ func _show_result_visual() -> void:
 		return
 	_reset_match_input()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	result_label.text = result + "\nMost surviving chalk marks wins.\nYou: " + _chalk_stats(saved_human_lines) + "\nCPU: " + _chalk_stats(cpu_lines) + "\nR: Replay   •   Esc / P: Menu"
+	var advice := "Explore more hiding places while drawing." if saved_human_lines.size() < cpu_lines.size() else "Hide chalk carefully and inspect more surfaces."
+	result_label.text = result + "\nMost surviving chalk marks wins.\nYou: " + _chalk_stats(saved_human_lines) + "\nCPU: " + _chalk_stats(cpu_lines) + "\n" + advice + "\nR: Replay   •   Esc / P: Menu"
 	result_panel.show()
 	result_panel.scale = Vector2(0.86, 0.86)
 	create_tween().tween_property(result_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1281,7 +1307,7 @@ func _make_phase_hud() -> void:
 	phase_hud.offset_left = -320.0
 	phase_hud.offset_right = 320.0
 	phase_hud.offset_top = 12.0
-	phase_hud.offset_bottom = 102.0
+	phase_hud.offset_bottom = 112.0
 	phase_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.06, 0.11, 0.13, 0.92)
@@ -1294,7 +1320,7 @@ func _make_phase_hud() -> void:
 	phase_hud_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	phase_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	phase_hud_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	phase_hud_label.add_theme_font_size_override("font_size", 19)
+	phase_hud_label.add_theme_font_size_override("font_size", 22)
 	phase_hud_label.add_theme_color_override("font_color", Color(0.96, 0.94, 0.86))
 	phase_hud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	phase_hud.add_child(phase_hud_label)
@@ -1319,18 +1345,65 @@ func _make_phase_hud() -> void:
 	aiming_reticle.add_theme_color_override("font_color", Color(1.0, 0.92, 0.68))
 	aiming_reticle.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(aiming_reticle)
+	var action_panel := Panel.new()
+	action_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	action_panel.offset_left = -340
+	action_panel.offset_right = 340
+	var touch := DisplayServer.is_touchscreen_available()
+	action_panel.offset_top = -400 if touch else -135
+	action_panel.offset_bottom = -280 if touch else -15
+	action_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	action_panel.add_theme_stylebox_override("panel", style)
+	layer.add_child(action_panel)
 	interaction_hint = Label.new()
 	interaction_hint.name = "ContextActionHint"
-	interaction_hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	interaction_hint.offset_left = -255.0
-	interaction_hint.offset_right = 255.0
-	interaction_hint.offset_top = -110.0
-	interaction_hint.offset_bottom = -72.0
+	interaction_hint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	interaction_hint.offset_left = 12
+	interaction_hint.offset_right = -12
+	interaction_hint.offset_top = 8
+	interaction_hint.offset_bottom = -62
+	interaction_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	interaction_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	interaction_hint.add_theme_font_size_override("font_size", 17)
+	interaction_hint.add_theme_font_size_override("font_size", 21)
 	interaction_hint.add_theme_color_override("font_color", Color(0.96, 0.90, 0.75))
 	interaction_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(interaction_hint)
+	action_panel.add_child(interaction_hint)
+	info.reparent(action_panel, false)
+	info.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	info.offset_left = 12
+	info.offset_right = -12
+	info.offset_top = 62
+	info.offset_bottom = -6
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	info.add_theme_font_size_override("font_size", 19)
+	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	territory_status = Label.new()
+	territory_status.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	territory_status.offset_left = -320
+	territory_status.offset_right = 320
+	territory_status.offset_top = 114
+	territory_status.offset_bottom = 150
+	territory_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	territory_status.add_theme_font_size_override("font_size", 19)
+	territory_status.add_theme_constant_override("outline_size", 8)
+	territory_status.add_theme_color_override("font_outline_color", Color(0.06, 0.10, 0.12))
+	territory_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(territory_status)
+	phase_banner = Label.new()
+	phase_banner.set_anchors_preset(Control.PRESET_CENTER)
+	phase_banner.offset_left = -330
+	phase_banner.offset_right = 330
+	phase_banner.offset_top = -45
+	phase_banner.offset_bottom = 45
+	phase_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	phase_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	phase_banner.add_theme_font_size_override("font_size", 30)
+	phase_banner.add_theme_constant_override("outline_size", 10)
+	phase_banner.add_theme_color_override("font_outline_color", Color(0.03, 0.06, 0.08))
+	phase_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(phase_banner)
+	phase_banner.hide()
 
 ## Match-local diagnostics used for actual 40/30/30 gameplay observation.
 ## Values are public outcomes and movement counters, not hidden mark locations.
@@ -1430,6 +1503,8 @@ func _make_pause_menu() -> void:
 	pause_menu.hide()
 
 func _set_match_paused(paused: bool) -> void:
+	if waiting_for_ready or phase == "RESULT":
+		return
 	match_paused = paused
 	message = "PAUSED" if paused else "RESUMED"
 	if pause_menu != null:
@@ -1448,6 +1523,8 @@ func _reset_match_input() -> void:
 	current_target = null
 	if strike_prompt != null:
 		strike_prompt.hide()
+	if draw_preview != null:
+		draw_preview.hide()
 	if draw_controller != null:
 		draw_controller.enabled = false
 		draw_controller.reset_input()
@@ -1460,7 +1537,7 @@ func _return_to_menu() -> void:
 	_reset_match_input()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	# Route directly to the actual home screen, not an empty bootstrap scene.
-	if not GameState.transition(GameState.State.MAIN_MENU):
+	if not GameState.transition(GameState.State.MAIN_MENU) or get_tree().current_scene == self:
 		SceneManager.go_to("menu/home.tscn")
 
 func _restart_match() -> void:
@@ -1472,6 +1549,9 @@ func _restart_match() -> void:
 
 func _exit_tree() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if content_scale_changed:
+		get_tree().root.size_changed.disconnect(_resize_match_viewport)
+		get_tree().root.content_scale_size = old_content_scale
 
 func _make_readiness_panel() -> void:
 	waiting_for_ready = true
@@ -1560,7 +1640,7 @@ func _set_game_cursor() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode or DisplayServer.is_touchscreen_available() else Input.MOUSE_MODE_CAPTURED
 
 func _actions_blocked() -> bool:
-	return waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT"
+	return waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0
 
 func _toggle_drawing() -> void:
 	if _actions_blocked() or (phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3)):
@@ -1582,8 +1662,8 @@ func _request_interact() -> void:
 	if _toggle_aimed_cover():
 		return
 	if practice_active and is_instance_valid(practice_target) and not practice_target.struck:
-		var eye := walker.global_position + Vector3(0, 1.45, 0)
-		if practice_target.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid()):
+		var targets: Array[ChalkStroke3D] = [practice_target]
+		if not _find_human_strike_target(targets).is_empty():
 			practice_target.struck = true
 			practice_target.hide()
 			_set_feedback("Practice strike accepted. ENTER starts the real match.")
@@ -1630,7 +1710,7 @@ func _begin_practice() -> void:
 			practice_target.add_surface_point(end["position"], end["normal"])
 
 func _start_ready_match() -> void:
-	if not waiting_for_ready and not practice_active:
+	if match_paused or (not waiting_for_ready and not practice_active):
 		return
 	if not navigation_ready:
 		_set_feedback("Preparing village — try again")
@@ -1677,6 +1757,17 @@ func _make_strike_prompt() -> void:
 	strike_prompt.no_depth_test = false
 	add_child(strike_prompt)
 	strike_prompt.hide()
+	draw_preview = MeshInstance3D.new()
+	var bead := SphereMesh.new()
+	bead.radius = 0.055
+	bead.height = 0.11
+	draw_preview.mesh = bead
+	var paint := StandardMaterial3D.new()
+	paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	paint.albedo_color = Color(0.45, 0.95, 0.75)
+	draw_preview.material_override = paint
+	add_child(draw_preview)
+	draw_preview.hide()
 
 func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
@@ -1703,3 +1794,83 @@ func _desired_horizontal_motion(move: Vector3, speed: float, delta: float) -> Ve
 		return move * speed
 	human_idle_seconds += delta
 	return _defender_follow_velocity(delta) if human_idle_seconds > 3.0 else Vector3.ZERO
+
+func _apply_match_viewport() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var window := get_tree().root
+	old_content_scale = window.content_scale_size
+	content_scale_changed = true
+	_resize_match_viewport()
+	window.size_changed.connect(_resize_match_viewport)
+
+func _resize_match_viewport() -> void:
+	var window := get_tree().root
+	var preferred := Vector2i(1280, 720) if window.size.x >= window.size.y else Vector2i(720, 1280)
+	if window.content_scale_size != preferred:
+		window.content_scale_size = preferred
+
+func _show_phase_banner(label: String, phase_duration: float) -> void:
+	phase_banner_seconds = minf(0.85, phase_duration * 0.1)
+	if phase_banner != null:
+		phase_banner.text = label
+		phase_banner.show()
+
+func _check_search_completion() -> void:
+	if search_grace_triggered or cheating_enabled or phase != "SEARCHING":
+		return
+	var targets: Array[ChalkStroke3D] = cpu_lines if searcher == HUMAN_ID else saved_human_lines
+	if _count_survivors(targets) > 0:
+		return
+	search_grace_triggered = true
+	var grace_setting := "chalk_gaon/solo_empty_phase_grace_seconds" if targets.is_empty() else "chalk_gaon/solo_early_exit_grace_seconds"
+	phase_left = minf(phase_left, maxf(0.1, float(ProjectSettings.get_setting(grace_setting, 1.0))))
+	message = "All available chalk struck — search complete" if not targets.is_empty() else "No marks to search — changing phase"
+
+func _update_draw_preview(delta: float) -> void:
+	if draw_preview == null:
+		return
+	if not draw_controller.enabled or _actions_blocked():
+		draw_preview.hide()
+		return
+	draw_preview_clock -= delta
+	if draw_preview_clock > 0.0:
+		return
+	draw_preview_clock = 0.05
+	var point := get_viewport().get_mouse_position()
+	if DisplayServer.is_touchscreen_available():
+		if draw_controller.active_touch_id < 0:
+			draw_preview.hide()
+			return
+		point = draw_controller.last_screen_point
+	var hit := draw_controller._trace(point)
+	draw_preview.visible = not hit.is_empty()
+	if draw_preview.visible:
+		draw_preview.global_position = (hit["position"] as Vector3) + (hit["normal"] as Vector3) * 0.055
+
+func _find_aimed_cover() -> RigidBody3D:
+	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var physics := get_world_3d().direct_space_state
+	var screen := get_viewport().get_visible_rect().size * 0.5
+	if drawing_mode and not DisplayServer.is_touchscreen_available():
+		screen = get_viewport().get_mouse_position()
+	var direction := camera.project_ray_normal(screen)
+	var best: RigidBody3D
+	var score := 0.82
+	for node in get_tree().get_nodes_in_group("future_movable_props"):
+		var cover := node as RigidBody3D
+		if cover == null or not Territory3D.can_draw(HUMAN_ID if phase == "DRAWING" else CPU_ID, cover.global_position):
+			continue
+		var offset := cover.global_position - eye
+		if offset.length() > ChalkMatchRules.DRAW_REACH_METRES or offset.length() < 0.05:
+			continue
+		var alignment := offset.normalized().dot(direction)
+		if alignment <= score:
+			continue
+		var ray := PhysicsRayQueryParameters3D.create(eye, cover.global_position)
+		ray.exclude = [walker.get_rid()]
+		var hit := physics.intersect_ray(ray)
+		if hit.get("collider") == cover:
+			best = cover
+			score = alignment
+	return best
