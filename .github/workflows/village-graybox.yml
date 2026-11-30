@@ -146,6 +146,12 @@ jobs:
           timeout 240s ./Godot_v4.4-stable_linux.x86_64 --headless --path . --script res://scripts/tests/KattipaayPlayableSmokeTest.gd --log-file original-smoke.log
           grep -q 'KATTIPAAY_SMOKE: PASS' original-smoke.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' original-smoke.log
+      - name: Boot, onboarding, pause and three-match replay lifecycle
+        run: |
+          set -euo pipefail
+          timeout 110s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DVerticalSliceQA.gd --log-file 3d-vertical-slice.log
+          grep -q 'CHALK_GAON_3D_VERTICAL_SLICE: PASS' 3d-vertical-slice.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-vertical-slice.log
       - name: Gate CPU physical movement and placement diagnostic
         run: |
           test -f 3d-balance.log
@@ -177,4 +183,5 @@ jobs:
             3d-persistence-cover.log
             3d-round.log
             3d-end-to-end.log
+            3d-vertical-slice.log
           if-no-files-found: ignore

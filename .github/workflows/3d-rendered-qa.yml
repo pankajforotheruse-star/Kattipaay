@@ -1,0 +1,40 @@
+name: 3D Rendered Lifecycle QA
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['scripts/3d/**', 'scripts/graybox/**', 'scripts/tests/ChalkGaon3DVerticalSliceQA.gd', '.github/workflows/3d-rendered-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rendered:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot 4.4 and virtual display
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          unzip -q Godot_v4.4-stable_linux.x86_64.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+      - name: Import assets
+        run: ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import
+      - name: Render real menu and match phases using software OpenGL
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DVerticalSliceQA.gd --log-file 3d-rendered.log
+          grep -q 'CHALK_GAON_3D_VERTICAL_SLICE: PASS' 3d-rendered.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-rendered.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: 3d-rendered-lifecycle
+          path: |
+            3d-rendered.log
+            3d-qa-frames/
+          if-no-files-found: warn
