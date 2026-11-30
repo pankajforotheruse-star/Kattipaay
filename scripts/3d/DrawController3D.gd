@@ -212,3 +212,17 @@ func _process(_delta: float) -> void:
 		# At most one preview rebuild per rendered frame, not per input sample.
 		current.rebuild_mesh()
 		mesh_dirty = false
+
+## Empty string means the proposed point meets the geometric drawing rules.
+static func reject_reason(hit: Dictionary, drawing_owner: int, eye: Vector3, reach: float) -> String:
+	if hit.is_empty():
+		return REJECT_OFF_SURFACE
+	var surface: Object = hit.get("collider")
+	if not (surface is CollisionObject3D) or not surface.is_in_group("graybox_surfaces"):
+		return REJECT_OFF_SURFACE
+	var point: Vector3 = hit.get("position", Vector3.ZERO)
+	if not Territory3D.can_draw(drawing_owner, point):
+		return REJECT_WRONG_SIDE
+	if eye.distance_to(point) > reach:
+		return REJECT_TOO_FAR
+	return ""
