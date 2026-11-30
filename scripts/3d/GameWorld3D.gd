@@ -96,6 +96,8 @@ var result_scene_exit_enabled := true
 var cpu_patrol_step := 0
 var cpu_inspection_count := 0
 var cpu_scan_cooldown := 0.0
+var human_mark_index := ChalkSpatialIndex3D.new()
+var cpu_mark_index := ChalkSpatialIndex3D.new()
 var cpu_stuck_seconds := 0.0
 var cpu_repath_count := 0
 var cpu_step_attempts := 0
@@ -603,7 +605,7 @@ func _cpu_inspect() -> void:
 	# It only looks for actually visible strokes at its current physical eye.
 	var eye := cpu_body.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var view := Vector3(-sin(cpu_view_yaw), -0.5, -cos(cpu_view_yaw)).normalized()
-	for stroke in saved_human_lines:
+	for stroke in human_mark_index.nearby(saved_human_lines, eye, cpu_inspection_radius):
 		if is_instance_valid(stroke) and ChalkMatchRules.can_strike(stroke.owner_id, CPU_ID, phase, stroke.struck) and stroke.visible_to_eye(eye, get_world_3d().direct_space_state, cpu_inspection_radius, cpu_body.get_rid(), view):
 			stroke.struck = true
 			stroke.discovered = true
@@ -622,7 +624,7 @@ func _human_strike_visible() -> void:
 	if human_strike_delay > 0.0:
 		_set_feedback("CPU distracted you: wait before striking")
 		return
-	var target := _find_human_strike_target(cpu_lines)
+	var target := _find_human_strike_target(cpu_mark_index.nearby(cpu_lines, walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES, ChalkMatchRules.DISCOVERY_DISTANCE_METRES))
 	if target.is_empty():
 		_set_feedback("Aim at nearby visible chalk, then strike")
 		return
@@ -923,14 +925,14 @@ func _reveal_nearby_cpu_strokes() -> void:
 		return
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var view := -camera.global_transform.basis.z
-	for stroke in cpu_lines:
+	for stroke in cpu_mark_index.nearby(cpu_lines, eye, ChalkMatchRules.DISCOVERY_DISTANCE_METRES):
 		if not is_instance_valid(stroke) or stroke.struck or stroke.discovered:
 			continue
 		if stroke.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid(), view):
 			stroke.discovered = true
 			stroke.visible = true
 			message = "Chalk spotted — aim and strike"
-	var target := _find_human_strike_target(cpu_lines)
+	var target := _find_human_strike_target(cpu_mark_index.nearby(cpu_lines, walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES, ChalkMatchRules.DISCOVERY_DISTANCE_METRES))
 	current_target = target.get("stroke") as ChalkStroke3D
 	strike_prompt.visible = is_instance_valid(current_target)
 	if strike_prompt.visible:
@@ -1577,7 +1579,7 @@ func _make_readiness_panel() -> void:
 	stack.add_theme_constant_override("separation", 12)
 	readiness_panel.add_child(stack)
 	var guide := Label.new()
-	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
+	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nOne continuous valid stroke counts as one mark. Stay within reach.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
 	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	guide.add_theme_font_size_override("font_size", 20)
 	stack.add_child(guide)

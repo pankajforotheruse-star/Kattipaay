@@ -257,13 +257,18 @@ func _add_3d_test_launch() -> void:
 	var launch := Button.new()
 	launch.name = "Play3DExperimentalButton"
 	launch.text = "PLAY 3D VILLAGE — VS CPU"
-	launch.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	launch.offset_left = 140.0
-	launch.offset_right = -140.0
-	launch.offset_top = -92.0
-	launch.offset_bottom = -32.0
+	launch.custom_minimum_size = Vector2(0, 64)
+	launch.add_theme_font_size_override("font_size", 22)
 	launch.pressed.connect(func() -> void:
 		if _difficulty_picker and is_instance_valid(_difficulty_picker):
 			_close_difficulty_picker()
 		_build_difficulty_picker(true))
-	add_child(launch)
+	var stack := _play_vs_cpu_btn.get_parent()
+	if stack is Container:
+		stack.add_child(launch)
+		stack.move_child(launch, 0)
+	else:
+		add_child(launch)
+		launch.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+		launch.offset_top = -80
+		launch.offset_bottom = -16
