@@ -9,7 +9,7 @@ var stroke_id: int = -1
 var surface_id: String = ""
 var local_points: PackedVector3Array = PackedVector3Array()
 var local_normals: PackedVector3Array = PackedVector3Array()
-var width_m: float = 0.06
+var width_m: float = 0.085
 var discovered: bool = false
 var struck: bool = false
 var is_sneak: bool = false
@@ -49,21 +49,24 @@ func rebuild_mesh() -> void:
 		return
 	var output := ImmediateMesh.new()
 	output.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i in range(1, local_points.size()):
-		var a := local_points[i - 1]
-		var b := local_points[i]
+	# Shared vertex pairs make adjacent segments meet at the same joint.
+	var left := PackedVector3Array()
+	var right := PackedVector3Array()
+	for i in range(local_points.size()):
+		var p := local_points[i]
 		var n := local_normals[i].normalized()
-		var tangent := (b - a).normalized()
+		var tangent := (local_points[mini(i + 1, local_points.size() - 1)] - local_points[maxi(i - 1, 0)]).normalized()
 		var lateral := tangent.cross(n).normalized()
 		if lateral.length_squared() < 0.01:
-			continue
-		var half := width_m * 0.5
-		var offset := n * 0.012
-		var v0 := a - lateral * half + offset
-		var v1 := a + lateral * half + offset
-		var v2 := b - lateral * half + offset
-		var v3 := b + lateral * half + offset
-		for point in [v0, v1, v2, v2, v1, v3]:
+			lateral = (local_points[mini(i + 1, local_points.size() - 1)] - p).cross(n).normalized()
+		if lateral.length_squared() < 0.01 and i > 0:
+			lateral = (right[i - 1] - left[i - 1]).normalized()
+		var center := p + n * 0.012
+		left.append(center - lateral * width_m * 0.5)
+		right.append(center + lateral * width_m * 0.5)
+	for i in range(1, local_points.size()):
+		var n := local_normals[i].normalized()
+		for point in [left[i - 1], right[i - 1], left[i], left[i], right[i - 1], right[i]]:
 			output.surface_set_normal(n)
 			output.surface_add_vertex(point)
 	output.surface_end()
@@ -71,7 +74,7 @@ func rebuild_mesh() -> void:
 	if chalk_material == null:
 		chalk_material = StandardMaterial3D.new()
 		chalk_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		chalk_material.albedo_color = Color(0.95, 0.92, 0.80, 1.0)
+		chalk_material.albedo_color = Color(1.0, 0.98, 0.90, 1.0)
 		chalk_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		chalk_material.no_depth_test = false
 	stroke_mesh.material_override = chalk_material
