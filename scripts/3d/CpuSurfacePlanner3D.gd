@@ -7,7 +7,7 @@ const PROBE_HEIGHT := 1.35
 const PROBE_DISTANCE := 3.0
 const GRID_STEP := 2.5
 
-static func collect_candidates(world: World3D, owner_id: int, nav_position: Vector3, scan_radius: float = 12.0) -> Array[Dictionary]:
+static func collect_candidates(world: World3D, owner_id: int, nav_position: Vector3, scan_radius: float = 12.0, score_concealment: bool = true) -> Array[Dictionary]:
 	var candidates: Array[Dictionary] = []
 	var physics := world.direct_space_state
 	var directions := [
@@ -35,7 +35,7 @@ static func collect_candidates(world: World3D, owner_id: int, nav_position: Vect
 					continue
 				# A surface can be a candidate only when the ray origin and the mark are
 				# inside the right zone. Navigation and physical access still need checking.
-				var score := _concealment_score(physics, point, hit["normal"], direction)
+				var score := _concealment_score(physics, point, hit["normal"], direction) if score_concealment else 0.0
 				candidates.append({"surface": collider, "position": point, "normal": hit["normal"],
 					"approach": probe, "concealment": score})
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:

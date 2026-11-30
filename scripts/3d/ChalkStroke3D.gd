@@ -79,7 +79,7 @@ func rebuild_mesh() -> void:
 		chalk_material.no_depth_test = false
 	stroke_mesh.material_override = chalk_material
 
-func visible_to_eye(eye_position: Vector3, physics: PhysicsDirectSpaceState3D, max_distance: float = 12.0, viewer_rid: RID = RID()) -> bool:
+func visible_to_eye(eye_position: Vector3, physics: PhysicsDirectSpaceState3D, max_distance: float = 12.0, viewer_rid: RID = RID(), view_direction: Vector3 = Vector3.ZERO, min_dot: float = ChalkMatchRules.VIEW_MIN_DOT) -> bool:
 	if local_points.is_empty() or struck:
 		return false
 	# Broad-phase before any physics raycast. Parent may be a moving cover,
@@ -91,7 +91,7 @@ func visible_to_eye(eye_position: Vector3, physics: PhysicsDirectSpaceState3D, m
 	# Visibility is evaluated per visible stroke segment, not per entire mark
 	# and not merely by one stored endpoint. Long strokes can be partly hidden.
 	for i in range(local_points.size()):
-		if _sample_point_visible(local_points[i], eye_position, physics, max_distance, viewer_rid):
+		if _sample_point_visible(local_points[i], eye_position, physics, max_distance, viewer_rid, view_direction, min_dot):
 			return true
 		if i == 0:
 			continue
@@ -100,16 +100,18 @@ func visible_to_eye(eye_position: Vector3, physics: PhysicsDirectSpaceState3D, m
 		var subdivisions := mini(64, maxi(1, ceili(a.distance_to(b) / 0.2)))
 		for j in range(1, subdivisions):
 			var p := a.lerp(b, float(j) / float(subdivisions))
-			if _sample_point_visible(p, eye_position, physics, max_distance, viewer_rid):
+			if _sample_point_visible(p, eye_position, physics, max_distance, viewer_rid, view_direction, min_dot):
 				return true
 	return false
 
-func _sample_point_visible(p: Vector3, eye: Vector3, physics: PhysicsDirectSpaceState3D, max_distance: float, viewer_rid: RID) -> bool:
+func _sample_point_visible(p: Vector3, eye: Vector3, physics: PhysicsDirectSpaceState3D, max_distance: float, viewer_rid: RID, view_direction: Vector3 = Vector3.ZERO, min_dot: float = ChalkMatchRules.VIEW_MIN_DOT) -> bool:
 	var target := to_global(p)
 	var dist := eye.distance_to(target)
 	if dist > max_distance or dist < 0.02:
 		return false
 	var direction := (eye - target) / dist
+	if view_direction.length_squared() > 0.001 and (-direction).dot(view_direction.normalized()) < min_dot:
+		return false
 	var query := PhysicsRayQueryParameters3D.create(eye, target + direction * 0.025)
 	if viewer_rid.is_valid():
 		query.exclude = [viewer_rid]
@@ -120,6 +122,10 @@ func _sample_point_visible(p: Vector3, eye: Vector3, physics: PhysicsDirectSpace
 	# sample, not when the wall itself hides a stroke on the far face.
 	if get_parent() is CollisionObject3D and hit.get("collider") == get_parent():
 		return (hit["position"] as Vector3).distance_to(target) < 0.12
+	# Adjacent static surfaces can share a gesture without claiming visibility
+	# through intervening cover. Only the actual sample location may qualify.
+	if get_parent() is StaticBody3D and hit.get("collider") is StaticBody3D:
+		return (hit["position"] as Vector3).distance_to(target) < 0.035
 	return false
 
 func to_save_dict() -> Dictionary:
@@ -161,3 +167,35 @@ func from_save_dict(data: Dictionary) -> bool:
 		add_surface_point(to_global(point), (global_transform.basis * normal).normalized(), false)
 	rebuild_mesh()
 	return true
+
+## Select an actual visible sample, not the first registry entry or a hidden center.
+func best_visible_sample(eye: Vector3, physics: PhysicsDirectSpaceState3D, view_direction: Vector3, viewer_rid: RID, max_distance: float = ChalkMatchRules.DISCOVERY_DISTANCE_METRES, min_dot: float = ChalkMatchRules.AIM_MIN_DOT) -> Dictionary:
+	if struck or local_points.is_empty() or view_direction.length_squared() < 0.001:
+		return {}
+	var scale := global_transform.basis.get_scale()
+	var radius := local_radius * maxf(scale.x, maxf(scale.y, scale.z))
+	if eye.distance_to(to_global(local_center)) > max_distance + radius:
+		return {}
+	var best: Dictionary = {}
+	var best_score := -INF
+	var forward := view_direction.normalized()
+	for i in range(local_points.size()):
+		var samples := PackedVector3Array([local_points[i]])
+		if i > 0:
+			var a := local_points[i - 1]
+			var b := local_points[i]
+			var count := mini(64, maxi(1, ceili(a.distance_to(b) / 0.15)))
+			for j in range(1, count):
+				samples.append(a.lerp(b, float(j) / float(count)))
+		for sample in samples:
+			var point := to_global(sample)
+			var offset := point - eye
+			var distance := offset.length()
+			if distance < 0.02 or distance > max_distance:
+				continue
+			var dot := offset.normalized().dot(forward)
+			var score := dot - distance * 0.005
+			if dot >= min_dot and score > best_score and _sample_point_visible(sample, eye, physics, max_distance, viewer_rid, forward, min_dot):
+				best_score = score
+				best = {"point": point, "score": score}
+	return best

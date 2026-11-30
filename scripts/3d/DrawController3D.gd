@@ -8,7 +8,7 @@ signal draw_rejected(reason: String)
 const REJECT_OFF_SURFACE := "You can't draw on that"
 const REJECT_WRONG_SIDE := "That's the CPU's side"
 const REJECT_TOO_FAR := "Too far — walk closer"
-@export var draw_range := 9.0
+@export var draw_range := ChalkMatchRules.DRAW_REACH_METRES
 @export var point_spacing := 0.065
 @export var max_connected_gap := 2.0
 @export var camera_ray_length := 50.0
@@ -21,6 +21,10 @@ var current: ChalkStroke3D
 var next_stroke_id := 1
 var active_touch_id := -1
 var last_reject_reason := ""
+var mouse_drawing := false
+var last_screen_point := Vector2.ZERO
+var mesh_dirty := false
+var previous_rejection := ""
 
 func configure(view: Camera3D, actor: CharacterBody3D) -> void:
 	camera = view
@@ -29,27 +33,36 @@ func configure(view: Camera3D, actor: CharacterBody3D) -> void:
 func reset_input() -> void:
 	_end_stroke()
 	active_touch_id = -1
+	mouse_drawing = false
+	previous_rejection = ""
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not enabled or camera == null or player == null:
-		if current != null or active_touch_id >= 0:
+		if current != null or active_touch_id >= 0 or mouse_drawing:
 			reset_input()
 		return
+	# Mouse-to-touch and touch-to-mouse emulation must not submit a gesture twice.
+	if event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if event is InputEventScreenTouch:
-		if event.pressed and active_touch_id == -1:
+		if event.pressed and active_touch_id == -1 and not mouse_drawing:
 			active_touch_id = event.index
+			last_screen_point = event.position
 			_begin_stroke(event.position)
 		elif not event.pressed and event.index == active_touch_id:
-			_end_stroke()
-			active_touch_id = -1
-	if event is InputEventScreenDrag and event.index == active_touch_id and current != null:
+			_append_stroke(event.position)
+			reset_input()
+	elif event is InputEventScreenDrag and event.index == active_touch_id:
 		_append_stroke(event.position)
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and active_touch_id < 0:
-		if event.pressed:
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and active_touch_id < 0:
+		if event.pressed and not mouse_drawing:
+			mouse_drawing = true
+			last_screen_point = event.position
 			_begin_stroke(event.position)
-		else:
-			_end_stroke()
-	if event is InputEventMouseMotion and current != null and active_touch_id < 0 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		elif not event.pressed and mouse_drawing:
+			_append_stroke(event.position)
+			reset_input()
+	elif event is InputEventMouseMotion and mouse_drawing and active_touch_id < 0:
 		_append_stroke(event.position)
 
 func _trace(screen_point: Vector2) -> Dictionary:
@@ -57,91 +70,74 @@ func _trace(screen_point: Vector2) -> Dictionary:
 	var end := origin + camera.project_ray_normal(screen_point) * camera_ray_length
 	var query := PhysicsRayQueryParameters3D.create(origin, end)
 	query.exclude = [player.get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(query)
-	last_reject_reason = reject_reason(hit, owner_id, player.global_position, draw_range)
-	if not last_reject_reason.is_empty():
-		return {}
-	return hit
-
-## Classify a trace so a refused press explains itself instead of silently doing nothing.
-## Empty string means the hit is a legal drawing target.
-static func reject_reason(hit: Dictionary, drawing_owner: int, eye: Vector3, reach: float) -> String:
-	if hit.is_empty():
-		return REJECT_OFF_SURFACE
-	var surface: Object = hit.get("collider")
-	if not (surface is CollisionObject3D) or not surface.is_in_group("graybox_surfaces"):
-		return REJECT_OFF_SURFACE
-	var point: Vector3 = hit.get("position", Vector3.ZERO)
-	if not Territory3D.can_draw(drawing_owner, point):
-		return REJECT_WRONG_SIDE
-	if eye.distance_to(point) > reach:
-		return REJECT_TOO_FAR
-	return ""
+	var physics := get_world_3d().direct_space_state
+	var hit := physics.intersect_ray(query)
+	last_reject_reason = physical_reject_reason(hit, owner_id, player, draw_range, physics)
+	return hit if last_reject_reason.is_empty() else {}
 
 func _begin_stroke(screen_point: Vector2) -> void:
 	if current != null:
 		return
+	last_screen_point = screen_point
 	var hit := _trace(screen_point)
 	if hit.is_empty():
-		if not last_reject_reason.is_empty():
-			draw_rejected.emit(last_reject_reason)
+		_report_rejection(last_reject_reason)
 		return
-	var surface := hit["collider"] as CollisionObject3D
-	var stroke := ChalkStroke3D.new()
-	stroke.name = "Stroke_%d" % next_stroke_id
-	stroke.stroke_id = next_stroke_id
-	stroke.owner_id = owner_id
-	stroke.surface_id = str(surface.get_path())
-	surface.add_child(stroke)
-	current = stroke
-	next_stroke_id += 1
-	stroke.add_surface_point(hit["position"], hit["normal"])
+	_begin_surface_segment(hit)
 
-## Interpolate fast drags on the *actual collider*, rather than drawing long
-## straight chords between sparse screen input events.
 func _append_stroke(screen_point: Vector2) -> void:
-	if current == null:
+	# Project intermediate screen positions, rather than joining world-space
+	# chords that can run through corners, air or the opponent's territory.
+	var distance_px := last_screen_point.distance_to(screen_point)
+	if distance_px < 0.01:
 		return
-	var hit := _trace(screen_point)
-	if hit.is_empty():
-		return
-	if hit["collider"] != current.get_parent():
-		_end_stroke()
-		_begin_stroke(screen_point)
-		return
-	var last: Vector3 = current.to_global(current.local_points[current.local_points.size() - 1])
-	var target: Vector3 = hit["position"]
-	var length := last.distance_to(target)
-	if length > max_connected_gap:
-		_end_stroke()
-		_begin_stroke(screen_point)
-		return
-	if length < point_spacing:
-		return
-	var surface := current.get_parent() as CollisionObject3D
-	var last_normal: Vector3 = (current.global_transform.basis * current.local_normals[current.local_normals.size() - 1]).normalized()
-	var target_normal: Vector3 = hit["normal"]
-	var count := mini(64, maxi(1, ceili(length / point_spacing)))
-	for i in range(1, count + 1):
-		var t := float(i) / float(count)
-		var normal := last_normal.slerp(target_normal, t).normalized()
-		var proposed := last.lerp(target, t)
-		var ray := PhysicsRayQueryParameters3D.create(proposed + normal * 0.22, proposed - normal * 0.22)
-		var sample := get_world_3d().direct_space_state.intersect_ray(ray)
-		if sample.is_empty() or sample.get("collider") != surface:
+	var steps := clampi(ceili(distance_px / 4.0), 1, 128)
+	var end_hit := _trace(screen_point)
+	if current != null and not end_hit.is_empty():
+		var last := current.to_global(current.local_points[current.local_points.size() - 1])
+		steps = maxi(steps, clampi(ceili(last.distance_to(end_hit["position"]) / point_spacing), 1, 128))
+	var origin := last_screen_point
+	for i in range(1, steps + 1):
+		var screen := origin.lerp(screen_point, float(i) / float(steps))
+		var hit := _trace(screen)
+		if hit.is_empty():
+			_report_rejection(last_reject_reason)
+			_end_stroke()
 			continue
-		current.add_surface_point(sample["position"], sample["normal"], false)
-	current.rebuild_mesh()
+		previous_rejection = ""
+		if current == null:
+			_begin_surface_segment(hit)
+			continue
+		var point: Vector3 = hit["position"]
+		var last := current.to_global(current.local_points[current.local_points.size() - 1])
+		var distance := last.distance_to(point)
+		var parent_surface := current.get_parent() as CollisionObject3D
+		var next_surface := hit["collider"] as CollisionObject3D
+		var same_anchor := next_surface == parent_surface or (parent_surface is StaticBody3D and next_surface is StaticBody3D)
+		# Static neighbours can share one physical anchor. Independently movable
+		# covers cannot: their chalk must follow their own transform.
+		if not same_anchor or distance > minf(max_connected_gap, 0.4):
+			_end_stroke()
+			_begin_surface_segment(hit)
+			continue
+		if distance >= point_spacing:
+			current.add_surface_point(point, hit["normal"], false)
+			mesh_dirty = true
+	last_screen_point = screen_point
 
 func _end_stroke() -> void:
 	if current == null:
 		return
-	if current.local_points.size() < 2:
-		current.queue_free()
-	else:
-		strokes.append(current)
-		stroke_finished.emit(current)
+	var completed := current
 	current = null
+	if mesh_dirty:
+		completed.rebuild_mesh()
+	mesh_dirty = false
+	if completed.local_points.size() < 2:
+		completed.queue_free()
+	else:
+		strokes.append(completed)
+		stroke_finished.emit(completed)
 
 func find_visible_strokes(eye_position: Vector3, max_distance: float = 8.0) -> Array[ChalkStroke3D]:
 	var visible_strokes: Array[ChalkStroke3D] = []
@@ -176,3 +172,43 @@ func load_strokes(records: Array[Dictionary], world_root: Node) -> int:
 		strokes.append(stroke)
 		restored += 1
 	return restored
+
+static func physical_reject_reason(hit: Dictionary, drawing_owner: int, actor: CharacterBody3D, reach: float, physics: PhysicsDirectSpaceState3D) -> String:
+	var eye := actor.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var reason := reject_reason(hit, drawing_owner, eye, reach)
+	if not reason.is_empty():
+		return reason
+	var point: Vector3 = hit["position"]
+	var direction := (point - eye).normalized()
+	var query := PhysicsRayQueryParameters3D.create(eye, point + direction * 0.07)
+	query.exclude = [actor.get_rid()]
+	var physical := physics.intersect_ray(query)
+	if physical.is_empty() or physical.get("collider") != hit.get("collider") or (physical["position"] as Vector3).distance_to(point) > 0.10:
+		return REJECT_OFF_SURFACE
+	return ""
+
+func _begin_surface_segment(hit: Dictionary) -> void:
+	var surface := hit["collider"] as CollisionObject3D
+	var stroke := ChalkStroke3D.new()
+	stroke.name = "Stroke_%d" % next_stroke_id
+	stroke.stroke_id = next_stroke_id
+	stroke.owner_id = owner_id
+	stroke.surface_id = str(surface.get_path())
+	surface.add_child(stroke)
+	current = stroke
+	next_stroke_id += 1
+	stroke.add_surface_point(hit["position"], hit["normal"], false)
+	mesh_dirty = true
+
+func _report_rejection(reason: String) -> void:
+	if not reason.is_empty() and reason != previous_rejection:
+		previous_rejection = reason
+		draw_rejected.emit(reason)
+
+func _process(_delta: float) -> void:
+	if not enabled and (current != null or active_touch_id >= 0 or mouse_drawing):
+		reset_input()
+	elif mesh_dirty and is_instance_valid(current):
+		# At most one preview rebuild per rendered frame, not per input sample.
+		current.rebuild_mesh()
+		mesh_dirty = false

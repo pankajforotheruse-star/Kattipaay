@@ -77,6 +77,9 @@ var practice_notice: Label
 var coin_result_seconds := 2.0
 var navigation_ready := false
 var coin_summary := ""
+var cpu_view_yaw := 0.0
+var strike_prompt: Label3D
+var current_target: ChalkStroke3D
 var phase_banner_seconds := 0.0
 var five_second_warned := false
 var clock_warning_count := 0
@@ -119,7 +122,11 @@ var cpu_roof_base: Vector3 = Vector3.INF
 
 func _ready() -> void:
 	super._ready()
-	rng.randomize()
+	var supplied_seed := int(ProjectSettings.get_setting("chalk_gaon/3d_match_seed", -1))
+	if supplied_seed >= 0:
+		rng.seed = supplied_seed
+	else:
+		rng.randomize()
 	match_seed = rng.seed
 	configured_draw_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_drawing_seconds", DRAW_TIME)))
 	configured_search_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_search_phase_seconds", SEARCH_TIME)))
@@ -142,6 +149,7 @@ func _ready() -> void:
 	_make_result_visual()
 	_make_phase_hud()
 	_make_territory_signs()
+	_make_strike_prompt()
 	_make_pause_menu()
 	# Delay ground graph sampling until the physics bodies are registered.
 	call_deferred("_begin_navigation")
@@ -261,6 +269,11 @@ func _physics_process(delta: float) -> void:
 		cpu_body.velocity.z = 0.0
 	else:
 		_advance_bot()
+	var flat_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
+	if flat_velocity.length_squared() > 0.08:
+		cpu_view_yaw = lerp_angle(cpu_view_yaw, atan2(-flat_velocity.x, -flat_velocity.z), minf(1.0, delta * 8.0))
+	elif phase == "SEARCHING" and searcher == CPU_ID and argument_delay <= 0.0:
+		cpu_view_yaw += delta * 1.8
 	var old_bot_position := cpu_body.global_position
 	var bot_grounded := cpu_body.is_on_floor()
 	# move_and_slide modifies velocity on wall impact. Capture the command
@@ -479,7 +492,7 @@ func _attempt_cpu_draw() -> bool:
 	# Otherwise the 2.5m proposal grid exhausts a few identical points.
 	var jitter := Vector3(sin(float(cpu_draw_attempts) * 2.399) * 0.28,
 		0.0, cos(float(cpu_draw_attempts) * 2.399) * 0.28)
-	var candidates := CpuSurfacePlanner3D.collect_candidates(get_world_3d(), CPU_ID, cpu_body.global_position + jitter, 2.7)
+	var candidates := CpuSurfacePlanner3D.collect_candidates(get_world_3d(), CPU_ID, cpu_body.global_position + jitter, 2.7, false)
 	# Match-seeded shuffle keeps complete CPU regression reproducible.
 	for index in range(candidates.size() - 1, 0, -1):
 		var swap_index := rng.randi_range(0, index)
@@ -492,6 +505,9 @@ func _attempt_cpu_draw() -> bool:
 			continue
 		var surface := candidate["surface"] as CollisionObject3D
 		var point: Vector3 = candidate["position"]
+		var physics := get_world_3d().direct_space_state
+		if not DrawController3D.physical_reject_reason({"collider": surface, "position": point}, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
+			continue
 		var too_close := false
 		for prior in cpu_recent_positions:
 			if prior.distance_to(point) < 0.18:
@@ -508,6 +524,8 @@ func _attempt_cpu_draw() -> bool:
 		var query := PhysicsRayQueryParameters3D.create(next_point + normal * 0.35, next_point - normal * 0.35)
 		var second := get_world_3d().direct_space_state.intersect_ray(query)
 		if second.is_empty() or second.get("collider") != surface:
+			continue
+		if not DrawController3D.physical_reject_reason(second, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
 			continue
 		var stroke := ChalkStroke3D.new()
 		stroke.stroke_id = 10000 + drawn_cpu_count
@@ -560,7 +578,7 @@ func _plan_cpu_draw_site() -> void:
 		cpu_draw_site_replans += 1
 
 func _cpu_inspect() -> void:
-	if phase != "SEARCHING" or searcher != CPU_ID:
+	if phase != "SEARCHING" or searcher != CPU_ID or argument_delay > 0.0:
 		return
 	if cpu_strike_cooldown > 0.0 or cpu_scan_cooldown > 0.0:
 		return
@@ -568,9 +586,10 @@ func _cpu_inspect() -> void:
 	_inspect_nearby_public_cover()
 	# CPU never chooses a waypoint from the player's hidden stroke coordinates.
 	# It only looks for actually visible strokes at its current physical eye.
-	var eye := cpu_body.global_position + Vector3(0, 1.45, 0)
+	var eye := cpu_body.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var view := Vector3(-sin(cpu_view_yaw), -0.5, -cos(cpu_view_yaw)).normalized()
 	for stroke in saved_human_lines:
-		if is_instance_valid(stroke) and ChalkMatchRules.can_strike(stroke.owner_id, CPU_ID, phase, stroke.struck) and stroke.visible_to_eye(eye, get_world_3d().direct_space_state, cpu_inspection_radius, cpu_body.get_rid()):
+		if is_instance_valid(stroke) and ChalkMatchRules.can_strike(stroke.owner_id, CPU_ID, phase, stroke.struck) and stroke.visible_to_eye(eye, get_world_3d().direct_space_state, cpu_inspection_radius, cpu_body.get_rid(), view):
 			stroke.struck = true
 			stroke.discovered = true
 			stroke.visible = false
@@ -588,17 +607,20 @@ func _human_strike_visible() -> void:
 	if human_strike_delay > 0.0:
 		_set_feedback("CPU distracted you: wait before striking")
 		return
-	var eye := walker.global_position + Vector3(0, 1.45, 0)
-	for stroke in cpu_lines:
-		if is_instance_valid(stroke) and ChalkMatchRules.can_strike(stroke.owner_id, HUMAN_ID, phase, stroke.struck) and stroke.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid()):
-			stroke.struck = true
-			stroke.discovered = true
-			stroke.visible = false
-			message = "You struck a CPU chalk line"
-			_actor_pose(HUMAN_ID, "strike")
-			_play_cue("play_line_strike")
-			return
-	_set_feedback("No chalk in sight — walk closer and look around")
+	var target := _find_human_strike_target(cpu_lines)
+	if target.is_empty():
+		_set_feedback("Aim at nearby visible chalk, then strike")
+		return
+	var stroke := target["stroke"] as ChalkStroke3D
+	stroke.struck = true
+	stroke.discovered = true
+	stroke.hide()
+	current_target = null
+	strike_prompt.hide()
+	message = "You struck a CPU chalk line"
+	_set_feedback(message)
+	_actor_pose(HUMAN_ID, "strike")
+	_play_cue("play_line_strike")
 
 func _advance_phase() -> void:
 	if phase == "RESULT" or practice_active or waiting_for_ready:
@@ -762,7 +784,7 @@ func _phase_hint() -> String:
 		return "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK"
 	if phase == "SEARCHING":
 		if searcher == HUMAN_ID:
-			return "E: STRIKE / INSPECT COVER  •  AIM AND WALK CLOSE"
+			return "E: STRIKE TARGETED CHALK / FIND" if is_instance_valid(current_target) else "E: STRIKE / INSPECT COVER  •  AIM AND WALK CLOSE"
 		return "CPU PAUSED %.1fs" % argument_delay if argument_delay > 0.0 else "Q: INTERRUPT CPU FOR 3s (ONCE)  •  FOLLOW THE CPU"
 	return ""
 
@@ -874,14 +896,20 @@ func _penalize_nearby(caught: ChalkStroke3D, owned_lines: Array[ChalkStroke3D]) 
 func _reveal_nearby_cpu_strokes() -> void:
 	if phase != "SEARCHING" or searcher != HUMAN_ID:
 		return
-	var eye := walker.global_position + Vector3(0, 1.45, 0)
+	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var view := -camera.global_transform.basis.z
 	for stroke in cpu_lines:
 		if not is_instance_valid(stroke) or stroke.struck or stroke.discovered:
 			continue
-		if stroke.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid()):
+		if stroke.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid(), view):
 			stroke.discovered = true
 			stroke.visible = true
-			message = "Chalk spotted nearby — press E to strike"
+			message = "Chalk spotted — aim and strike"
+	var target := _find_human_strike_target(cpu_lines)
+	current_target = target.get("stroke") as ChalkStroke3D
+	strike_prompt.visible = is_instance_valid(current_target)
+	if strike_prompt.visible:
+		strike_prompt.global_position = (target["point"] as Vector3) + Vector3.UP * 0.18
 
 func _make_touch_controls() -> void:
 	if not DisplayServer.is_touchscreen_available():
@@ -1435,6 +1463,9 @@ func _set_match_paused(paused: bool) -> void:
 		_set_game_cursor()
 
 func _reset_match_input() -> void:
+	current_target = null
+	if strike_prompt != null:
+		strike_prompt.hide()
 	if draw_controller != null:
 		draw_controller.enabled = false
 		draw_controller.reset_input()
@@ -1653,3 +1684,29 @@ func _start_ready_match() -> void:
 
 func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(HUMAN_ID, position, phase, searcher)
+
+func _make_strike_prompt() -> void:
+	strike_prompt = Label3D.new()
+	strike_prompt.text = "E / FIND — STRIKE"
+	strike_prompt.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	strike_prompt.font_size = 40
+	strike_prompt.pixel_size = 0.006
+	strike_prompt.modulate = Color(1.0, 0.92, 0.55)
+	strike_prompt.no_depth_test = false
+	add_child(strike_prompt)
+	strike_prompt.hide()
+
+func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
+	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var forward := -camera.global_transform.basis.z
+	var best: Dictionary = {}
+	var best_score := -INF
+	for stroke in lines:
+		if not is_instance_valid(stroke) or not ChalkMatchRules.can_strike(stroke.owner_id, HUMAN_ID, "SEARCHING", stroke.struck):
+			continue
+		var sample := stroke.best_visible_sample(eye, get_world_3d().direct_space_state, forward, walker.get_rid())
+		if not sample.is_empty() and float(sample["score"]) > best_score:
+			best_score = float(sample["score"])
+			best = sample
+			best["stroke"] = stroke
+	return best

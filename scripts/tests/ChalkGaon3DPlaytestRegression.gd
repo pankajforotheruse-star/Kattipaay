@@ -12,7 +12,7 @@ func _run() -> void:
 	var game := scene.instantiate()
 	root.add_child(game)
 	await physics_frame
-	_check(game.draw_controller.draw_range >= 8.0, "Freehand draw reach supports nearby walls and rooftops")
+	_check(is_equal_approx(game.draw_controller.draw_range, ChalkMatchRules.DRAW_REACH_METRES), "Freehand drawing uses the shared physical reach")
 	_check(game.draw_controller.point_spacing <= 0.1, "Freehand drag uses dense samples")
 	_check(game.coin_panel != null and not game.coin_panel.visible, "Coin overlay starts hidden")
 	_check(game.walker.get_node_or_null("HumanAvatar") != null, "Player uses humanoid rig")
@@ -33,7 +33,8 @@ func _run() -> void:
 		game.phase = "SEARCHING"
 		game.searcher = 2
 		game.cpu_body.global_position = Vector3(-3.5, 0.85, 0)
-		game.cpu_inspection_radius = 4.0
+		game.cpu_inspection_radius = ChalkMatchRules.DISCOVERY_DISTANCE_METRES
+		game.cpu_view_yaw = 0.0
 		game.cpu_strike_cooldown = 0.0
 		await physics_frame
 		game._cpu_inspect()

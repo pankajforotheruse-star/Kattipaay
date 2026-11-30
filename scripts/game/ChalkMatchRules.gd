@@ -8,6 +8,11 @@ const DRAW_SECONDS := 40.0
 const MEETING_SECONDS := 15.0
 const SEARCH_SECONDS := 30.0
 const DISCOVERY_DISTANCE_METRES := 3.5
+## Same physical draw reach and field of view for both 3D participants.
+const DRAW_REACH_METRES := 3.5
+const EYE_OFFSET_METRES := 0.65
+const VIEW_MIN_DOT := 0.35
+const AIM_MIN_DOT := 0.84
 const CPU_MARK_RANGES := [
 	Vector2i(50, 100), Vector2i(65, 120),
 	Vector2i(85, 150), Vector2i(110, 180)
