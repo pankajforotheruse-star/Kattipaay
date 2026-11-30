@@ -18,8 +18,12 @@ func _run() -> void:
 	_check(game.phase == "DRAWING", "Drawing phase starts")
 	await process_frame
 	_check(game.cpu_nav.built, "CPU ground navigation built")
-	game._attempt_cpu_draw()
-	_check(game.drawn_cpu_count > 0, "CPU physically places 3D chalk on a village surface")
+	# The CPU must finish its real writing action before earning a mark.
+	for frame in range(180):
+		await physics_frame
+		if game.drawn_cpu_count > 0:
+			break
+	_check(game.drawn_cpu_count > 0, "CPU physically completes a progressive chalk line on a village surface")
 	var remaining: float = game.phase_left
 	game.match_paused = true
 	game._process(1.0)

@@ -45,6 +45,18 @@ var drawn_cpu_count := 0
 var cpu_target := 0
 var cpu_draw_interval := 0.5
 var cpu_recent_positions := PackedVector3Array()
+var cpu_contact_patch: Array[Dictionary] = []
+var cpu_draw_travelling := false
+var cpu_pending_stroke: ChalkStroke3D
+var cpu_pending_contact: Dictionary = {}
+var cpu_contact_progress := 0.0
+var cpu_contact_duration := 0.14
+var cpu_contact_prepare := 0.0
+var cpu_contact_sneak := false
+var cpu_contact_last_sample := Vector3.ZERO
+var cpu_contact_rest := 0.0
+var cpu_contact_relocations := 0
+var cpu_contact_cancellations := 0
 var cpu_draw_site := Vector3.INF
 var cpu_draw_site_replan_timer := 0.0
 var cpu_draw_attempts := 0
@@ -311,7 +323,10 @@ func _physics_process(delta: float) -> void:
 		cpu_repath_count += 1
 		cpu_path.clear()
 		cpu_route_index = 0
-		_choose_cpu_destination()
+		if phase == "DRAWING":
+			_begin_cpu_relocation()
+		else:
+			_choose_cpu_destination()
 
 func _process(delta: float) -> void:
 	if waiting_for_ready:
@@ -323,8 +338,7 @@ func _process(delta: float) -> void:
 		return
 	# The normal graybox uses debug-phase toggling; the 3D match owns it here.
 	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
-	if draw_controller.enabled and draw_controller.current != null:
-		_actor_pose(HUMAN_ID, "draw")
+	_update_chalk_carry_states()
 	_update_draw_preview(delta)
 	if practice_active:
 		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
@@ -366,15 +380,10 @@ func _process(delta: float) -> void:
 	human_reveal_scan_cooldown = maxf(0.0, human_reveal_scan_cooldown - delta)
 	cpu_idle_time -= delta
 	if phase == "DRAWING":
-		cpu_draw_site_replan_timer = maxf(0.0, cpu_draw_site_replan_timer - delta)
-		if cpu_idle_time <= 0.0:
-			var success := _attempt_cpu_draw()
-			# Recover missed physical placement opportunities instead of
-			# silently losing a full scheduled drawing interval.
-			var remaining := maxf(phase_left, 0.1)
-			var remaining_marks := maxi(0, cpu_target - drawn_cpu_count)
-			cpu_idle_time = maxf(0.065, remaining / float(maxi(remaining_marks, 1))) if success else 0.11
+		_tick_cpu_writing(delta)
 	elif phase == "SEARCHING":
+		if is_instance_valid(cpu_pending_stroke):
+			_tick_cpu_contact(delta)
 		if cheating_enabled and searcher == HUMAN_ID and cpu_idle_time <= 0.0:
 			_cpu_defender_action()
 			cpu_idle_time = 3.5
@@ -470,6 +479,15 @@ func _choose_cpu_destination() -> void:
 	cpu_route_index = 0
 
 func _advance_bot() -> void:
+	if is_instance_valid(cpu_pending_stroke) or (phase == "DRAWING" and not cpu_draw_travelling):
+		cpu_body.velocity.x = 0.0
+		cpu_body.velocity.z = 0.0
+		return
+	if phase == "DRAWING" and cpu_draw_travelling and cpu_route_index >= cpu_path.size():
+		cpu_draw_travelling = false
+		cpu_body.velocity.x = 0.0
+		cpu_body.velocity.z = 0.0
+		return
 	if phase == "MEETING":
 		cpu_body.velocity.x = 0.0
 		cpu_body.velocity.z = 0.0
@@ -502,76 +520,249 @@ func _advance_bot() -> void:
 		cpu_body.velocity.z = 0.0
 
 func _attempt_cpu_draw() -> bool:
-	if drawn_cpu_count >= cpu_target or not cpu_nav.built:
+	# A successful call reserves a physical writing action, NOT a score.
+	# Each subsequent frame lays another checked part of the actual line.
+	if phase != "DRAWING" or drawn_cpu_count >= cpu_target or not cpu_nav.built or cpu_draw_travelling or is_instance_valid(cpu_pending_stroke):
+		return false
+	if not cpu_body.is_on_floor() or Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length() > CharacterRig3D.MOVING_SPEED:
 		return false
 	cpu_draw_attempts += 1
-	# Vary probe origins while remaining within the physical reach envelope.
-	# Otherwise the 2.5m proposal grid exhausts a few identical points.
-	var jitter := Vector3(sin(float(cpu_draw_attempts) * 2.399) * 0.28,
-		0.0, cos(float(cpu_draw_attempts) * 2.399) * 0.28)
-	var candidates := CpuSurfacePlanner3D.collect_candidates(get_world_3d(), CPU_ID, cpu_body.global_position + jitter, 2.7, false)
-	# Match-seeded shuffle keeps complete CPU regression reproducible.
-	for index in range(candidates.size() - 1, 0, -1):
-		var swap_index := rng.randi_range(0, index)
-		var saved: Dictionary = candidates[index]
-		candidates[index] = candidates[swap_index]
-		candidates[swap_index] = saved
-	for candidate in candidates:
-		var approach: Vector3 = candidate["approach"]
-		if cpu_body.global_position.distance_to(approach) > 3.0:
-			continue
-		var surface := candidate["surface"] as CollisionObject3D
-		var point: Vector3 = candidate["position"]
-		var physics := get_world_3d().direct_space_state
-		if not DrawController3D.physical_reject_reason({"collider": surface, "position": point}, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
-			continue
-		var too_close := false
-		for prior in cpu_recent_positions:
-			if prior.distance_to(point) < 0.18:
-				too_close = true
-				break
-		if too_close:
-			continue
-		var normal: Vector3 = candidate["normal"]
-		var offset := normal.cross(Vector3.UP).normalized()
-		if offset.length_squared() < 0.01:
-			offset = normal.cross(Vector3.RIGHT).normalized()
-		var next_point := point + offset * 0.4
-		# Check the second stroke endpoint remains on the same physical surface.
-		var query := PhysicsRayQueryParameters3D.create(next_point + normal * 0.35, next_point - normal * 0.35)
-		var second := get_world_3d().direct_space_state.intersect_ray(query)
-		if second.is_empty() or second.get("collider") != surface:
-			continue
-		if not DrawController3D.physical_reject_reason(second, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
-			continue
-		var stroke := ChalkStroke3D.new()
-		stroke.stroke_id = 10000 + drawn_cpu_count
-		stroke.owner_id = CPU_ID
-		stroke.surface_id = str(surface.get_path())
-		surface.add_child(stroke)
-		stroke.add_surface_point(point, normal)
-		stroke.add_surface_point(second["position"], second["normal"])
-		cpu_lines.append(stroke)
-		stroke.visible = false
-		_actor_pose(CPU_ID, "draw")
+	if cpu_contact_patch.is_empty():
+		cpu_contact_patch = _make_cpu_contact_patch()
+	while not cpu_contact_patch.is_empty():
+		var candidate: Dictionary = cpu_contact_patch.pop_front()
+		if _start_cpu_contact_stroke(candidate):
+			return true
+	cpu_draw_failures += 1
+	_begin_cpu_relocation()
+	return false
+
+## Real stationary clusters of parallel short chalk lines. Adjacent lines
+## use the same local writing area; no access to the opponent's chalk registry.
+func _make_cpu_contact_patch() -> Array[Dictionary]:
+	var best: Array[Dictionary] = []
+	var wall_best: Array[Dictionary] = []
+	var floor_best: Array[Dictionary] = []
+	var origin := cpu_body.global_position
+	var offset := rng.randf_range(-PI, PI)
+	for azimuth in range(8):
+		var angle := offset + float(azimuth) * TAU / 8.0
+		var forward := Vector3(sin(angle), 0.0, cos(angle))
+		var right := forward.cross(Vector3.UP).normalized()
+		var floor_patch: Array[Dictionary] = []
+		var wall_patch: Array[Dictionary] = []
+		for row in range(2):
+			for column in range(6):
+				var side := (float(column) - 2.5) * 0.115
+				var depth := 0.20 + float(row) * 0.24
+				var foot := origin + forward * depth + right * side
+				var finish := foot + forward * 0.14
+				var first := _cpu_surface_ray(foot + Vector3.UP * 0.50, foot + Vector3.DOWN * 1.20)
+				var second := _cpu_surface_ray(finish + Vector3.UP * 0.50, finish + Vector3.DOWN * 1.20)
+				var floor_line := _validated_cpu_pair(first, second)
+				if not floor_line.is_empty():
+					floor_patch.append(floor_line)
+				var wall_start := origin + right * side + Vector3.UP * (-0.16 + float(row) * 0.30)
+				var wall_end := wall_start + Vector3.UP * 0.14
+				first = _cpu_surface_ray(wall_start, wall_start + forward * 0.74)
+				second = _cpu_surface_ray(wall_end, wall_end + forward * 0.74)
+				var wall_line := _validated_cpu_pair(first, second)
+				if not wall_line.is_empty():
+					wall_patch.append(wall_line)
+		if floor_patch.size() > floor_best.size():
+			floor_best = floor_patch
+		if wall_patch.size() > wall_best.size():
+			wall_best = wall_patch
+		# Prefer a productive wall when physically accessible; otherwise the
+		# floor remains a real surface. All proposals are checked again at use.
+		if wall_best.size() >= 10:
+			return wall_best
+		if floor_best.size() >= 12 and azimuth >= 2:
+			break
+	best = wall_best if wall_best.size() >= 6 else floor_best
+	return best
+
+func _cpu_surface_ray(from: Vector3, to: Vector3) -> Dictionary:
+	var query := PhysicsRayQueryParameters3D.create(from, to)
+	query.exclude = [cpu_body.get_rid()]
+	return get_world_3d().direct_space_state.intersect_ray(query)
+
+func _validated_cpu_pair(first: Dictionary, second: Dictionary) -> Dictionary:
+	if first.is_empty() or second.is_empty() or first.get("collider") != second.get("collider"):
+		return {}
+	var surface := first.get("collider") as CollisionObject3D
+	if surface == null or not surface.is_in_group("graybox_surfaces"):
+		return {}
+	var point: Vector3 = first["position"]
+	var end: Vector3 = second["position"]
+	var normal: Vector3 = first["normal"]
+	var end_normal: Vector3 = second["normal"]
+	if point.distance_to(end) < 0.10 or point.distance_to(end) > 0.22 or normal.dot(end_normal) < 0.96:
+		return {}
+	var physics := get_world_3d().direct_space_state
+	if not DrawController3D.chalk_contact_reject_reason(first, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty() or not DrawController3D.chalk_contact_reject_reason(second, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
+		return {}
+	for prior in cpu_recent_positions:
+		if prior.distance_to(point) < 0.105:
+			return {}
+	return {"surface": surface, "start": surface.to_local(point), "end": surface.to_local(end), "normal": (surface.global_basis.inverse() * normal).normalized()}
+
+func _start_cpu_contact_stroke(candidate: Dictionary, sneak: bool = false) -> bool:
+	var surface := candidate.get("surface") as CollisionObject3D
+	if not is_instance_valid(surface):
+		return false
+	var point := surface.to_global(candidate["start"])
+	var end := surface.to_global(candidate["end"])
+	var normal := (surface.global_basis * (candidate["normal"] as Vector3)).normalized()
+	var physics := get_world_3d().direct_space_state
+	for sample in [point, end]:
+		if not DrawController3D.chalk_contact_reject_reason({"collider": surface, "position": sample}, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, physics).is_empty():
+			return false
+	var stroke := ChalkStroke3D.new()
+	stroke.stroke_id = (20000 + cpu_sneak_uses) if sneak else (10000 + drawn_cpu_count)
+	stroke.owner_id = CPU_ID
+	stroke.is_sneak = sneak
+	stroke.surface_id = str(surface.get_path())
+	surface.add_child(stroke)
+	stroke.hide()
+	cpu_pending_stroke = stroke
+	cpu_pending_contact = candidate
+	cpu_contact_sneak = sneak
+	cpu_contact_progress = 0.0
+	cpu_contact_last_sample = point
+	cpu_contact_duration = clampf(cpu_draw_interval * 0.53, 0.085, 0.22)
+	var rig := _chalk_rig(CPU_ID)
+	var adjacent := is_instance_valid(rig) and rig.writing_state == "hover" and rig.contact_point.distance_to(point) <= CharacterRig3D.NEARBY_GAP
+	cpu_contact_prepare = 0.025 if adjacent else 0.12
+	if is_instance_valid(rig):
+		rig.prepare_chalk_contact(point, normal)
+	cpu_body.velocity.x = 0.0
+	cpu_body.velocity.z = 0.0
+	return true
+
+func _tick_cpu_writing(delta: float) -> void:
+	if is_instance_valid(cpu_pending_stroke):
+		_tick_cpu_contact(delta)
+		return
+	if cpu_draw_travelling or drawn_cpu_count >= cpu_target:
+		return
+	cpu_contact_rest = maxf(0.0, cpu_contact_rest - delta)
+	if cpu_contact_rest > 0.0:
+		return
+	_attempt_cpu_draw()
+
+func _tick_cpu_contact(delta: float) -> void:
+	if not is_instance_valid(cpu_pending_stroke):
+		return
+	var surface := cpu_pending_contact.get("surface") as CollisionObject3D
+	if not is_instance_valid(surface):
+		_cancel_cpu_contact()
+		return
+	var normal := (surface.global_basis * (cpu_pending_contact["normal"] as Vector3)).normalized()
+	var start := surface.to_global(cpu_pending_contact["start"])
+	var end := surface.to_global(cpu_pending_contact["end"])
+	var rig := _chalk_rig(CPU_ID)
+	if cpu_contact_prepare > 0.0:
+		cpu_contact_prepare -= delta
+		if is_instance_valid(rig):
+			rig.prepare_chalk_contact(start, normal)
+		return
+	var progress := minf(1.0, cpu_contact_progress + delta / cpu_contact_duration)
+	var desired := start.lerp(end, progress)
+	# Validate the actual sample against the surface again; a moving cover or
+	# obstruction can invalidate a previously reserved stroke.
+	var sample := _cpu_surface_ray(desired + normal * 0.10, desired - normal * 0.10)
+	if sample.is_empty() or sample.get("collider") != surface or not DrawController3D.chalk_contact_reject_reason(sample, CPU_ID, cpu_body, ChalkMatchRules.DRAW_REACH_METRES, get_world_3d().direct_space_state).is_empty():
+		_cancel_cpu_contact()
+		cpu_contact_patch.clear()
+		if phase == "DRAWING":
+			_begin_cpu_relocation()
+		return
+	if cpu_pending_stroke.local_points.is_empty():
+		cpu_pending_stroke.add_surface_point(start, normal, false)
+	var point: Vector3 = sample["position"]
+	cpu_pending_stroke.add_surface_point(point, sample["normal"], false)
+	cpu_pending_stroke.rebuild_mesh()
+	cpu_contact_last_sample = point
+	cpu_contact_progress = progress
+	if is_instance_valid(rig):
+		rig.set_chalk_contact(point, sample["normal"])
+	if progress < 1.0:
+		return
+	var completed := cpu_pending_stroke
+	cpu_pending_stroke = null
+	cpu_pending_contact.clear()
+	if is_instance_valid(rig):
+		rig.end_chalk_contact()
+	if completed.local_points.size() < 2:
+		completed.queue_free()
+		return
+	cpu_lines.append(completed)
+	cpu_recent_positions.append(start)
+	if cpu_contact_sneak:
+		cpu_sneak_uses += 1
+		var eye := walker.global_position + Vector3(0, 1.45, 0)
+		if completed.visible_to_eye(eye, get_world_3d().direct_space_state, 7.0, walker.get_rid()):
+			completed.struck = true
+			completed.hide()
+			_penalize_nearby(completed, cpu_lines)
+			message = "You spotted CPU sneaking; nearby marks penalized"
+	else:
 		drawn_cpu_count += 1
 		if drawn_cpu_count % 6 == 0:
 			_play_cue("play_chalk_draw")
-		cpu_recent_positions.append(point)
-		cpu_consecutive_draw_failures = 0
-		return true
-	cpu_draw_failures += 1
-	cpu_consecutive_draw_failures += 1
-	# Do not abandon a productive surface after one unlucky proposal.
-	# A route change costs precious physical travel time at high difficulties.
-	if cpu_consecutive_draw_failures >= 6 and cpu_draw_site_replan_timer <= 0.0:
-		_plan_cpu_draw_site()
-		cpu_consecutive_draw_failures = 0
-	return false
+	cpu_contact_sneak = false
+	cpu_contact_rest = 0.025
+	cpu_consecutive_draw_failures = 0
+	# Leave each completed patch to physically find another location.
+	if phase == "DRAWING" and cpu_contact_patch.is_empty() and drawn_cpu_count < cpu_target:
+		_begin_cpu_relocation()
 
-## Replan toward *reachable* publicly traversable drawing surfaces.
-## A candidate is only a proposal; chalk is placed later, after the actual
-## CharacterBody3D arrives within physical reach and a fresh raycast succeeds.
+func _cancel_cpu_contact() -> void:
+	if is_instance_valid(cpu_pending_stroke):
+		cpu_pending_stroke.queue_free()
+		cpu_contact_cancellations += 1
+	cpu_pending_stroke = null
+	cpu_pending_contact.clear()
+	cpu_contact_progress = 0.0
+	cpu_contact_prepare = 0.0
+	cpu_contact_sneak = false
+	var rig := _chalk_rig(CPU_ID)
+	if is_instance_valid(rig):
+		rig.cancel_writing()
+
+func _begin_cpu_relocation() -> void:
+	cpu_contact_patch.clear()
+	var rig := _chalk_rig(CPU_ID)
+	if is_instance_valid(rig):
+		rig.cancel_writing()
+	cpu_draw_travelling = false
+	cpu_path.clear()
+	cpu_route_index = 0
+	var origin := cpu_body.global_position
+	var start_angle := rng.randf_range(-PI, PI)
+	# Short public navigation routes keep travel visible without making
+	# Nightmare's quota depend on crossing the whole village each time.
+	for i in range(16):
+		var angle := start_angle + float(i) * TAU / 16.0
+		var distance := 2.0 if i < 8 else 3.2
+		var target := origin + Vector3(cos(angle), 0.0, sin(angle)) * distance
+		if Territory3D.zone_of(target) != Territory3D.Zone.CPU:
+			continue
+		var route := cpu_nav.find_path_near(origin, target, 1)
+		if route.size() < 2:
+			continue
+		var destination := route[route.size() - 1]
+		if Vector2(destination.x - origin.x, destination.z - origin.z).length() < 1.2:
+			continue
+		cpu_path = route
+		cpu_route_index = 0
+		cpu_draw_travelling = true
+		cpu_contact_relocations += 1
+		cpu_draw_site_replans += 1
+		return
+	cpu_contact_rest = 0.10
+
 func _plan_cpu_draw_site() -> void:
 	cpu_draw_site_replan_timer = 1.2
 	cpu_draw_site = Vector3.INF
@@ -642,6 +833,9 @@ func _human_strike_visible() -> void:
 func _advance_phase() -> void:
 	if phase == "RESULT" or practice_active or waiting_for_ready:
 		return
+	_cancel_cpu_contact()
+	cpu_contact_patch.clear()
+	cpu_draw_travelling = false
 	phase_banner_seconds = 0.0
 	if phase_banner != null:
 		phase_banner.hide()
@@ -740,7 +934,11 @@ func _begin_search(who: int) -> void:
 func _finish_match() -> void:
 	if phase == "RESULT":
 		return
+	_cancel_cpu_contact()
+	cpu_contact_patch.clear()
+	cpu_draw_travelling = false
 	phase = "RESULT"
+	_update_chalk_carry_states()
 	result_hold_left = maxf(3.0, float(ProjectSettings.get_setting("chalk_gaon/solo_winner_hold_seconds", 3.0)))
 	drawing_mode = false
 	if draw_controller != null:
@@ -861,49 +1059,18 @@ func _push_nearby_crate() -> void:
 	message = "You moved the cover"
 
 func _cpu_defender_action() -> void:
-	# A limited defensive action occurs only while the human searches CPU territory.
-	if searcher != HUMAN_ID or phase != "SEARCHING":
+	if searcher != HUMAN_ID or phase != "SEARCHING" or is_instance_valid(cpu_pending_stroke):
 		return
 	if cpu_argue_uses < 1 and cpu_sneak_uses > 0:
 		cpu_argue_uses += 1
 		human_strike_delay = 3.0
 		message = "CPU argued back — your strike is delayed"
 		return
-	if cpu_sneak_uses >= 3:
+	if cpu_sneak_uses >= 3 or Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length() > CharacterRig3D.MOVING_SPEED:
 		return
-	var eye := walker.global_position + Vector3(0, 1.45, 0)
-	var candidates := CpuSurfacePlanner3D.collect_candidates(get_world_3d(), CPU_ID, cpu_body.global_position, 2.5)
-	for candidate in candidates:
-		var surface := candidate["surface"] as CollisionObject3D
-		var point: Vector3 = candidate["position"]
-		if cpu_body.global_position.distance_to(point) > 2.7:
-			continue
-		var normal: Vector3 = candidate["normal"]
-		var lateral := normal.cross(Vector3.UP).normalized()
-		if lateral.length_squared() < 0.01:
-			lateral = normal.cross(Vector3.RIGHT).normalized()
-		var second := point + lateral * 0.35
-		var query := PhysicsRayQueryParameters3D.create(second + normal * 0.3, second - normal * 0.3)
-		var hit := get_world_3d().direct_space_state.intersect_ray(query)
-		if hit.is_empty() or hit.get("collider") != surface:
-			continue
-		var stroke := ChalkStroke3D.new()
-		stroke.owner_id = CPU_ID
-		stroke.stroke_id = 20000 + cpu_sneak_uses
-		stroke.is_sneak = true
-		stroke.surface_id = str(surface.get_path())
-		surface.add_child(stroke)
-		stroke.add_surface_point(point, normal)
-		stroke.add_surface_point(hit["position"], hit["normal"])
-		cpu_lines.append(stroke)
-		stroke.visible = false
-		cpu_sneak_uses += 1
-		if stroke.visible_to_eye(eye, get_world_3d().direct_space_state, 7.0, walker.get_rid()):
-			stroke.struck = true
-			stroke.visible = false
-			_penalize_nearby(stroke, cpu_lines)
-			message = "You spotted CPU sneaking; nearby marks penalized"
-		return
+	for candidate in _make_cpu_contact_patch():
+		if _start_cpu_contact_stroke(candidate, true):
+			return
 
 func _penalize_nearby(caught: ChalkStroke3D, owned_lines: Array[ChalkStroke3D]) -> void:
 	if caught.local_points.is_empty():
@@ -1126,6 +1293,8 @@ func _save_round_result() -> void:
 		"cpu_draw_shortfall": maxi(0, cpu_target - drawn_cpu_count),
 		"cpu_draw_failures": cpu_draw_failures,
 		"cpu_draw_site_replans": cpu_draw_site_replans,
+		"cpu_contact_relocations": cpu_contact_relocations,
+		"cpu_contact_cancellations": cpu_contact_cancellations,
 		"human_survivors": _count_survivors(saved_human_lines),
 		"cpu_survivors": _count_survivors(cpu_lines),
 		"cpu_inspections": cpu_total_inspections,
@@ -1516,6 +1685,10 @@ func _set_match_paused(paused: bool) -> void:
 	message = "PAUSED" if paused else "RESUMED"
 	if pause_menu != null:
 		pause_menu.visible = paused
+	for owner in [HUMAN_ID, CPU_ID]:
+		var rig := _chalk_rig(owner)
+		if is_instance_valid(rig):
+			rig.set_process(not paused)
 	if paused:
 		_reset_match_input()
 		if coin_tween != null and coin_tween.is_running():
@@ -1535,6 +1708,8 @@ func _reset_match_input() -> void:
 	if draw_controller != null:
 		draw_controller.enabled = false
 		draw_controller.reset_input()
+		if is_instance_valid(draw_controller.actor_rig):
+			draw_controller.actor_rig.cancel_writing()
 	mobile_move = Vector2.ZERO
 	mobile_move_touch = -1
 	mobile_jump = false
@@ -1855,6 +2030,8 @@ func _update_draw_preview(delta: float) -> void:
 	draw_preview.visible = not hit.is_empty()
 	if draw_preview.visible:
 		draw_preview.global_position = (hit["position"] as Vector3) + (hit["normal"] as Vector3) * 0.055
+		if draw_controller.current == null and is_instance_valid(draw_controller.actor_rig):
+			draw_controller.actor_rig.prepare_chalk_contact(hit["position"], hit["normal"])
 
 func _find_aimed_cover() -> RigidBody3D:
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
@@ -1886,3 +2063,17 @@ func _find_aimed_cover() -> RigidBody3D:
 ## Headless CI must exercise desktop prompts, not the dummy display's touch capability.
 func _uses_touch_controls() -> bool:
 	return DisplayServer.get_name() != "headless" and DisplayServer.is_touchscreen_available()
+
+func _chalk_rig(owner: int) -> CharacterRig3D:
+	var actor := walker if owner == HUMAN_ID else cpu_body
+	if actor == null:
+		return null
+	return actor.get_node_or_null("HumanAvatar" if owner == HUMAN_ID else "CpuAvatar") as CharacterRig3D
+
+func _update_chalk_carry_states() -> void:
+	var human := _chalk_rig(HUMAN_ID)
+	var bot := _chalk_rig(CPU_ID)
+	if is_instance_valid(human):
+		human.set_carrying_chalk(phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and drawing_mode))
+	if is_instance_valid(bot):
+		bot.set_carrying_chalk((phase == "DRAWING" and not practice_active) or is_instance_valid(cpu_pending_stroke))

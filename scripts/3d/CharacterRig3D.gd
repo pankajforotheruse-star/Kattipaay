@@ -25,6 +25,7 @@ var head: Node3D
 var visual_root: Node3D
 var elbows: Array[Node3D] = []
 var knees: Array[Node3D] = []
+var feet: Array[MeshInstance3D] = []
 var chalk_tool: MeshInstance3D
 var right_wrist: Node3D
 var chalk_tip: Marker3D
@@ -137,7 +138,7 @@ func _ready() -> void:
 		if opponent:
 			_part("KneeJoint", _sphere(0.08), Vector3.ZERO, dark_metal, knee)
 		_part("Shin", _box(Vector3(0.13, 0.25, 0.14)) if opponent else _capsule(0.084, 0.27), Vector3(0, -0.12, 0), metal if opponent else trousers, knee)
-		_part("Foot", _box(Vector3(0.17, 0.12, 0.26)), Vector3(0, -0.26, -0.055), dark_metal if opponent else shoes, knee)
+		feet.append(_part("Foot", _box(Vector3(0.17, 0.12, 0.26)), Vector3(0, -0.26, -0.055), dark_metal if opponent else shoes, knee))
 		if side < 0:
 			left_arm = arm
 			left_leg = leg
@@ -175,6 +176,12 @@ func set_chalk_contact(point: Vector3, normal: Vector3) -> void:
 	hover_left = HOVER_SECONDS
 	hand_lift = 0.0
 	writing_state = "contact"
+
+func prepare_chalk_contact(point: Vector3, normal: Vector3) -> void:
+	if contact_active:
+		return
+	set_chalk_contact(point, normal)
+	end_chalk_contact()
 
 func end_chalk_contact() -> void:
 	if contact_active:
@@ -220,20 +227,21 @@ func _process(delta: float) -> void:
 	breathing += delta * 1.65
 	var swing := sin(stride * 3.1) * 0.54 * minf(animation_blend, 1.0)
 	var crouch_amount := 1.0 if bool(actor.get_meta("crouched", false)) else 0.0
-	var stance_y := -0.36 * crouch_amount
 	var lean := 0.0
+	var crouch_angle := 0.95 * crouch_amount
 	if writing:
 		var relative_y := contact_point.y - actor.global_position.y
-		stance_y = clampf(relative_y - 0.08, -0.70, 0.0)
-		crouch_amount = maxf(crouch_amount, -stance_y / 0.70)
-		lean = 0.16
+		crouch_amount = maxf(crouch_amount, clampf((0.26 - relative_y) / 1.0, 0.0, 1.0))
+		crouch_angle = 1.29 * crouch_amount
+		lean = 0.08 + 0.09 * crouch_amount
+	var stance_y := -0.58 * (1.0 - cos(crouch_angle))
 	visual_root.position.y = lerpf(visual_root.position.y, stance_y + (0.0 if writing else 0.025 * sin(stride * 6.2) * minf(animation_blend, 1.0)), 1.0 - exp(-18.0 * delta))
 	torso.position.z = lerpf(torso.position.z, -lean, 1.0 - exp(-18.0 * delta))
-	torso.rotation.x = lerpf(torso.rotation.x, 0.16 * crouch_amount, 1.0 - exp(-10.0 * delta))
+	torso.rotation.x = lerpf(torso.rotation.x, -0.74 * crouch_amount if writing else -0.18 * crouch_amount, 1.0 - exp(-10.0 * delta))
 	head.rotation.x = lerpf(head.rotation.x, 0.30 * crouch_amount if writing else (0.25 if pose == "lose" else 0.0), 1.0 - exp(-12.0 * delta))
 	head.rotation.y = lerpf(head.rotation.y, 0.0 if writing else sin(breathing * 0.5) * 0.06, 1.0 - exp(-8.0 * delta))
-	left_leg.rotation.x = lerpf(left_leg.rotation.x, swing - crouch_amount * 0.58, 1.0 - exp(-12.0 * delta))
-	right_leg.rotation.x = lerpf(right_leg.rotation.x, -swing - crouch_amount * 0.58, 1.0 - exp(-12.0 * delta))
+	left_leg.rotation.x = lerpf(left_leg.rotation.x, swing - crouch_angle, 1.0 - exp(-12.0 * delta))
+	right_leg.rotation.x = lerpf(right_leg.rotation.x, -swing - crouch_angle, 1.0 - exp(-12.0 * delta))
 	var left_target := -swing * 0.78
 	var right_target := swing * 0.78
 	if pose_timer > 0.0:
@@ -258,8 +266,9 @@ func _process(delta: float) -> void:
 		right_target = -0.36 + swing * 0.12
 	left_arm.rotation.x = lerpf(left_arm.rotation.x, -0.20 if writing else left_target, 1.0 - exp(-12.0 * delta))
 	for i in range(knees.size()):
-		var knee_target := 1.03 * crouch_amount + maxf(0.0, (-swing if i == 0 else swing)) * 0.9
-		knees[i].rotation.x = lerpf(knees[i].rotation.x, knee_target, 1.0 - exp(-12.0 * delta))
+		var knee_target := 2.0 * crouch_angle + maxf(0.0, (-swing if i == 0 else swing)) * 0.9
+		knees[i].rotation.x = lerpf(knees[i].rotation.x, knee_target, 1.0 - exp(-18.0 * delta))
+		feet[i].rotation.x = lerpf(feet[i].rotation.x, -crouch_angle, 1.0 - exp(-18.0 * delta))
 	elbows[0].rotation.x = lerpf(elbows[0].rotation.x, -0.14 - absf(swing) * 0.45, 1.0 - exp(-12.0 * delta))
 	if writing:
 		hand_lift = move_toward(hand_lift, 0.0 if contact_active else TIP_LIFT, delta * 0.8)

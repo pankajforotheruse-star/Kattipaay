@@ -61,8 +61,10 @@ func _run() -> void:
 		while game.phase != "RESULT" and frame < frame_limit:
 			frame += 1
 			if game.phase == "DRAWING":
-				game.mobile_move = _movement(frame, profile)
-				if frame - last_mark_frame >= mark_interval:
+				# Alternate relocation and writing; do not grant the scripted human remote or walking marks.
+				var since_mark := frame - last_mark_frame
+				game.mobile_move = Vector2.ZERO if since_mark >= mark_interval - 20 else _movement(frame, profile)
+				if since_mark >= mark_interval:
 					last_mark_frame = frame
 					if _scripted_surface_mark(game, scripted_marks):
 						scripted_marks += 1
@@ -136,7 +138,7 @@ func _movement(frame: int, profile: int) -> Vector2:
 
 func _scripted_surface_mark(game: Node3D, mark_index: int) -> bool:
 	var eye: Vector3 = game.walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
-	var offset := Vector3(0.35 + float(mark_index % 3) * 0.25, -2.3, -1.1)
+	var offset := Vector3(-0.15 + float(mark_index % 3) * 0.15, -2.3, -0.48)
 	var query := PhysicsRayQueryParameters3D.create(eye, eye + offset)
 	query.exclude = [game.walker.get_rid()]
 	var hit := game.get_world_3d().direct_space_state.intersect_ray(query)
@@ -147,14 +149,14 @@ func _scripted_surface_mark(game: Node3D, mark_index: int) -> bool:
 		return false
 	var point: Vector3 = hit["position"]
 	var normal: Vector3 = hit["normal"]
-	if not DrawController3D.physical_reject_reason(hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
+	if not DrawController3D.chalk_contact_reject_reason(hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
 		return false
-	var second_origin := point + Vector3(0.34, 0.0, 0.0) + normal * 0.35
+	var second_origin := point + Vector3(0.14, 0.0, 0.0) + normal * 0.35
 	var second_query := PhysicsRayQueryParameters3D.create(second_origin, second_origin - normal * 0.7)
 	var second_hit := game.get_world_3d().direct_space_state.intersect_ray(second_query)
 	if second_hit.is_empty() or second_hit.get("collider") != surface:
 		return false
-	if not DrawController3D.physical_reject_reason(second_hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
+	if not DrawController3D.chalk_contact_reject_reason(second_hit, 1, game.walker, ChalkMatchRules.DRAW_REACH_METRES, game.get_world_3d().direct_space_state).is_empty():
 		return false
 	var stroke := ChalkStroke3D.new()
 	stroke.stroke_id = 500000 + mark_index
