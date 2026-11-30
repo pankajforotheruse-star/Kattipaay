@@ -29,7 +29,7 @@ jobs:
       - name: Parse and import all scenes
         run: |
           set -euo pipefail
-          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --editor --quit --log-file graybox-import.log
+          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import --log-file graybox-import.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' graybox-import.log
       - name: Graybox structure smoke
         run: |
