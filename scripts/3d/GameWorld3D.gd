@@ -1537,7 +1537,8 @@ func _return_to_menu() -> void:
 	_reset_match_input()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	# Route directly to the actual home screen, not an empty bootstrap scene.
-	if not GameState.transition(GameState.State.MAIN_MENU) or get_tree().current_scene == self:
+	var tree := get_tree()
+	if not GameState.transition(GameState.State.MAIN_MENU) or tree.current_scene == self:
 		SceneManager.go_to("menu/home.tscn")
 
 func _restart_match() -> void:
