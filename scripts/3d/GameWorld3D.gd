@@ -368,6 +368,8 @@ func _human_stroke_created(stroke: ChalkStroke3D) -> void:
 			_penalize_nearby(stroke, saved_human_lines)
 			message = "CPU caught you sneaking — that mark and nearby lines are gone"
 	saved_human_lines.append(stroke)
+	if not stroke.struck:
+		_set_feedback("Chalk accepted — %d marks drawn" % saved_human_lines.size())
 	_play_cue("play_chalk_draw")
 
 func _choose_cpu_destination() -> void:
@@ -679,7 +681,7 @@ func _update_hud() -> void:
 	var status := phase + (" • PAUSED" if match_paused else "")
 	var clock := "%02d:%02d" % [floori(maxf(0.0, phase_left) / 60.0), int(maxf(0.0, phase_left)) % 60]
 	if phase_hud_label != null:
-		phase_hud_label.text = "%s  |  %s  |  YOU %d  CPU %d" % [status, clock, saved_human_lines.size(), cpu_lines.size()]
+		phase_hud_label.text = "%s  |  %s\nYOU: %s   CPU: %s" % [status, clock, _chalk_stats(saved_human_lines), _chalk_stats(cpu_lines)]
 	if phase_progress != null:
 		var phase_duration := configured_draw_seconds if phase == "DRAWING" else configured_meeting_seconds if phase == "MEETING" else configured_search_seconds
 		phase_progress.value = clampf(phase_left / maxf(phase_duration, 0.01) * 100.0, 0.0, 100.0)
@@ -1119,9 +1121,9 @@ func _make_result_visual() -> void:
 	result_panel.set_anchors_preset(Control.PRESET_CENTER)
 	result_panel.offset_left = -260.0
 	result_panel.offset_right = 260.0
-	result_panel.offset_top = -90.0
-	result_panel.offset_bottom = 90.0
-	result_panel.pivot_offset = Vector2(260, 90)
+	result_panel.offset_top = -150.0
+	result_panel.offset_bottom = 150.0
+	result_panel.pivot_offset = Vector2(260, 150)
 	result_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.13, 0.16, 0.95)
@@ -1160,7 +1162,7 @@ func _show_result_visual() -> void:
 		return
 	_reset_match_input()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	result_label.text = result + "\nMost surviving chalk marks wins.\nR: Replay   •   Esc / P: Menu"
+	result_label.text = result + "\nMost surviving chalk marks wins.\nYou: " + _chalk_stats(saved_human_lines) + "\nCPU: " + _chalk_stats(cpu_lines) + "\nR: Replay   •   Esc / P: Menu"
 	result_panel.show()
 	result_panel.scale = Vector2(0.86, 0.86)
 	create_tween().tween_property(result_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1234,10 +1236,10 @@ func _make_phase_hud() -> void:
 	phase_hud = Panel.new()
 	phase_hud.name = "PhaseBar"
 	phase_hud.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	phase_hud.offset_left = -235.0
-	phase_hud.offset_right = 235.0
+	phase_hud.offset_left = -320.0
+	phase_hud.offset_right = 320.0
 	phase_hud.offset_top = 12.0
-	phase_hud.offset_bottom = 64.0
+	phase_hud.offset_bottom = 82.0
 	phase_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.06, 0.11, 0.13, 0.92)
@@ -1474,3 +1476,13 @@ func _make_territory_signs() -> void:
 	meeting.font_size = 56
 	meeting.pixel_size = 0.01
 	add_child(meeting)
+
+func _chalk_stats(lines: Array[ChalkStroke3D]) -> String:
+	var drawn := 0
+	var struck := 0
+	for stroke in lines:
+		if is_instance_valid(stroke):
+			drawn += 1
+			if stroke.struck:
+				struck += 1
+	return "%d drawn / %d struck / %d left" % [drawn, struck, drawn - struck]
