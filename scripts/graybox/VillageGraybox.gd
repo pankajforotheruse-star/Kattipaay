@@ -305,13 +305,13 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(delta: float) -> void:
 	var direction := Vector2.ZERO
-	if drawing_mode:
-		direction = Vector2.ZERO
 	direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
 	direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
 	direction = (direction + mobile_move).limit_length(1.0)
-	if drawing_mode:
-		direction = Vector2.ZERO
+	if drawing_mode and direction.length_squared() > 0.01 and draw_controller != null:
+		draw_controller.reset_input()
+		if is_instance_valid(draw_controller.actor_rig):
+			draw_controller.actor_rig.cancel_writing()
 	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var move := (right * direction.x - forward * direction.y)
@@ -323,6 +323,8 @@ func _physics_process(delta: float) -> void:
 	walker.velocity.z = lerpf(walker.velocity.z, desired.z, blend)
 	if walker.is_on_floor():
 		if Input.is_key_pressed(KEY_SPACE) or mobile_jump:
+			if draw_controller != null:
+				draw_controller.reset_input()
 			walker.velocity.y = 6.8
 		else:
 			walker.velocity.y = -0.1

@@ -25,16 +25,20 @@ var mouse_drawing := false
 var last_screen_point := Vector2.ZERO
 var mesh_dirty := false
 var previous_rejection := ""
+var actor_rig: CharacterRig3D
 
 func configure(view: Camera3D, actor: CharacterBody3D) -> void:
 	camera = view
 	player = actor
+	actor_rig = actor.get_node_or_null("HumanAvatar") as CharacterRig3D
 
 func reset_input() -> void:
 	_end_stroke()
 	active_touch_id = -1
 	mouse_drawing = false
 	previous_rejection = ""
+	if is_instance_valid(actor_rig):
+		actor_rig.end_chalk_contact()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not enabled or camera == null or player == null:
@@ -72,7 +76,7 @@ func _trace(screen_point: Vector2) -> Dictionary:
 	query.exclude = [player.get_rid()]
 	var physics := get_world_3d().direct_space_state
 	var hit := physics.intersect_ray(query)
-	last_reject_reason = physical_reject_reason(hit, owner_id, player, draw_range, physics)
+	last_reject_reason = chalk_contact_reject_reason(hit, owner_id, player, draw_range, physics)
 	return hit if last_reject_reason.is_empty() else {}
 
 func _begin_stroke(screen_point: Vector2) -> void:
@@ -123,9 +127,13 @@ func _append_stroke(screen_point: Vector2) -> void:
 		if distance >= point_spacing:
 			current.add_surface_point(point, hit["normal"], false)
 			mesh_dirty = true
+			if is_instance_valid(actor_rig):
+				actor_rig.set_chalk_contact(point, hit["normal"])
 	last_screen_point = screen_point
 
 func _end_stroke() -> void:
+	if is_instance_valid(actor_rig):
+		actor_rig.end_chalk_contact()
 	if current == null:
 		return
 	var completed := current
@@ -199,6 +207,8 @@ func _begin_surface_segment(hit: Dictionary) -> void:
 	next_stroke_id += 1
 	stroke.add_surface_point(hit["position"], hit["normal"], false)
 	mesh_dirty = true
+	if is_instance_valid(actor_rig):
+		actor_rig.set_chalk_contact(hit["position"], hit["normal"])
 
 func _report_rejection(reason: String) -> void:
 	if not reason.is_empty() and reason != previous_rejection:
@@ -225,4 +235,16 @@ static func reject_reason(hit: Dictionary, drawing_owner: int, eye: Vector3, rea
 		return REJECT_WRONG_SIDE
 	if eye.distance_to(point) > reach:
 		return REJECT_TOO_FAR
+	return ""
+
+## Both participants must stop and be able to bring a physical chalk tip to
+## the sample. This is deliberately separate from the broader eye ray limit.
+static func chalk_contact_reject_reason(hit: Dictionary, drawing_owner: int, actor: CharacterBody3D, reach: float, physics: PhysicsDirectSpaceState3D) -> String:
+	var reason := physical_reject_reason(hit, drawing_owner, actor, reach, physics)
+	if not reason.is_empty():
+		return reason
+	if Vector2(actor.velocity.x, actor.velocity.z).length() > CharacterRig3D.MOVING_SPEED or absf(actor.velocity.y) > 0.8:
+		return "Stop walking before drawing"
+	if not CharacterRig3D.can_reach_contact(actor.global_position, hit["position"]):
+		return "Walk closer — chalk must touch the surface"
 	return ""
