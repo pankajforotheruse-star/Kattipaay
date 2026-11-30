@@ -134,6 +134,12 @@ func _cover_and_target() -> void:
 		var physics: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
 		var eye := Vector3(-25,1.4,-0.5)
 		_check(mark.visible_to_eye(eye, physics,3.5), "V11 mark visible when cover lifted")
+		# The writer is deliberately close to the brick for physical chalk reach.
+		# That stance overlaps its footprint; it must not be forced through the actor.
+		_check(not game._can_restore_cover(cover), "V11 blocked footprint rejects restoration")
+		game.walker.global_position = Vector3(-25,0.75,0.8)
+		await physics_frame
+		await physics_frame
 		_check(game._can_restore_cover(cover), "V11 clear footprint permits replacing cover")
 		game._toggle_cover_body(cover)
 		_check(not bool(cover.get_meta("cover_lifted", false)) and cover.global_position.distance_to(original.origin) < 0.02, "V11 restore original transform")
