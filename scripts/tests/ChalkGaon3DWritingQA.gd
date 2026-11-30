@@ -178,14 +178,14 @@ func _cpu_live() -> void:
 			carry_seen = carry_seen or (robot.writing_state == "carry" and robot.chalk_tool.visible)
 		if game.drawn_cpu_count > count:
 			count = game.drawn_cpu_count
-		if progress_seen and contact_seen and carry_seen and adjacent_seen and game.cpu_contact_relocations >= 1 and count >= 13:
+		if progress_seen and contact_seen and carry_seen and adjacent_seen and game.cpu_contact_relocations >= 1 and count >= 19:
 			break
 	_check(progress_seen and contact_seen, "Live CPU draws progressively instead of instant mark creation")
 	_check(not movement_error, "CPU never writes during physical travel")
 	_check(not score_before_completion, "Incomplete CPU stroke cannot enter score registry")
 	_check(carry_seen, "Live CPU carries chalk during actual navigation")
 	_check(adjacent_seen, "CPU holds the writing posture between adjacent marks")
-	_check(count >= 13 and game.cpu_contact_relocations >= 1, "CPU completes a patch and relocates before another patch")
+	_check(count >= 19 and game.cpu_contact_relocations >= 1, "CPU completes a patch and relocates before another patch")
 	print("WRITING_CPU_COMPLETED=%d RELOCATIONS=%d MAX_CONTACT_ERROR_M=%.4f" % [count, game.cpu_contact_relocations, max_error])
 	# Capture the robot without exposing any hidden marks in actual gameplay.
 	if rendered:

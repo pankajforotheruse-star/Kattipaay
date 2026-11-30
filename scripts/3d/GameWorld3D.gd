@@ -551,19 +551,19 @@ func _make_cpu_contact_patch() -> Array[Dictionary]:
 		var right := forward.cross(Vector3.UP).normalized()
 		var floor_patch: Array[Dictionary] = []
 		var wall_patch: Array[Dictionary] = []
-		for row in range(2):
+		for row in range(3):
 			for column in range(6):
 				var side := (float(column) - 2.5) * 0.115
-				var depth := 0.20 + float(row) * 0.24
+				var depth := 0.14 + float(row) * 0.18
 				var foot := origin + forward * depth + right * side
-				var finish := foot + forward * 0.14
+				var finish := foot + forward * 0.12
 				var first := _cpu_surface_ray(foot + Vector3.UP * 0.50, foot + Vector3.DOWN * 1.20)
 				var second := _cpu_surface_ray(finish + Vector3.UP * 0.50, finish + Vector3.DOWN * 1.20)
 				var floor_line := _validated_cpu_pair(first, second)
 				if not floor_line.is_empty():
 					floor_patch.append(floor_line)
-				var wall_start := origin + right * side + Vector3.UP * (-0.16 + float(row) * 0.30)
-				var wall_end := wall_start + Vector3.UP * 0.14
+				var wall_start := origin + right * side + Vector3.UP * (-0.26 + float(row) * 0.24)
+				var wall_end := wall_start + Vector3.UP * 0.12
 				first = _cpu_surface_ray(wall_start, wall_start + forward * 0.74)
 				second = _cpu_surface_ray(wall_end, wall_end + forward * 0.74)
 				var wall_line := _validated_cpu_pair(first, second)
@@ -575,11 +575,11 @@ func _make_cpu_contact_patch() -> Array[Dictionary]:
 			wall_best = wall_patch
 		# Prefer a productive wall when physically accessible; otherwise the
 		# floor remains a real surface. All proposals are checked again at use.
-		if wall_best.size() >= 10:
+		if wall_best.size() >= 15:
 			return wall_best
-		if floor_best.size() >= 12 and azimuth >= 2:
+		if floor_best.size() >= 18 and azimuth >= 2:
 			break
-	best = wall_best if wall_best.size() >= 6 else floor_best
+	best = wall_best if wall_best.size() >= 12 else floor_best
 	return best
 
 func _cpu_surface_ray(from: Vector3, to: Vector3) -> Dictionary:
@@ -630,10 +630,11 @@ func _start_cpu_contact_stroke(candidate: Dictionary, sneak: bool = false) -> bo
 	cpu_contact_sneak = sneak
 	cpu_contact_progress = 0.0
 	cpu_contact_last_sample = point
-	cpu_contact_duration = clampf(cpu_draw_interval * 0.53, 0.085, 0.22)
+	var remaining_interval := maxf(0.10, phase_left / float(maxi(1, cpu_target - drawn_cpu_count)))
+	cpu_contact_duration = clampf(minf(cpu_draw_interval, remaining_interval) * 0.48, 0.085, 0.20)
 	var rig := _chalk_rig(CPU_ID)
 	var adjacent := is_instance_valid(rig) and rig.writing_state == "hover" and rig.contact_point.distance_to(point) <= CharacterRig3D.NEARBY_GAP
-	cpu_contact_prepare = 0.025 if adjacent else 0.12
+	cpu_contact_prepare = 0.012 if adjacent else 0.16
 	if is_instance_valid(rig):
 		rig.prepare_chalk_contact(point, normal)
 	cpu_body.velocity.x = 0.0
@@ -712,7 +713,7 @@ func _tick_cpu_contact(delta: float) -> void:
 		if drawn_cpu_count % 6 == 0:
 			_play_cue("play_chalk_draw")
 	cpu_contact_sneak = false
-	cpu_contact_rest = 0.025
+	cpu_contact_rest = 0.0
 	cpu_consecutive_draw_failures = 0
 	# Leave each completed patch to physically find another location.
 	if phase == "DRAWING" and cpu_contact_patch.is_empty() and drawn_cpu_count < cpu_target:
@@ -745,7 +746,7 @@ func _begin_cpu_relocation() -> void:
 	# Nightmare's quota depend on crossing the whole village each time.
 	for i in range(16):
 		var angle := start_angle + float(i) * TAU / 16.0
-		var distance := 2.0 if i < 8 else 3.2
+		var distance := 1.8 if i < 8 else 2.8
 		var target := origin + Vector3(cos(angle), 0.0, sin(angle)) * distance
 		if Territory3D.zone_of(target) != Territory3D.Zone.CPU:
 			continue
