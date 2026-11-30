@@ -800,8 +800,8 @@ func _phase_hint() -> String:
 		return "H: HEADS  •  T: TAILS  —  CALL THE COIN"
 	if phase == "DRAWING":
 		if drawing_mode:
-			return "CHALK MODE — DRAG ON WALLS / FLOOR • DRAW TO STOP" if DisplayServer.is_touchscreen_available() else "CHALK MODE ON — LEFT DRAG ON WALLS & FLOOR  •  F: STOP"
-		return "DRAW: CHALK MODE • DRAG TO WALK / LOOK" if DisplayServer.is_touchscreen_available() else "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK  •  ESC: PAUSE"
+			return "CHALK MODE — DRAG ON WALLS / FLOOR • DRAW TO STOP" if _uses_touch_controls() else "CHALK MODE ON — LEFT DRAG ON WALLS & FLOOR  •  F: STOP"
+		return "DRAW: CHALK MODE • DRAG TO WALK / LOOK" if _uses_touch_controls() else "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK  •  ESC: PAUSE"
 	if phase == "SEARCHING":
 		if searcher == HUMAN_ID:
 			return "E: STRIKE TARGETED CHALK / FIND" if is_instance_valid(current_target) else "E: STRIKE / INSPECT COVER  •  AIM AND WALK CLOSE"
@@ -932,7 +932,7 @@ func _reveal_nearby_cpu_strokes() -> void:
 		strike_prompt.global_position = (target["point"] as Vector3) + Vector3.UP * 0.18
 
 func _make_touch_controls() -> void:
-	if not DisplayServer.is_touchscreen_available():
+	if not _uses_touch_controls():
 		return
 	var overlay := CanvasLayer.new()
 	overlay.name = "Mobile3DControls"
@@ -1349,7 +1349,7 @@ func _make_phase_hud() -> void:
 	action_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	action_panel.offset_left = -340
 	action_panel.offset_right = 340
-	var touch := DisplayServer.is_touchscreen_available()
+	var touch := _uses_touch_controls()
 	action_panel.offset_top = -400 if touch else -135
 	action_panel.offset_bottom = -280 if touch else -15
 	action_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1638,7 +1638,7 @@ func _chalk_stats(lines: Array[ChalkStroke3D]) -> String:
 	return "%d drawn / %d struck / %d left" % [drawn, struck, drawn - struck]
 
 func _set_game_cursor() -> void:
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode or DisplayServer.is_touchscreen_available() else Input.MOUSE_MODE_CAPTURED
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode or _uses_touch_controls() else Input.MOUSE_MODE_CAPTURED
 
 func _actions_blocked() -> bool:
 	return waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0
@@ -1839,7 +1839,7 @@ func _update_draw_preview(delta: float) -> void:
 		return
 	draw_preview_clock = 0.05
 	var point := get_viewport().get_mouse_position()
-	if DisplayServer.is_touchscreen_available():
+	if _uses_touch_controls():
 		if draw_controller.active_touch_id < 0:
 			draw_preview.hide()
 			return
@@ -1853,7 +1853,7 @@ func _find_aimed_cover() -> RigidBody3D:
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var physics := get_world_3d().direct_space_state
 	var screen := get_viewport().get_visible_rect().size * 0.5
-	if drawing_mode and not DisplayServer.is_touchscreen_available():
+	if drawing_mode and not _uses_touch_controls():
 		screen = get_viewport().get_mouse_position()
 	var direction := camera.project_ray_normal(screen)
 	var best: RigidBody3D
@@ -1875,3 +1875,7 @@ func _find_aimed_cover() -> RigidBody3D:
 			best = cover
 			score = alignment
 	return best
+
+## Headless CI must exercise desktop prompts, not the dummy display's touch capability.
+func _uses_touch_controls() -> bool:
+	return DisplayServer.get_name() != "headless" and DisplayServer.is_touchscreen_available()
