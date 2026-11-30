@@ -2121,31 +2121,29 @@ func _update_draw_preview(delta: float) -> void:
 			draw_controller.actor_rig.prepare_chalk_contact(hit["position"], hit["normal"])
 
 func _find_aimed_cover() -> RigidBody3D:
-	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var physics := get_world_3d().direct_space_state
 	var screen := get_viewport().get_visible_rect().size * 0.5
 	if drawing_mode and not _uses_touch_controls():
 		screen = get_viewport().get_mouse_position()
-	var direction := camera.project_ray_normal(screen)
-	var best: RigidBody3D
-	var score := 0.82
-	for node in get_tree().get_nodes_in_group("future_movable_props"):
-		var cover := node as RigidBody3D
-		if cover == null or not Territory3D.can_draw(HUMAN_ID if phase == "DRAWING" else CPU_ID, cover.global_position):
-			continue
-		var offset := cover.global_position - eye
-		if offset.length() > ChalkMatchRules.DRAW_REACH_METRES or offset.length() < 0.05:
-			continue
-		var alignment := offset.normalized().dot(direction)
-		if alignment <= score:
-			continue
-		var ray := PhysicsRayQueryParameters3D.create(eye, cover.global_position)
-		ray.exclude = [walker.get_rid()]
-		var hit := physics.intersect_ray(ray)
-		if hit.get("collider") == cover:
-			best = cover
-			score = alignment
-	return best
+	# The cover must be the actual object under the cursor/reticle, not an
+	# arbitrary nearby cover selected by an actor-eye angle.
+	var ray_start := camera.project_ray_origin(screen)
+	var ray := PhysicsRayQueryParameters3D.create(ray_start, ray_start + camera.project_ray_normal(screen) * 50.0)
+	ray.exclude = [walker.get_rid()]
+	var aimed := physics.intersect_ray(ray)
+	var cover := aimed.get("collider") as RigidBody3D
+	if cover == null or not cover.is_in_group("future_movable_props"):
+		return null
+	if not Territory3D.can_draw(HUMAN_ID if phase == "DRAWING" else CPU_ID, cover.global_position):
+		return null
+	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	var point: Vector3 = aimed["position"]
+	if eye.distance_to(point) > ChalkMatchRules.DRAW_REACH_METRES:
+		return null
+	var physical := PhysicsRayQueryParameters3D.create(eye, point + (point - eye).normalized() * 0.07)
+	physical.exclude = [walker.get_rid()]
+	var hit := physics.intersect_ray(physical)
+	return cover if hit.get("collider") == cover else null
 
 ## Headless CI must exercise desktop prompts, not the dummy display's touch capability.
 func _uses_touch_controls() -> bool:

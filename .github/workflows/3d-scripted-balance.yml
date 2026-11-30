@@ -2,7 +2,7 @@ name: 3D Scripted Balance Study (100+ full matches per difficulty)
 on:
   push:
     branches: [feature/chalk-gaon-3d-migration]
-    paths: ['.github/workflows/3d-scripted-balance.yml', 'scripts/3d/GameWorld3D.gd', 'scripts/3d/DrawController3D.gd', 'scripts/3d/ChalkStroke3D.gd', 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd']
+    paths: ['.github/workflows/3d-scripted-balance.yml', 'scripts/3d/GameWorld3D.gd', 'scripts/3d/DrawController3D.gd', 'scripts/3d/ChalkStroke3D.gd', 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd', 'scripts/3d/CharacterRig3D.gd', 'scripts/3d/VillageEnvironment3D.gd']
   workflow_dispatch:
     inputs:
       rounds:
@@ -31,7 +31,9 @@ jobs:
           chmod +x Godot_v4.4-stable_linux.x86_64
       - name: Import 3D assets
         run: |
-          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import
+          set -euo pipefail
+          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import --log-file balance-import.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' balance-import.log
       - name: Run full-clock seeded 3D scripted matches
         env:
           ROUNDS: ${{ inputs.rounds || '100' }}

@@ -116,8 +116,21 @@ func _cover_and_target() -> void:
 	game.add_child(cover)
 	var original := cover.global_transform
 	await physics_frame
-	game._toggle_cover_body(cover)
-	_check(bool(cover.get_meta("cover_lifted", false)), "V11 lift real cover")
+	# First draw independently of the cover; advance via actual stroke signal.
+	game.camera.global_position = Vector3(-25,2.1,2.0)
+	game.camera.look_at(Vector3(-25.25,-0.1,0.25))
+	game.draw_controller.enabled = true
+	game.draw_controller._begin_stroke(game.camera.unproject_position(Vector3(-25.35,-0.1,0.25)))
+	game.draw_controller._append_stroke(game.camera.unproject_position(Vector3(-25.15,-0.1,0.25)))
+	game.draw_controller.reset_input()
+	_check(game.practice_step == 2 and game.practice_lines.size() == 1, "Guided draw step advances only on a real stroke")
+	game.practice_cover = cover
+	game.camera.global_position = game.walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	game.camera.look_at(cover.global_position)
+	await physics_frame
+	await process_frame
+	game._request_interact()
+	_check(bool(cover.get_meta("cover_lifted", false)) and game.practice_step == 3, "V11 reticle lifts real cover and advances guided lesson")
 	await physics_frame
 	game.camera.global_position = Vector3(-25,2.1,2.0)
 	game.camera.look_at(Vector3(-25,-0.1,-0.5))
@@ -125,11 +138,10 @@ func _cover_and_target() -> void:
 	game.draw_controller._begin_stroke(game.camera.unproject_position(Vector3(-25.12,-0.1,-0.50)))
 	game.draw_controller._append_stroke(game.camera.unproject_position(Vector3(-24.88,-0.1,-0.50)))
 	game.draw_controller.reset_input()
-	_check(game.practice_lines.size() == 1, "V11 actual ray draw beneath lifted cover")
-	_check(game.practice_step == 2, "Drawing lesson advances only on accepted mark")
-	if not game.practice_lines.is_empty():
-		var mark := game.practice_lines[0] as ChalkStroke3D
-		game.practice_cover = cover
+	_check(game.practice_lines.size() == 2, "V11 actual ray draw beneath lifted cover")
+	_check(game.practice_step == 4, "Real concealed mark advances hiding lesson")
+	if game.practice_lines.size() >= 2:
+		var mark := game.practice_lines[1] as ChalkStroke3D
 		_check(game._practice_mark_under_cover(mark), "V11 stroke lies beneath the original physical cover")
 		var physics: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
 		var eye := Vector3(-25,1.4,-0.5)
@@ -141,14 +153,27 @@ func _cover_and_target() -> void:
 		await physics_frame
 		await physics_frame
 		_check(game._can_restore_cover(cover), "V11 clear footprint permits replacing cover")
-		game._toggle_cover_body(cover)
-		_check(not bool(cover.get_meta("cover_lifted", false)) and cover.global_position.distance_to(original.origin) < 0.02, "V11 restore original transform")
+		game.camera.global_position = game.walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+		game.camera.look_at(cover.global_position)
+		await process_frame
+		game._request_interact()
+		_check(not bool(cover.get_meta("cover_lifted", false)) and cover.global_position.distance_to(original.origin) < 0.02 and game.practice_step == 5, "V11 reticle restores original transform and advances lesson")
 		await physics_frame
 		await physics_frame
 		_check(not mark.visible_to_eye(eye, physics,3.5), "V11 replaced physical cover conceals the mark")
 		await _capture("02_concealed_chalk")
+	# Aim at the actual practice target and use the real interaction handler.
+	if is_instance_valid(game.practice_target):
+		var practice_point: Vector3 = game.practice_target.to_global(game.practice_target.local_center)
+		game.walker.global_position = practice_point + Vector3(0,0.85,1.0)
+		game.walker.velocity = Vector3.ZERO
+		game.camera.global_position = game.walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+		game.camera.look_at(practice_point)
+		await physics_frame
+		await process_frame
+		game._request_interact()
+	_check(game.practice_step == 6 and game.practice_target.struck, "Guided strike advances to coin lesson")
 	# Practice step 7 is isolated from the real coin-call state.
-	game.practice_step = 6
 	game._call_coin(1)
 	_check(game.practice_step == 7 and game.practice_call == 1 and game.coin_call == -1, "Guided practice coin selection cannot change real match")
 	game._start_ready_match()
