@@ -38,7 +38,7 @@ func _case_result_menu_exit() -> void:
 	if not _is_3d_world(game):
 		return
 	# Drive the round to its result panel exactly as the smoke test does.
-	for _step in 4:
+	for _step in 5:
 		game._advance_phase()
 	_check(game.phase == "RESULT", "3D match reaches RESULT")
 	game.result_hold_left = 0.01

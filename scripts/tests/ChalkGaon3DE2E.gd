@@ -7,6 +7,7 @@ func _initialize() -> void:
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/solo_drawing_seconds", 0.25)
 	ProjectSettings.set_setting("chalk_gaon/solo_meeting_max_seconds", 0.25)
+	ProjectSettings.set_setting("chalk_gaon/solo_coin_result_hold_seconds", 0.25)
 	ProjectSettings.set_setting("chalk_gaon/solo_search_phase_seconds", 0.25)
 	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)
 	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene

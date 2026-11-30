@@ -32,7 +32,11 @@ func _run() -> void:
 	game._advance_phase()
 	_check(game.phase == "MEETING", "Meeting after drawing")
 	game._advance_phase()
+	_check(game.phase == "COIN_RESULT", "Coin result has its own timed state")
+	_check(game.search_number == 0, "Search has not begun while coin is shown")
+	game._advance_phase()
 	_check(game.phase == "SEARCHING" and game.search_number == 1, "First search")
+	_check(is_equal_approx(game.phase_left, game.configured_search_seconds), "First search receives full timer")
 	var first: int = game.searcher
 	game._advance_phase()
 	_check(game.phase == "SEARCHING" and game.search_number == 2 and game.searcher != first, "Opposite searcher")

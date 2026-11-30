@@ -25,6 +25,7 @@ func _run() -> void:
 	var search_seconds := 2.0 if fast_smoke else 30.0
 	ProjectSettings.set_setting("chalk_gaon/solo_drawing_seconds", draw_seconds)
 	ProjectSettings.set_setting("chalk_gaon/solo_meeting_max_seconds", meeting_seconds)
+	ProjectSettings.set_setting("chalk_gaon/solo_coin_result_hold_seconds", 0.2 if fast_smoke else 2.0)
 	ProjectSettings.set_setting("chalk_gaon/solo_search_phase_seconds", search_seconds)
 	ProjectSettings.set_setting("chalk_gaon/solo_winner_hold_seconds", 0.5)
 	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)

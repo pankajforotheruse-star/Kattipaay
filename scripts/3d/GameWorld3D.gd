@@ -70,6 +70,14 @@ var human_strike_delay := 0.0
 var match_paused := false
 var readiness_panel: PanelContainer
 var waiting_for_ready := false
+var practice_active := false
+var practice_lines: Array[ChalkStroke3D] = []
+var practice_target: ChalkStroke3D
+var practice_notice: Label
+var coin_result_seconds := 2.0
+var navigation_ready := false
+var coin_summary := ""
+var phase_banner_seconds := 0.0
 var five_second_warned := false
 var clock_warning_count := 0
 var result_hold_left := 0.0
@@ -116,6 +124,7 @@ func _ready() -> void:
 	configured_draw_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_drawing_seconds", DRAW_TIME)))
 	configured_search_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_search_phase_seconds", SEARCH_TIME)))
 	configured_meeting_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_meeting_max_seconds", MEETING_TIME)))
+	coin_result_seconds = maxf(0.1, float(ProjectSettings.get_setting("chalk_gaon/solo_coin_result_hold_seconds", 2.0)))
 	phase_left = configured_draw_seconds
 	cheating_enabled = bool(ProjectSettings.get_setting("chalk_gaon/solo_cheating_enabled", false))
 	var difficulty := clampi(GameState.cpu_difficulty, 0, 3)
@@ -139,7 +148,8 @@ func _ready() -> void:
 	draw_controller.stroke_finished.connect(_human_stroke_created)
 	draw_controller.draw_rejected.connect(_on_draw_rejected)
 	_update_hud()
-	if DisplayServer.get_name() != "headless":
+	_update_player_camera(0.0, true)
+	if DisplayServer.get_name() != "headless" or bool(ProjectSettings.get_setting("chalk_gaon/3d_test_onboarding", false)):
 		_make_readiness_panel()
 
 func _begin_navigation() -> void:
@@ -148,6 +158,7 @@ func _begin_navigation() -> void:
 	var ignored: Array[RID] = [walker.get_rid(), cpu_body.get_rid()]
 	cpu_multilevel.build(self, get_world_3d().direct_space_state, Territory3D.Zone.CPU, cpu_nav, ignored)
 	human_multilevel.build(self, get_world_3d().direct_space_state, Territory3D.Zone.PLAYER, human_nav, ignored)
+	navigation_ready = true
 	_choose_cpu_destination()
 
 func _make_cpu_body() -> void:
@@ -178,42 +189,41 @@ func _unhandled_input(event: InputEvent) -> void:
 				_return_to_menu()
 			else:
 				_set_match_paused(not match_paused)
-			return
-		if match_paused:
-			return
-		if event.keycode == KEY_R and phase == "RESULT":
-			_restart_match()
-			return
-		if phase == "MEETING" and event.keycode == KEY_H:
-			coin_call = 0
-			message = "You called HEADS"
-			return
-		if phase == "MEETING" and event.keycode == KEY_T:
-			coin_call = 1
-			message = "You called TAILS"
-			return
-		if event.keycode == KEY_G or event.keycode == KEY_TAB:
 			get_viewport().set_input_as_handled()
 			return
-		if event.keycode == KEY_F:
-			if phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3):
+		if phase == "RESULT" and event.keycode == KEY_R:
+			_restart_match()
+			return
+		if match_paused or phase == "RESULT" or phase == "COIN_RESULT":
+			return
+		if practice_active and event.keycode == KEY_ENTER:
+			_start_ready_match()
+			return
+		match event.keycode:
+			KEY_H:
+				_call_coin(0)
 				return
-		if event.keycode == KEY_E:
-			if not _toggle_aimed_cover():
-				if phase == "SEARCHING" and searcher == HUMAN_ID:
-					find_interact_requested = true
-				else:
-					_push_nearby_crate()
-		if event.keycode == KEY_Q and phase == "SEARCHING" and searcher == CPU_ID and argument_uses < 1:
-			_actor_pose(HUMAN_ID, "argue")
-			_play_cue("play_argument_start")
-			argument_uses += 1
-			argument_delay = 3.0
-			message = "You interrupted the CPU's search for 3 seconds"
+			KEY_T:
+				_call_coin(1)
+				return
+			KEY_F:
+				_toggle_drawing()
+				return
+			KEY_E:
+				_request_interact()
+				return
+			KEY_Q:
+				_request_argument()
+				return
+			KEY_G, KEY_TAB:
+				get_viewport().set_input_as_handled()
+				return
+	if match_paused or phase == "RESULT" or phase == "COIN_RESULT":
+		return
 	super._unhandled_input(event)
 
 func _physics_process(delta: float) -> void:
-	if waiting_for_ready or match_paused or phase == "RESULT":
+	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT":
 		return
 	# Existing graybox controller moves one controllable human.
 	# Disable original debug territory switch; enforce phase gates here.
@@ -221,6 +231,8 @@ func _physics_process(delta: float) -> void:
 	debug_owner_id = HUMAN_ID
 	var before_human_move := walker.global_position
 	super._physics_process(delta)
+	if practice_active:
+		return
 	# The graybox controller permits switching territories for debug play.
 	# The match must instead enforce the real searcher/defender permissions.
 	if not Territory3D.can_enter(HUMAN_ID, walker.global_position, phase, searcher):
@@ -297,11 +309,20 @@ func _process(delta: float) -> void:
 	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
 	if draw_controller.enabled and draw_controller.current != null:
 		_actor_pose(HUMAN_ID, "draw")
+	if practice_active:
+		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
+		_update_hud()
+		return
 	if phase == "RESULT":
 		result_hold_left -= delta
 		_update_hud()
 		return
 	phase_left -= delta
+	if phase == "COIN_RESULT":
+		if phase_left <= 0.0:
+			_advance_phase()
+		_update_hud()
+		return
 	if phase != "MEETING" and phase_left <= 5.0 and not five_second_warned:
 		five_second_warned = true
 		clock_warning_count += 1
@@ -349,6 +370,11 @@ func _process(delta: float) -> void:
 	_update_hud()
 
 func _human_stroke_created(stroke: ChalkStroke3D) -> void:
+	if practice_active:
+		practice_lines.append(stroke)
+		_set_feedback("Practice chalk accepted! F / DRAW to walk; E / FIND to inspect or strike. ENTER starts match.")
+		_play_cue("play_chalk_draw")
+		return
 	if phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3):
 		stroke.struck = true
 		stroke.visible = false
@@ -575,35 +601,49 @@ func _human_strike_visible() -> void:
 	_set_feedback("No chalk in sight — walk closer and look around")
 
 func _advance_phase() -> void:
-	if phase == "RESULT":
+	if phase == "RESULT" or practice_active or waiting_for_ready:
 		return
 	_reset_match_input()
 	five_second_warned = false
 	drawing_mode = false
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_set_game_cursor()
 	if phase == "DRAWING":
 		phase = "MEETING"
+		coin_call = -1
+		coin_face = -1
 		coin_panel.show()
-		coin_face_label.text = "?"
+		coin_face_label.text = "CALL\nHEADS / TAILS"
 		phase_left = configured_meeting_seconds
 		walker.global_position = Vector3(-2, 0.85, 0)
 		cpu_body.global_position = Vector3(2, 0.85, 0)
+		walker.velocity = Vector3.ZERO
+		cpu_body.velocity = Vector3.ZERO
+		yaw = -PI / 2.0
+		_update_player_camera(0.0, true)
 		_restore_open_cover()
-		message = "Meeting: coin toss decides the first searcher"
+		message = "Meeting — choose heads or tails"
 		_actor_pose(HUMAN_ID, "coin")
 		_actor_pose(CPU_ID, "coin")
 		_play_cue("play_coin_flip")
 	elif phase == "MEETING":
+		var automatic := coin_call < 0
+		if automatic:
+			coin_call = rng.randi_range(0, 1)
 		coin_face = rng.randi_range(0, 1)
+		first_searcher = ChalkMatchRules.first_searcher(coin_face, coin_call)
+		coin_summary = "%s: %s | Toss: %s | %s searches first" % ["Auto-call" if automatic else "Your call", "HEADS" if coin_call == 0 else "TAILS", "HEADS" if coin_face == 0 else "TAILS", "You" if first_searcher == HUMAN_ID else "CPU"]
+		message = coin_summary
+		phase = "COIN_RESULT"
+		phase_left = coin_result_seconds
 		_play_cue("play_coin_clink")
 		_animate_coin_flip()
-		if coin_call < 0:
-			coin_call = rng.randi_range(0, 1)
-			_set_feedback("No call made — randomly assigned %s" % ("HEADS" if coin_call == 0 else "TAILS"))
-		first_searcher = ChalkMatchRules.first_searcher(coin_face, coin_call)
-		message = "Call: %s | Toss: %s | First search: %s" % ["HEADS" if coin_call == 0 else "TAILS", "HEADS" if coin_face == 0 else "TAILS", "you" if first_searcher == HUMAN_ID else "CPU"]
+	elif phase == "COIN_RESULT":
+		if coin_tween != null and coin_tween.is_running():
+			coin_tween.kill()
+		coin_panel.hide()
 		search_number = 1
 		_begin_search(first_searcher)
+		message = coin_summary + " — Search 1"
 	elif phase == "SEARCHING" and search_number == 1:
 		search_number = 2
 		_begin_search(ChalkMatchRules.searcher_for_phase(first_searcher, 2))
@@ -634,6 +674,8 @@ func _begin_search(who: int) -> void:
 	human_idle_seconds = 0.0
 	bot_follow_refresh = 0.0
 	searcher = who
+	argument_delay = 0.0
+	human_strike_delay = 0.0
 	cpu_path.clear()
 	cpu_route_index = 0
 	if who == HUMAN_ID:
@@ -642,6 +684,10 @@ func _begin_search(who: int) -> void:
 	else:
 		walker.global_position = Vector3(-27, 0.85, 0)
 		cpu_body.global_position = Vector3(-3.5, 0.85, 0)
+	walker.velocity = Vector3.ZERO
+	cpu_body.velocity = Vector3.ZERO
+	yaw = -PI / 2.0 if who == HUMAN_ID else PI / 2.0
+	_update_player_camera(0.0, true)
 	_choose_cpu_destination()
 	cpu_idle_time = 2.0
 	message = "Search %d: %s" % [search_number, "your turn to search" if who == HUMAN_ID else "CPU searches"]
@@ -678,12 +724,12 @@ func _finish_match() -> void:
 func _update_hud() -> void:
 	if info == null:
 		return
-	var status := phase + (" • PAUSED" if match_paused else "")
+	var status := ("PRACTICE — UNTIMED" if practice_active else ("SEARCH %d/2 — %s" % [search_number, "YOU SEARCH" if searcher == HUMAN_ID else "YOU DEFEND"] if phase == "SEARCHING" else phase.replace("_", " "))) + (" • PAUSED" if match_paused else "")
 	var clock := "%02d:%02d" % [floori(maxf(0.0, phase_left) / 60.0), int(maxf(0.0, phase_left)) % 60]
 	if phase_hud_label != null:
-		phase_hud_label.text = "%s  |  %s\nYOU: %s   CPU: %s" % [status, clock, _chalk_stats(saved_human_lines), _chalk_stats(cpu_lines)]
+		phase_hud_label.text = "%s  |  %s\nYOU: %s\nCPU: %s" % [status, "NO TIMER" if practice_active else clock, _chalk_stats(saved_human_lines), _chalk_stats(cpu_lines)]
 	if phase_progress != null:
-		var phase_duration := configured_draw_seconds if phase == "DRAWING" else configured_meeting_seconds if phase == "MEETING" else configured_search_seconds
+		var phase_duration := configured_draw_seconds if phase == "DRAWING" else configured_meeting_seconds if phase == "MEETING" else coin_result_seconds if phase == "COIN_RESULT" else configured_search_seconds
 		phase_progress.value = clampf(phase_left / maxf(phase_duration, 0.01) * 100.0, 0.0, 100.0)
 	if aiming_reticle != null:
 		aiming_reticle.visible = phase == "DRAWING" or phase == "SEARCHING"
@@ -697,9 +743,15 @@ func _update_hud() -> void:
 	info.text = "%s\n%s" % [
 		"YOU SEARCH" if phase == "SEARCHING" and searcher == HUMAN_ID else "CPU SEARCHES" if phase == "SEARCHING" else "RESULT" if phase == "RESULT" else "COIN MEETING" if phase == "MEETING" else "DRAWING",
 		message]
+	if practice_notice != null:
+		practice_notice.visible = practice_active
 
 ## One hint line per phase, naming only the controls that actually act now.
 func _phase_hint() -> String:
+	if practice_active:
+		return "PRACTICE — F / DRAW: mode • E / FIND: interact • ENTER: start match"
+	if phase == "COIN_RESULT":
+		return coin_summary
 	if phase == "RESULT":
 		return "R: PLAY AGAIN  •  P: MENU"
 	if phase == "MEETING":
@@ -710,8 +762,8 @@ func _phase_hint() -> String:
 		return "F: CHALK MODE  •  WASD: WALK  •  MOUSE: LOOK"
 	if phase == "SEARCHING":
 		if searcher == HUMAN_ID:
-			return "E: STRIKE CHALK IN SIGHT  •  WALK CLOSE TO IT"
-		return "Q: ARGUE ONCE  •  FOLLOW THE CPU"
+			return "E: STRIKE / INSPECT COVER  •  AIM AND WALK CLOSE"
+		return "CPU PAUSED %.1fs" % argument_delay if argument_delay > 0.0 else "Q: INTERRUPT CPU FOR 3s (ONCE)  •  FOLLOW THE CPU"
 	return ""
 
 ## Short-lived explanation of why the last draw or strike attempt was refused.
@@ -730,7 +782,7 @@ func _update_mobile_buttons() -> void:
 	var can_draw_now := phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3)
 	var states := {
 		"DRAW": can_draw_now,
-		"FIND": phase == "SEARCHING" and searcher == HUMAN_ID,
+		"FIND": phase == "DRAWING" or (phase == "SEARCHING" and searcher == HUMAN_ID),
 		"HEADS": phase == "MEETING",
 		"TAILS": phase == "MEETING",
 		"ARGUE": phase == "SEARCHING" and searcher == CPU_ID and argument_uses < 1,
@@ -739,9 +791,9 @@ func _update_mobile_buttons() -> void:
 		var button: Button = mobile_buttons.get(caption)
 		if button == null or not is_instance_valid(button):
 			continue
-		var live := bool(states[caption])
+		var live := bool(states[caption]) and not match_paused and not waiting_for_ready
 		button.disabled = not live
-		button.modulate = Color(1, 1, 1, 1) if live else Color(1, 1, 1, 0.4)
+		button.visible = live
 
 func _push_nearby_crate() -> void:
 	var origin := walker.global_position + Vector3(0, 1.0, 0)
@@ -853,26 +905,13 @@ func _make_touch_controls() -> void:
 		await get_tree().create_timer(0.22).timeout
 		mobile_jump = false)
 	_mobile_button(field, "CROUCH", -215, -245, func() -> void: _toggle_crouch())
-	mobile_buttons["DRAW"] = _mobile_button(field, "DRAW", -105, -165, func() -> void:
-		if phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3):
-			drawing_mode = not drawing_mode)
-	mobile_buttons["FIND"] = _mobile_button(field, "FIND", -215, -165, func() -> void:
-		if phase == "SEARCHING" and searcher == HUMAN_ID:
-			_human_strike_visible()
-		else:
-			_push_nearby_crate())
-	mobile_buttons["ARGUE"] = _mobile_button(field, "ARGUE", -105, -85, func() -> void:
-		if phase == "SEARCHING" and searcher == CPU_ID and argument_uses < 1:
-			argument_uses += 1
-			argument_delay = 3.0)
-	mobile_buttons["HEADS"] = _mobile_button(field, "HEADS", -325, -85, func() -> void:
-		if phase == "MEETING":
-			coin_call = 0)
-	mobile_buttons["TAILS"] = _mobile_button(field, "TAILS", -215, -85, func() -> void:
-		if phase == "MEETING":
-			coin_call = 1)
+	mobile_buttons["DRAW"] = _mobile_button(field, "DRAW", -105, -165, _toggle_drawing)
+	mobile_buttons["FIND"] = _mobile_button(field, "FIND", -215, -165, _request_interact)
+	mobile_buttons["ARGUE"] = _mobile_button(field, "ARGUE", -105, -85, _request_argument)
+	mobile_buttons["HEADS"] = _mobile_button(field, "HEADS", -325, -85, _call_coin.bind(0))
+	mobile_buttons["TAILS"] = _mobile_button(field, "TAILS", -215, -85, _call_coin.bind(1))
 	var hint := Label.new()
-	hint.text = "Touch: drag left half to move, right half to look\nMouse: WASD to move, mouse to look\nF / DRAW: chalk mode — then left drag on walls & floor"
+	hint.text = "Touch: drag left side to move, right side to look.\nDRAW: trace chalk. FIND: inspect or strike."
 	hint.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	hint.position = Vector2(15, -104)
 	hint.add_theme_font_size_override("font_size", 14)
@@ -1067,24 +1106,24 @@ func _make_coin_visual() -> void:
 	coin_panel = Panel.new()
 	coin_panel.name = "Coin"
 	coin_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	coin_panel.offset_left = -66.0
-	coin_panel.offset_right = 66.0
-	coin_panel.offset_top = 64.0
-	coin_panel.offset_bottom = 196.0
-	coin_panel.pivot_offset = Vector2(66, 66)
+	coin_panel.offset_left = -108.0
+	coin_panel.offset_right = 108.0
+	coin_panel.offset_top = 100.0
+	coin_panel.offset_bottom = 316.0
+	coin_panel.pivot_offset = Vector2(108, 108)
 	coin_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.85, 0.63, 0.19)
 	style.border_color = Color(0.98, 0.88, 0.54)
 	style.set_border_width_all(6)
-	style.set_corner_radius_all(66)
+	style.set_corner_radius_all(108)
 	coin_panel.add_theme_stylebox_override("panel", style)
 	layer.add_child(coin_panel)
 	coin_face_label = Label.new()
 	coin_face_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	coin_face_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	coin_face_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	coin_face_label.add_theme_font_size_override("font_size", 56)
+	coin_face_label.add_theme_font_size_override("font_size", 26)
 	coin_face_label.add_theme_color_override("font_color", Color(0.23, 0.17, 0.08))
 	coin_face_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	coin_panel.add_child(coin_face_label)
@@ -1095,23 +1134,16 @@ func _animate_coin_flip() -> void:
 		return
 	coin_panel.show()
 	coin_panel.scale = Vector2.ONE
-	coin_face_label.text = "?"
+	coin_face_label.text = "TOSS..."
 	if coin_tween != null and coin_tween.is_running():
 		coin_tween.kill()
 	coin_tween = create_tween()
-	var tween := coin_tween
-	for flip in range(4):
-		tween.tween_property(coin_panel, "scale:x", 0.07, 0.10).set_trans(Tween.TRANS_SINE)
-		tween.tween_callback(func() -> void:
-			if is_instance_valid(coin_face_label):
-				coin_face_label.text = "H" if coin_face == 0 else "T")
-		tween.tween_property(coin_panel, "scale:x", 1.0, 0.10).set_trans(Tween.TRANS_SINE)
-	tween.tween_interval(0.85)
-	tween.tween_callback(func() -> void:
-		if is_instance_valid(coin_panel):
-			coin_panel.hide())
+	var flip_time := coin_result_seconds * 0.12
+	coin_tween.tween_property(coin_panel, "scale:x", 0.05, flip_time)
+	coin_tween.tween_callback(func() -> void: coin_face_label.text = "HEADS" if coin_face == 0 else "TAILS")
+	coin_tween.tween_property(coin_panel, "scale:x", 1.0, flip_time)
+	coin_tween.tween_callback(func() -> void: coin_face_label.text = ("HEADS" if coin_face == 0 else "TAILS") + "\n" + ("YOU FIRST" if first_searcher == HUMAN_ID else "CPU FIRST"))
 
-## A compact results banner instead of a gray full-screen fade.
 func _make_result_visual() -> void:
 	var layer := CanvasLayer.new()
 	layer.name = "RoundResultPresentation"
@@ -1239,7 +1271,7 @@ func _make_phase_hud() -> void:
 	phase_hud.offset_left = -320.0
 	phase_hud.offset_right = 320.0
 	phase_hud.offset_top = 12.0
-	phase_hud.offset_bottom = 82.0
+	phase_hud.offset_bottom = 102.0
 	phase_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.06, 0.11, 0.13, 0.92)
@@ -1394,9 +1426,13 @@ func _set_match_paused(paused: bool) -> void:
 		pause_menu.visible = paused
 	if paused:
 		_reset_match_input()
+		if coin_tween != null and coin_tween.is_running():
+			coin_tween.pause()
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	else:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode else Input.MOUSE_MODE_CAPTURED
+		if coin_tween != null and coin_tween.is_valid() and phase == "COIN_RESULT":
+			coin_tween.play()
+		_set_game_cursor()
 
 func _reset_match_input() -> void:
 	if draw_controller != null:
@@ -1410,9 +1446,9 @@ func _reset_match_input() -> void:
 func _return_to_menu() -> void:
 	_reset_match_input()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	var err := get_tree().change_scene_to_file("res://scenes/main.tscn")
-	if err != OK:
-		push_error("Unable to return to menu: %d" % err)
+	# Route directly to the actual home screen, not an empty bootstrap scene.
+	if not GameState.transition(GameState.State.MAIN_MENU):
+		SceneManager.go_to("menu/home.tscn")
 
 func _restart_match() -> void:
 	_reset_match_input()
@@ -1449,11 +1485,31 @@ func _make_readiness_panel() -> void:
 	var start := Button.new()
 	start.text = "READY — START MATCH"
 	start.custom_minimum_size.y = 56.0
-	start.pressed.connect(func() -> void:
-		waiting_for_ready = false
-		readiness_panel.hide()
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED)
+	start.pressed.connect(_start_ready_match)
 	stack.add_child(start)
+	var practice := Button.new()
+	practice.text = "PRACTISE FIRST (NO TIMER)"
+	practice.custom_minimum_size.y = 56.0
+	practice.pressed.connect(_begin_practice)
+	stack.add_child(practice)
+	var finish_practice := Button.new()
+	finish_practice.text = "START MATCH / ENTER"
+	finish_practice.custom_minimum_size = Vector2(200, 46)
+	finish_practice.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	finish_practice.offset_left = -220
+	finish_practice.offset_right = -12
+	finish_practice.offset_top = 110
+	finish_practice.offset_bottom = 156
+	finish_practice.pressed.connect(_start_ready_match)
+	layer.add_child(finish_practice)
+	finish_practice.hide()
+	practice_notice = Label.new()
+	practice_notice.text = "UNTIMED PRACTICE"
+	practice_notice.position = Vector2(18, 110)
+	practice_notice.add_theme_font_size_override("font_size", 20)
+	layer.add_child(practice_notice)
+	practice_notice.hide()
+	practice_notice.set_meta("finish_button", finish_practice)
 	var leave := Button.new()
 	leave.text = "MAIN MENU"
 	leave.pressed.connect(_return_to_menu)
@@ -1486,3 +1542,114 @@ func _chalk_stats(lines: Array[ChalkStroke3D]) -> String:
 			if stroke.struck:
 				struck += 1
 	return "%d drawn / %d struck / %d left" % [drawn, struck, drawn - struck]
+
+func _set_game_cursor() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode or DisplayServer.is_touchscreen_available() else Input.MOUSE_MODE_CAPTURED
+
+func _actions_blocked() -> bool:
+	return waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT"
+
+func _toggle_drawing() -> void:
+	if _actions_blocked() or (phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3)):
+		return
+	_reset_match_input()
+	drawing_mode = not drawing_mode
+	draw_controller.enabled = drawing_mode
+	_set_game_cursor()
+
+func _call_coin(face: int) -> void:
+	if _actions_blocked() or phase != "MEETING" or coin_call >= 0:
+		return
+	coin_call = face
+	_advance_phase()
+
+func _request_interact() -> void:
+	if _actions_blocked():
+		return
+	if _toggle_aimed_cover():
+		return
+	if practice_active and is_instance_valid(practice_target) and not practice_target.struck:
+		var eye := walker.global_position + Vector3(0, 1.45, 0)
+		if practice_target.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, walker.get_rid()):
+			practice_target.struck = true
+			practice_target.hide()
+			_set_feedback("Practice strike accepted. ENTER starts the real match.")
+			return
+	if phase == "SEARCHING" and searcher == HUMAN_ID:
+		find_interact_requested = true
+	elif not practice_active:
+		_push_nearby_crate()
+
+func _request_argument() -> void:
+	if _actions_blocked() or phase != "SEARCHING" or searcher != CPU_ID or argument_uses >= 1:
+		return
+	_actor_pose(HUMAN_ID, "argue")
+	_play_cue("play_argument_start")
+	argument_uses += 1
+	argument_delay = 3.0
+	message = "You interrupted the CPU for 3 seconds"
+
+func _begin_practice() -> void:
+	waiting_for_ready = false
+	practice_active = true
+	readiness_panel.hide()
+	_set_game_cursor()
+	var finish_button := practice_notice.get_meta("finish_button") as Button
+	finish_button.show()
+	practice_notice.show()
+	message = "Practice drawing and inspecting covers. Press ENTER or START MATCH when ready."
+	# The demonstration line is physically attached to nearby ground and never enters the score.
+	var physics := get_world_3d().direct_space_state
+	var start := walker.global_position + Vector3(0.7, 2, -2.0)
+	var first := PhysicsRayQueryParameters3D.create(start, start + Vector3.DOWN * 5.0)
+	first.exclude = [walker.get_rid()]
+	var hit := physics.intersect_ray(first)
+	if not hit.is_empty():
+		var second := PhysicsRayQueryParameters3D.create(start + Vector3(0.4, 0, 0), start + Vector3(0.4, -5, 0))
+		second.exclude = [walker.get_rid()]
+		var end := physics.intersect_ray(second)
+		var surface := hit.get("collider") as CollisionObject3D
+		if surface != null and surface.is_in_group("graybox_surfaces") and end.get("collider") == surface:
+			practice_target = ChalkStroke3D.new()
+			practice_target.owner_id = CPU_ID
+			surface.add_child(practice_target)
+			practice_target.add_surface_point(hit["position"], hit["normal"])
+			practice_target.add_surface_point(end["position"], end["normal"])
+
+func _start_ready_match() -> void:
+	if not waiting_for_ready and not practice_active:
+		return
+	if not navigation_ready:
+		_set_feedback("Preparing village — try again")
+		return
+	_reset_match_input()
+	for stroke in practice_lines:
+		if is_instance_valid(stroke):
+			draw_controller.strokes.erase(stroke)
+			stroke.queue_free()
+	practice_lines.clear()
+	if is_instance_valid(practice_target):
+		practice_target.queue_free()
+	practice_target = null
+	_restore_open_cover()
+	waiting_for_ready = false
+	practice_active = false
+	match_paused = false
+	drawing_mode = false
+	phase_left = configured_draw_seconds
+	walker.global_position = Vector3(-27, 1.3, 0)
+	walker.velocity = Vector3.ZERO
+	cpu_body.global_position = Vector3(27, 0.85, 0)
+	cpu_body.velocity = Vector3.ZERO
+	yaw = 0.0
+	pitch = -0.14
+	_update_player_camera(0.0, true)
+	readiness_panel.hide()
+	practice_notice.hide()
+	var finish_button := practice_notice.get_meta("finish_button") as Button
+	finish_button.hide()
+	_set_game_cursor()
+	message = "Draw on your side. Hide chalk to keep it safe."
+
+func _player_position_allowed(position: Vector3) -> bool:
+	return Territory3D.can_enter(HUMAN_ID, position, phase, searcher)

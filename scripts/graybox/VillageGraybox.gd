@@ -327,31 +327,12 @@ func _physics_process(delta: float) -> void:
 	var walker_motion := walker.global_position - before_move
 	if walker_grounded and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and move.length_squared() > 0.1:
 		CharacterStep3D.try_step(walker, commanded_motion)
-	if not Territory3D.can_enter(debug_owner_id, walker.global_position, debug_phase, debug_owner_id):
+	if not _player_position_allowed(walker.global_position):
 		walker.global_position = before_move
 		walker.velocity = Vector3.ZERO
 	if soundscape != null and walker.is_on_floor():
 		soundscape.footstep(walker.global_position, Vector2(walker.velocity.x, walker.velocity.z).length(), walker.global_position.y > 2.4)
-	var target := walker.global_position + Vector3(0, 1.1, 0)
-	var offset := Vector3(sin(yaw) * 4.3 * cos(pitch), 1.35 - sin(pitch) * 3.8, cos(yaw) * 4.3 * cos(pitch))
-	var desired_camera_position := target + offset
-	var camera_query := PhysicsRayQueryParameters3D.create(target, desired_camera_position)
-	camera_query.exclude = [walker.get_rid()]
-	var camera_hit := get_world_3d().direct_space_state.intersect_ray(camera_query)
-	if not camera_hit.is_empty():
-		desired_camera_position = camera_hit["position"] + camera_hit["normal"] * 0.2
-	# Never interpolate the camera through a building after a phase teleport.
-	# Recast after smoothing so the camera cannot enter an opaque wall.
-	var candidate := desired_camera_position
-	if camera.global_position.distance_to(desired_camera_position) < 12.0:
-		candidate = camera.global_position.lerp(desired_camera_position, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
-	var smooth_query := PhysicsRayQueryParameters3D.create(target, candidate)
-	smooth_query.exclude = [walker.get_rid()]
-	var smooth_hit := get_world_3d().direct_space_state.intersect_ray(smooth_query)
-	if not smooth_hit.is_empty():
-		candidate = smooth_hit["position"] + smooth_hit["normal"] * 0.25
-	camera.global_position = candidate
-	camera.look_at(target)
+	_update_player_camera(delta)
 	info.text = "CHALK GAON | 3D GRAYBOX ONLY\nWASD move | Mouse look | Space jump | Shift run | C crouch | F draw | G phase | Tab role/zone | Esc free mouse\nZone: %s | Position: %s\nNo 2D match, drawing or CPU integration in this scene." % ["PLAYER" if walker.global_position.x < 0 else "CPU", str(walker.global_position.round())]
 
 func _toggle_crouch() -> void:
@@ -424,3 +405,28 @@ func _add_movable_crate(at: Vector3) -> void:
 	skin.material_override = paint
 	body.add_child(skin)
 	add_child(body)
+
+func _player_position_allowed(position: Vector3) -> bool:
+	return Territory3D.can_enter(debug_owner_id, position, debug_phase, debug_owner_id)
+
+func _update_player_camera(delta: float, snap: bool = false) -> void:
+	var target := walker.global_position + Vector3(0, 1.1, 0)
+	var offset := Vector3(sin(yaw) * 4.3 * cos(pitch), 1.35 - sin(pitch) * 3.8, cos(yaw) * 4.3 * cos(pitch))
+	var desired_camera_position := target + offset
+	var camera_query := PhysicsRayQueryParameters3D.create(target, desired_camera_position)
+	camera_query.exclude = [walker.get_rid()]
+	var camera_hit := get_world_3d().direct_space_state.intersect_ray(camera_query)
+	if not camera_hit.is_empty():
+		desired_camera_position = camera_hit["position"] + camera_hit["normal"] * 0.2
+	# Never interpolate the camera through a building after a phase teleport.
+	# Recast after smoothing so the camera cannot enter an opaque wall.
+	var candidate := desired_camera_position
+	if not snap and camera.global_position.distance_to(desired_camera_position) < 12.0:
+		candidate = camera.global_position.lerp(desired_camera_position, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
+	var smooth_query := PhysicsRayQueryParameters3D.create(target, candidate)
+	smooth_query.exclude = [walker.get_rid()]
+	var smooth_hit := get_world_3d().direct_space_state.intersect_ray(smooth_query)
+	if not smooth_hit.is_empty():
+		candidate = smooth_hit["position"] + smooth_hit["normal"] * 0.25
+	camera.global_position = candidate
+	camera.look_at(target)
