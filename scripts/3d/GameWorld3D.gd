@@ -68,6 +68,8 @@ var cpu_sneak_uses := 0
 var cpu_argue_uses := 0
 var human_strike_delay := 0.0
 var match_paused := false
+var readiness_panel: PanelContainer
+var waiting_for_ready := false
 var five_second_warned := false
 var clock_warning_count := 0
 var result_hold_left := 0.0
@@ -136,6 +138,8 @@ func _ready() -> void:
 	draw_controller.stroke_finished.connect(_human_stroke_created)
 	draw_controller.draw_rejected.connect(_on_draw_rejected)
 	_update_hud()
+	if DisplayServer.get_name() != "headless":
+		_make_readiness_panel()
 
 func _begin_navigation() -> void:
 	cpu_nav.build(get_world_3d().direct_space_state, Territory3D.Zone.CPU, [walker.get_rid(), cpu_body.get_rid()])
@@ -165,6 +169,8 @@ func _make_cpu_body() -> void:
 	add_child(cpu_body)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if waiting_for_ready:
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_P or event.keycode == KEY_ESCAPE:
 			if phase == "RESULT":
@@ -206,7 +212,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	super._unhandled_input(event)
 
 func _physics_process(delta: float) -> void:
-	if match_paused or phase == "RESULT":
+	if waiting_for_ready or match_paused or phase == "RESULT":
 		return
 	# Existing graybox controller moves one controllable human.
 	# Disable original debug territory switch; enforce phase gates here.
@@ -279,6 +285,8 @@ func _physics_process(delta: float) -> void:
 		_choose_cpu_destination()
 
 func _process(delta: float) -> void:
+	if waiting_for_ready:
+		return
 	super._process(delta)
 	if match_paused:
 		draw_controller.enabled = false
@@ -291,8 +299,6 @@ func _process(delta: float) -> void:
 	if phase == "RESULT":
 		result_hold_left -= delta
 		_update_hud()
-		if result_hold_left <= 0.0 and result_scene_exit_enabled and get_tree().current_scene == self:
-			_return_to_menu()
 		return
 	phase_left -= delta
 	if phase != "MEETING" and phase_left <= 5.0 and not five_second_warned:
@@ -1129,12 +1135,29 @@ func _make_result_visual() -> void:
 	result_label.add_theme_color_override("font_color", Color(0.97, 0.94, 0.86))
 	result_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result_panel.add_child(result_label)
+	result_label.offset_bottom = -55.0
+	var actions := HBoxContainer.new()
+	actions.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	actions.offset_top = -50.0
+	actions.offset_bottom = -8.0
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	result_panel.add_child(actions)
+	var replay := Button.new()
+	replay.text = "PLAY AGAIN"
+	replay.pressed.connect(_restart_match)
+	actions.add_child(replay)
+	var menu := Button.new()
+	menu.text = "MAIN MENU"
+	menu.pressed.connect(_return_to_menu)
+	actions.add_child(menu)
 	result_panel.hide()
 
 func _show_result_visual() -> void:
 	if result_panel == null:
 		return
-	result_label.text = result + "\nReturning to the village menu..."
+	_reset_match_input()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	result_label.text = result + "\nMost surviving chalk marks wins.\nR: Replay   •   Esc / P: Menu"
 	result_panel.show()
 	result_panel.scale = Vector2(0.86, 0.86)
 	create_tween().tween_property(result_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1395,3 +1418,38 @@ func _restart_match() -> void:
 
 func _exit_tree() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _make_readiness_panel() -> void:
+	waiting_for_ready = true
+	_reset_match_input()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	readiness_panel = PanelContainer.new()
+	readiness_panel.set_anchors_preset(Control.PRESET_CENTER)
+	readiness_panel.offset_left = -290.0
+	readiness_panel.offset_right = 290.0
+	readiness_panel.offset_top = -210.0
+	readiness_panel.offset_bottom = 210.0
+	layer.add_child(readiness_panel)
+	var stack := VBoxContainer.new()
+	stack.add_theme_constant_override("separation", 12)
+	readiness_panel.add_child(stack)
+	var guide := Label.new()
+	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
+	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	guide.add_theme_font_size_override("font_size", 20)
+	stack.add_child(guide)
+	var start := Button.new()
+	start.text = "READY — START MATCH"
+	start.custom_minimum_size.y = 56.0
+	start.pressed.connect(func() -> void:
+		waiting_for_ready = false
+		readiness_panel.hide()
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED)
+	stack.add_child(start)
+	var leave := Button.new()
+	leave.text = "MAIN MENU"
+	leave.pressed.connect(_return_to_menu)
+	stack.add_child(leave)
