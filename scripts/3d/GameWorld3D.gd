@@ -282,6 +282,8 @@ func _physics_process(delta: float) -> void:
 	if phase == "SEARCHING" and searcher == CPU_ID:
 		var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
 		cpu_search_cells[grid_cell] = true
+	if soundscape != null and cpu_body.is_on_floor():
+		soundscape.cpu_footstep(cpu_body.global_position, Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length(), cpu_body.global_position.y > 2.4)
 	var moved := cpu_body.global_position - old_bot_position
 	var intended_motion := commanded_velocity * delta
 	if bot_grounded and intended_motion.length() > 0.001 and (
@@ -757,6 +759,9 @@ func _finish_match() -> void:
 	var winner := ChalkMatchRules.winner_label(player_survivors, bot_survivors)
 	result = "%s | Human %d : CPU %d" % [winner, player_survivors, bot_survivors]
 	message = result
+	if player_survivors != bot_survivors:
+		_actor_pose(HUMAN_ID, "win" if player_survivors > bot_survivors else "lose")
+		_actor_pose(CPU_ID, "win" if bot_survivors > player_survivors else "lose")
 	_show_result_visual()
 	_save_round_result()
 	if performance_qa != null and performance_qa.enabled:

@@ -183,8 +183,7 @@ func _build_zone(cx: float, index: int) -> void:
 	# Fallen log and adjacent rock provide simple obstructed surfaces.
 	_add_box("Fallen log", Vector3(cx - 2, 0.48, -3), Vector3(5, 0.95, 1), Color(0.36, 0.24, 0.15))
 	_add_box("Stone", Vector3(cx - 14, 0.65, 12), Vector3(2.5, 1.3, 2.5), Color(0.43, 0.42, 0.39))
-	_add_box("Tree trunk", Vector3(cx + 15, 2.1, -13), Vector3(1, 4.2, 1), Color(0.33, 0.21, 0.12))
-	_add_box("Tree crown", Vector3(cx + 15, 4.5, -13), Vector3(5, 2, 5), Color(0.27, 0.43, 0.23))
+	_add_round_tree(Vector3(cx + 15, 0, -13))
 	_add_box("Raised platform", Vector3(cx - 15, 0.7, -2), Vector3(5, 1.4, 5), Color(0.48, 0.37, 0.27))
 	_add_box("Ruined shed rear", Vector3(cx + 20, 1.3, 17), Vector3(6, 2.6, 0.45), wall)
 	_add_box("Ruined shed left", Vector3(cx + 17, 1.0, 15), Vector3(0.45, 2.0, 4), wall)
@@ -199,7 +198,7 @@ func _build_zone(cx: float, index: int) -> void:
 	_add_box("Cart base", Vector3(cx - 7, 0.45, -14), Vector3(3.7, 0.9, 2.2), Color(0.42, 0.29, 0.17))
 	_add_box("Cart screen", Vector3(cx - 7, 1.35, -15.1), Vector3(3.7, 1.0, 0.22), Color(0.42, 0.29, 0.17))
 	# Spawn paint is visual-only: the old collision box blocked the bot path graph at spawn.
-	var spawn_paint := _add_box("Territory marker", Vector3(cx, 0.05, 0), Vector3(2, 0.1, 2), Color(0.18, 0.45, 0.8) if index == 0 else Color(0.85, 0.35, 0.17))
+	var spawn_paint := _add_box("Territory marker", Vector3(cx, -0.096, 0), Vector3(2, 0.002, 2), Color(0.18, 0.45, 0.8) if index == 0 else Color(0.85, 0.35, 0.17))
 	(spawn_paint.get_child(0) as CollisionShape3D).disabled = true
 
 func _build_house(x: float, z: float, wall: Color) -> void:
@@ -481,3 +480,26 @@ func _add_small_cover(label: String, at: Vector3, dimensions: Vector3, color: Co
 	visual.material_override = _cached_surface_material(label, color)
 	body.add_child(visual)
 	add_child(body)
+
+func _add_round_tree(at: Vector3) -> void:
+	var trunk := _add_box("Tree trunk", at + Vector3(0, 2.1, 0), Vector3(1, 4.2, 1), Color(0.33, 0.21, 0.12))
+	var trunk_shape := CylinderShape3D.new()
+	trunk_shape.radius = 0.5
+	trunk_shape.height = 4.2
+	(trunk.get_child(0) as CollisionShape3D).shape = trunk_shape
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.5
+	trunk_mesh.bottom_radius = 0.5
+	trunk_mesh.height = 4.2
+	(trunk.get_child(1) as MeshInstance3D).mesh = trunk_mesh
+	for offset in [Vector3(0, 5.2, 0), Vector3(-1.6, 4.5, 0), Vector3(1.6, 4.5, 0), Vector3(0, 4.5, -1.6), Vector3(0, 4.5, 1.6)]:
+		var crown := _add_box("Tree crown", at + offset, Vector3(2.6, 2.6, 2.6), Color(0.27, 0.43, 0.23))
+		var sphere_shape := SphereShape3D.new()
+		sphere_shape.radius = 1.3
+		(crown.get_child(0) as CollisionShape3D).shape = sphere_shape
+		var sphere := SphereMesh.new()
+		sphere.radius = 1.3
+		sphere.height = 2.6
+		sphere.radial_segments = 12
+		sphere.rings = 6
+		(crown.get_child(1) as MeshInstance3D).mesh = sphere

@@ -9,6 +9,8 @@ var wind_player: AudioStreamPlayer3D
 var insect_player: AudioStreamPlayer3D
 var bird_player: AudioStreamPlayer3D
 var step_player: AudioStreamPlayer3D
+var cpu_step_player: AudioStreamPlayer3D
+var cpu_step_wait := 0.0
 var step_earth: AudioStreamWAV
 var step_stone: AudioStreamWAV
 var bird_wait := 3.0
@@ -31,6 +33,7 @@ func _ready() -> void:
 	bird_player = _source("CourtyardBird", Vector3(-12, 4.6, -13), -23.0)
 	bird_player.stream = _wave("bird", 0.6, false)
 	step_player = _source("Footfall", Vector3.ZERO, -17.0)
+	cpu_step_player = _source("CpuFootfall", Vector3.ZERO, -22.0)
 	step_earth = _wave("step_earth", 0.19, false)
 	step_stone = _wave("step_stone", 0.17, false)
 
@@ -48,6 +51,7 @@ func _process(delta: float) -> void:
 		return
 	bird_wait -= delta
 	step_wait = maxf(0.0, step_wait - delta)
+	cpu_step_wait = maxf(0.0, cpu_step_wait - delta)
 	if bird_wait <= 0.0:
 		bird_wait = rng.randf_range(5.0, 13.0)
 		bird_player.position = Vector3(rng.randf_range(-38.0, 38.0), rng.randf_range(3.0, 6.0), rng.randf_range(-18.0, 18.0))
@@ -101,3 +105,12 @@ func _wave(kind: String, seconds: float, looping: bool) -> AudioStreamWAV:
 		stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		stream.loop_end = count
 	return stream
+
+func cpu_footstep(at: Vector3, speed: float, on_stone: bool = false) -> void:
+	if not active or cpu_step_wait > 0.0 or speed < 1.2:
+		return
+	cpu_step_wait = 0.36 if speed < 6.0 else 0.24
+	cpu_step_player.position = at
+	cpu_step_player.stream = step_stone if on_stone else step_earth
+	cpu_step_player.pitch_scale = rng.randf_range(0.92, 1.10)
+	cpu_step_player.play()
