@@ -43,6 +43,8 @@ var hand_lift := 0.0
 var display_contact := Vector3.ZERO
 var contact_initialized := false
 var contact_error := 0.0
+var ground_foot_targets: Array[Vector3] = [Vector3.INF, Vector3.INF]
+var grounded_foot_count := 0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
 @export var opponent := false
 
@@ -314,6 +316,7 @@ func _process(delta: float) -> void:
 		var knee_target := 2.0 * crouch_angle + maxf(0.0, (-swing if i == 0 else swing)) * 0.9
 		knees[i].rotation.x = lerpf(knees[i].rotation.x, knee_target, 1.0 - exp(-18.0 * delta))
 		feet[i].rotation.x = lerpf(feet[i].rotation.x, -crouch_angle, 1.0 - exp(-18.0 * delta))
+	_update_grounded_feet(actor, moving and not writing and crouch_amount < 0.1, delta)
 	elbows[0].rotation.x = lerpf(elbows[0].rotation.x, -0.14 - absf(swing) * 0.45, 1.0 - exp(-12.0 * delta))
 	if writing:
 		hand_lift = move_toward(hand_lift, 0.0 if contact_active else TIP_LIFT, delta * 0.8)
@@ -396,3 +399,59 @@ func _material(color: Color, metallic: float = 0.0) -> StandardMaterial3D:
 	# Profile surfaces are closed at tiny terminal rings and use explicit normals.
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return mat
+
+## Terrain-aware stance correction. The locomotion animation owns the swing
+## foot; stance feet are projected onto real ground and use a fixed-length
+## two-link leg solve, never moving the physics actor or drawing hand.
+func _update_grounded_feet(actor: CharacterBody3D, walking: bool, delta: float) -> void:
+	grounded_foot_count = 0
+	if not walking or not actor.is_on_floor():
+		ground_foot_targets = [Vector3.INF, Vector3.INF]
+		return
+	var physics := get_world_3d().direct_space_state
+	var legs: Array[Node3D] = [left_leg, right_leg]
+	var forward := -global_basis.z.normalized()
+	for i in range(2):
+		var stance := cos(stride * 3.1 + float(i) * PI) > -0.1
+		if not stance:
+			ground_foot_targets[i] = Vector3.INF
+			continue
+		var hip := legs[i].global_position
+		var foot := feet[i].global_position
+		var query := PhysicsRayQueryParameters3D.create(foot + Vector3.UP * 0.35, foot + Vector3.DOWN * 0.42, 1, [actor.get_rid()])
+		var hit := physics.intersect_ray(query)
+		if hit.is_empty():
+			ground_foot_targets[i] = Vector3.INF
+			continue
+		var normal: Vector3 = hit["normal"]
+		if normal.y < 0.6:
+			continue
+		var candidate: Vector3 = hit["position"] + normal * 0.065
+		# Retain a plant in world coordinates until it would overextend the
+		# leg. At sprint speed, release earlier instead of dragging the shoe.
+		var target := ground_foot_targets[i]
+		if target == Vector3.INF or hip.distance_to(target) > 0.56 or absf(target.y - candidate.y) > 0.12:
+			target = candidate
+		else:
+			target.y = lerpf(target.y, candidate.y, minf(1.0, delta * 10.0))
+		ground_foot_targets[i] = target
+		var ankle := target - forward * 0.055
+		var offset := ankle - hip
+		var distance := offset.length()
+		if distance < 0.07 or distance > 0.57:
+			continue
+		var direction := offset / distance
+		var bend_direction := forward.slide(direction).normalized()
+		if bend_direction.length_squared() < 0.01:
+			continue
+		var upper := 0.29
+		var lower := 0.26
+		var length := clampf(distance, 0.06, upper + lower - 0.002)
+		var along := (upper * upper - lower * lower + length * length) / (2.0 * length)
+		var bend := sqrt(maxf(0.0, upper * upper - along * along))
+		var knee := hip + direction * along + bend_direction * bend
+		var end := hip + direction * length
+		legs[i].global_basis = _basis_with_y((hip - knee).normalized(), global_basis.x)
+		knees[i].global_basis = _basis_with_y((knee - end).normalized(), global_basis.x)
+		feet[i].global_basis = _basis_with_y(normal, global_basis.x)
+		grounded_foot_count += 1

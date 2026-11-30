@@ -27,7 +27,23 @@ func _run() -> void:
 	await _capture("01_home")
 	for round_index in range(3):
 		if round_index != 1:
-			current_scene._start_3d_with_difficulty(1)
+			var launch := _find_button(current_scene, "PLAY 3D VILLAGE — VS CPU")
+			if launch == null:
+				_fail("Actual 3D launch button missing")
+				return
+			launch.pressed.emit()
+			await process_frame
+			var picker := current_scene._difficulty_picker as VillageLaunch3D
+			if picker == null:
+				_fail("Dedicated 3D mode selector missing")
+				return
+			if round_index == 0:
+				await _capture("01b_3d_mode_selector")
+			var normal := _find_button(picker, "NORMAL\nRobot target 65–120")
+			if normal == null:
+				_fail("Normal difficulty action missing")
+				return
+			normal.pressed.emit()
 		if not await _wait_scene(GAME, 180):
 			_fail("Round %d did not enter 3D world" % round_index)
 			return

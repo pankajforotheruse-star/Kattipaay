@@ -178,15 +178,18 @@ func _on_play_vs_cpu() -> void:
 	_build_difficulty_picker()
 
 func _build_difficulty_picker(for_3d: bool = false) -> void:
+	if for_3d:
+		var launch := VillageLaunch3D.new()
+		launch.difficulty_chosen.connect(_start_3d_with_difficulty)
+		launch.dismissed.connect(_close_difficulty_picker)
+		add_child(launch)
+		_difficulty_picker = launch
+		return
 	var panel := PanelContainer.new()
 	panel.name = "DifficultyPicker"
 	panel.anchors_preset = Control.PRESET_CENTER
 	panel.custom_minimum_size = Vector2(340, 360)
 	panel.add_theme_stylebox_override("panel", _picker_style())
-	if for_3d:
-		panel.theme = VillageTheme3D.build()
-		panel.add_theme_stylebox_override("panel", VillageTheme3D.panel())
-		panel.custom_minimum_size = Vector2(520, 440)
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 16)
@@ -200,24 +203,15 @@ func _build_difficulty_picker(for_3d: bool = false) -> void:
 	margin.add_child(box)
 
 	var title := Label.new()
-	title.text = "3D VILLAGE - pick difficulty" if for_3d else "Play vs CPU - pick difficulty"
+	title.text = "Play vs CPU - pick difficulty"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
-	if for_3d:
-		var explainer := Label.new()
-		explainer.text = "HUMAN vs ROBOT • DRAW, HIDE, SEARCH\n40s drawing • Two 30s searches • Most surviving chalk wins"
-		explainer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		explainer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(explainer)
 
 	for i in range(SOLO_DIFFICULTY_LABELS.size()):
 		var btn := Button.new()
 		btn.text = SOLO_DIFFICULTY_LABELS[i]
-		if for_3d:
-			var mark_range := ChalkMatchRules.cpu_target_range(i)
-			btn.text += "  •  %d–%d robot target marks" % [mark_range.x, mark_range.y]
 		btn.custom_minimum_size = Vector2(0, 48)
-		var action: Callable = _start_3d_with_difficulty if for_3d else _start_solo_with_difficulty
+		var action: Callable = _start_solo_with_difficulty
 		btn.pressed.connect(action.bind(i))
 		box.add_child(btn)
 
