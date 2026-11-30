@@ -28,17 +28,20 @@ import pathlib, sys
 quality=sys.argv[1]
 p=pathlib.Path("project.godot")
 s=p.read_text()
-s=s.replace('run/main_scene="res://scenes/main.tscn"',
-            'run/main_scene="res://scenes/3d/game_world_3d.tscn"')
-assert 'run/main_scene="res://scenes/3d/game_world_3d.tscn"' in s
+assert 'run/main_scene="res://scenes/main.tscn"' in s
+# Exercise the same home/3D launch flow as the desktop build.
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_profile_enabled=true\n3d_quality_tier="'+quality+'"\n3d_sound_enabled=true\n3d_art_quality='+('0' if quality=='low' else '2' if quality=='high' else '1'))
 p.write_text(s)
 e=pathlib.Path("export_presets.cfg")
 s=e.read_text().replace('gradle_build/use_gradle_build=true','gradle_build/use_gradle_build=false')
+# Standard export templates already define their SDK levels; Godot 4.4
+# rejects explicit SDK overrides unless Gradle is enabled.
+s=s.replace('gradle_build/min_sdk="26"','gradle_build/min_sdk=""')
+s=s.replace('gradle_build/target_sdk="34"','gradle_build/target_sdk=""')
 s=s.replace('package/show_as_launcher_app=false','package/show_as_launcher_app=true')
 e.write_text(s)
 PY
-  "$godot_bin" --headless --editor --path . --quit
+  "$godot_bin" --headless --path . --import
   "$godot_bin" --headless --path . --export-debug Android "build/chalk-gaon-3d-qa-${quality}.apk"
   test -s "build/chalk-gaon-3d-qa-${quality}.apk"
   echo "3D Android QA APK: build/chalk-gaon-3d-qa-${quality}.apk"
