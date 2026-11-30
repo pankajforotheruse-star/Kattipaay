@@ -6,6 +6,8 @@ const ZONE_CENTERS := [-27.0, 27.0]
 const GROUND_COLOR := Color(0.58, 0.45, 0.32)
 var walker: CharacterBody3D
 var camera: Camera3D
+var camera_fallback := false
+var camera_collision_shape := SphereShape3D.new()
 var yaw := 0.0
 var pitch := -0.14
 var velocity_y := 0.0
@@ -233,6 +235,8 @@ func _make_walker() -> void:
 	walker.name = "GrayboxExplorer"
 	walker.position = Vector3(ZONE_CENTERS[0], 1.3, 0)
 	walker.floor_snap_length = 0.35
+	walker.collision_layer = 2
+	walker.collision_mask = 3
 	var capsule := CapsuleShape3D.new()
 	capsule.radius = 0.35
 	capsule.height = 1.7
@@ -245,6 +249,8 @@ func _make_walker() -> void:
 	add_child(walker)
 	camera = Camera3D.new()
 	camera.current = true
+	camera.near = 0.06
+	camera_collision_shape.radius = 0.22
 	add_child(camera)
 
 func _make_ui() -> void:
@@ -309,10 +315,11 @@ func _physics_process(delta: float) -> void:
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var move := (right * direction.x - forward * direction.y)
 	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) else 5.0) * (0.5 if crouched else 1.0)
-	var response := WALK_ACCELERATION if direction.length_squared() > 0.01 else WALK_DECELERATION
+	var desired := _desired_horizontal_motion(move, speed, delta)
+	var response := WALK_ACCELERATION if desired.length_squared() > 0.01 else WALK_DECELERATION
 	var blend := 1.0 - exp(-response * delta)
-	walker.velocity.x = lerpf(walker.velocity.x, move.x * speed, blend)
-	walker.velocity.z = lerpf(walker.velocity.z, move.z * speed, blend)
+	walker.velocity.x = lerpf(walker.velocity.x, desired.x, blend)
+	walker.velocity.z = lerpf(walker.velocity.z, desired.z, blend)
 	if walker.is_on_floor():
 		if Input.is_key_pressed(KEY_SPACE) or mobile_jump:
 			walker.velocity.y = 6.8
@@ -325,7 +332,7 @@ func _physics_process(delta: float) -> void:
 	var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
 	walker.move_and_slide()
 	var walker_motion := walker.global_position - before_move
-	if walker_grounded and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and move.length_squared() > 0.1:
+	if walker_grounded and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
 		CharacterStep3D.try_step(walker, commanded_motion)
 	if not _player_position_allowed(walker.global_position):
 		walker.global_position = before_move
@@ -355,6 +362,7 @@ func _toggle_crouch() -> void:
 		capsule.height = 1.1
 		collider.position.y = -0.3
 		crouched = true
+	walker.set_meta("crouched", crouched)
 
 func _validate_layout() -> void:
 	assert(ZONE_CENTERS.size() == 2)
@@ -410,23 +418,42 @@ func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(debug_owner_id, position, debug_phase, debug_owner_id)
 
 func _update_player_camera(delta: float, snap: bool = false) -> void:
-	var target := walker.global_position + Vector3(0, 1.1, 0)
-	var offset := Vector3(sin(yaw) * 4.3 * cos(pitch), 1.35 - sin(pitch) * 3.8, cos(yaw) * 4.3 * cos(pitch))
-	var desired_camera_position := target + offset
-	var camera_query := PhysicsRayQueryParameters3D.create(target, desired_camera_position)
-	camera_query.exclude = [walker.get_rid()]
-	var camera_hit := get_world_3d().direct_space_state.intersect_ray(camera_query)
-	if not camera_hit.is_empty():
-		desired_camera_position = camera_hit["position"] + camera_hit["normal"] * 0.2
-	# Never interpolate the camera through a building after a phase teleport.
-	# Recast after smoothing so the camera cannot enter an opaque wall.
-	var candidate := desired_camera_position
-	if not snap and camera.global_position.distance_to(desired_camera_position) < 12.0:
-		candidate = camera.global_position.lerp(desired_camera_position, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
-	var smooth_query := PhysicsRayQueryParameters3D.create(target, candidate)
-	smooth_query.exclude = [walker.get_rid()]
-	var smooth_hit := get_world_3d().direct_space_state.intersect_ray(smooth_query)
-	if not smooth_hit.is_empty():
-		candidate = smooth_hit["position"] + smooth_hit["normal"] * 0.25
-	camera.global_position = candidate
-	camera.look_at(target)
+	var target := walker.global_position + Vector3.UP * (0.32 if crouched else 0.67)
+	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var offset := -forward * 4.3 * cos(pitch) + Vector3.UP * (1.1 - sin(pitch) * 3.1)
+	var desired := _safe_camera_position(target, target + offset)
+	var candidate := desired
+	# Pull in immediately; smooth the unobstructed recovery outward.
+	if not snap and camera.global_position.distance_to(desired) < 12.0 and camera.global_position.distance_to(target) <= desired.distance_to(target):
+		candidate = camera.global_position.lerp(desired, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
+	candidate = _safe_camera_position(target, candidate)
+	camera_fallback = candidate.distance_to(target) < 0.85
+	var avatar := walker.get_node_or_null("HumanAvatar") as Node3D
+	if avatar != null:
+		avatar.visible = not camera_fallback
+	if camera_fallback:
+		# Temporarily use the player's eye instead of forcing a camera into a wall.
+		camera.global_position = target
+		camera.look_at(target + Vector3(forward.x * cos(pitch), sin(pitch), forward.z * cos(pitch)) * 4.0)
+	else:
+		camera.global_position = candidate
+		camera.look_at(target + forward * 2.0 + Vector3.UP * sin(pitch) * 2.8)
+
+
+func _safe_camera_position(target: Vector3, desired: Vector3) -> Vector3:
+	var motion := desired - target
+	if motion.length_squared() < 0.001:
+		return target
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = camera_collision_shape
+	query.transform = Transform3D(Basis.IDENTITY, target)
+	query.motion = motion
+	query.margin = 0.03
+	query.collision_mask = 1
+	query.exclude = [walker.get_rid()]
+	var safe := get_world_3d().direct_space_state.cast_motion(query)
+	var fraction := safe[0] if safe.size() > 0 else 1.0
+	return target + motion * maxf(0.0, fraction - 0.015 if fraction < 1.0 else fraction)
+
+func _desired_horizontal_motion(move: Vector3, speed: float, _delta: float) -> Vector3:
+	return move * speed

@@ -174,7 +174,7 @@ func _make_cpu_body() -> void:
 	cpu_body.name = "GhostOpponent3D"
 	cpu_body.position = Vector3(27, 0.85, 0)
 	cpu_body.collision_layer = 2
-	cpu_body.collision_mask = 1
+	cpu_body.collision_mask = 3
 	cpu_body.floor_snap_length = 0.35
 	var collision := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
@@ -237,26 +237,12 @@ func _physics_process(delta: float) -> void:
 	# Disable original debug territory switch; enforce phase gates here.
 	debug_phase = "DRAWING" if phase == "DRAWING" else "SEARCHING"
 	debug_owner_id = HUMAN_ID
-	var before_human_move := walker.global_position
 	super._physics_process(delta)
 	if practice_active:
 		return
-	# The graybox controller permits switching territories for debug play.
-	# The match must instead enforce the real searcher/defender permissions.
-	if not Territory3D.can_enter(HUMAN_ID, walker.global_position, phase, searcher):
-		walker.global_position = before_human_move
-		walker.velocity = Vector3.ZERO
 	var human_moving := Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_D) or mobile_move.length_squared() > 0.05
 	if human_moving or (draw_controller != null and draw_controller.current != null):
 		player_input_seconds += delta
-	if phase == "SEARCHING" and searcher == CPU_ID:
-		var manual_move := human_moving
-		human_idle_seconds = 0.0 if manual_move else human_idle_seconds + delta
-		if manual_move:
-			human_follow_path.clear()
-			human_follow_index = 0
-		elif human_idle_seconds > 3.0:
-			_follow_cpu_as_defender(delta)
 	if cpu_body == null or phase == "RESULT":
 		return
 	if cpu_body.is_on_floor():
@@ -280,6 +266,9 @@ func _physics_process(delta: float) -> void:
 	# first, otherwise the step solver and stuck watchdog see zero motion.
 	var commanded_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
 	cpu_body.move_and_slide()
+	if not Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):
+		cpu_body.global_position = old_bot_position
+		cpu_body.velocity = Vector3.ZERO
 	if phase == "SEARCHING" and searcher == CPU_ID:
 		var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
 		cpu_search_cells[grid_cell] = true
@@ -465,9 +454,15 @@ func _advance_bot() -> void:
 		return
 	if phase == "SEARCHING" and searcher == HUMAN_ID and cpu_nav.built:
 		bot_follow_refresh -= get_physics_process_delta_time()
+		if walker.global_position.distance_to(cpu_body.global_position) <= 3.2 or Territory3D.zone_of(walker.global_position) != Territory3D.Zone.CPU:
+			cpu_path.clear()
+			cpu_route_index = 0
+			cpu_body.velocity.x = 0.0
+			cpu_body.velocity.z = 0.0
+			return
 		if bot_follow_refresh <= 0.0:
-			bot_follow_refresh = 1.0
-			cpu_path = cpu_nav.find_path_near(cpu_body.global_position, walker.global_position)
+			bot_follow_refresh = 0.8
+			cpu_path = cpu_multilevel.route_between(cpu_body.global_position, walker.global_position)
 			cpu_route_index = 0
 	elif cpu_route_index >= cpu_path.size():
 		_choose_cpu_destination()
@@ -1229,40 +1224,27 @@ func _show_result_visual() -> void:
 
 ## Idle human defender follows via public obstacle-aware navigation, not a
 ## straight-line slide through walls. Manual movement always overrides it.
-func _follow_cpu_as_defender(delta: float) -> void:
+func _defender_follow_velocity(delta: float) -> Vector3:
 	if not human_nav.built or cpu_body == null:
-		return
-	if walker.global_position.distance_to(cpu_body.global_position) <= 3.2:
+		return Vector3.ZERO
+	if walker.global_position.distance_to(cpu_body.global_position) <= 3.2 or Territory3D.zone_of(cpu_body.global_position) != Territory3D.Zone.PLAYER:
 		human_follow_path.clear()
-		walker.velocity.x = move_toward(walker.velocity.x, 0.0, 12.0 * delta)
-		walker.velocity.z = move_toward(walker.velocity.z, 0.0, 12.0 * delta)
-		return
+		return Vector3.ZERO
 	human_follow_refresh -= delta
 	if human_follow_refresh <= 0.0 or human_follow_index >= human_follow_path.size():
-		human_follow_refresh = 0.65
-		human_follow_path = human_nav.find_path_near(walker.global_position, cpu_body.global_position)
+		human_follow_refresh = 0.8
+		human_follow_path = human_multilevel.route_between(walker.global_position, cpu_body.global_position)
 		human_follow_index = 0
 	if human_follow_index >= human_follow_path.size():
-		return
+		return Vector3.ZERO
 	var target := human_follow_path[human_follow_index]
 	var planar := target - walker.global_position
 	planar.y = 0.0
-	if planar.length() < 0.6:
+	if planar.length() < 0.6 and absf(target.y - walker.global_position.y) < 0.85:
 		human_follow_index += 1
-		return
-	var intended := planar.normalized() * 2.5
-	walker.velocity.x = move_toward(walker.velocity.x, intended.x, 12.0 * delta)
-	walker.velocity.z = move_toward(walker.velocity.z, intended.z, 12.0 * delta)
-	var previous := walker.global_position
-	walker.move_and_slide()
-	if not Territory3D.can_enter(HUMAN_ID, walker.global_position, phase, searcher):
-		walker.global_position = previous
-		walker.velocity = Vector3.ZERO
+		return Vector3.ZERO
+	return planar.normalized() * 2.5
 
-## Validate the *entire* cover collision shape at its stored transform.
-## This prevents edge/irregular-shape overlaps with actors, walls or props.
-## The lifted cover itself is excluded, but the ground and all blocking
-## physics objects remain in the query. No proximity-only approximations.
 func _can_restore_cover(body: RigidBody3D) -> bool:
 	if body == null or not is_instance_valid(body) or not body.is_inside_tree():
 		return false
@@ -1710,3 +1692,14 @@ func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
 			best = sample
 			best["stroke"] = stroke
 	return best
+
+func _desired_horizontal_motion(move: Vector3, speed: float, delta: float) -> Vector3:
+	if phase != "SEARCHING" or searcher != CPU_ID or drawing_mode:
+		return move * speed
+	if move.length_squared() > 0.01:
+		human_idle_seconds = 0.0
+		human_follow_path.clear()
+		human_follow_index = 0
+		return move * speed
+	human_idle_seconds += delta
+	return _defender_follow_velocity(delta) if human_idle_seconds > 3.0 else Vector3.ZERO

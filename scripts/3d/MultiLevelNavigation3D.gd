@@ -136,3 +136,69 @@ func _append_leg(path: PackedVector3Array, from: Vector3, to: Vector3) -> void:
 	var count := maxi(1, ceili(from.distance_to(to) / 0.6))
 	for i in range(1, count + 1):
 		path.append(from.lerp(to, float(i) / float(count)))
+
+## Point-to-point following, including descent when the followed actor changes
+## floors. Only the already validated authored ramps connect the levels.
+func route_between(from: Vector3, to: Vector3) -> PackedVector3Array:
+	if ground == null or not ground.built or Territory3D.zone_of(to) != zone:
+		return PackedVector3Array()
+	var from_link := _closest_elevated_leg(from)
+	var to_link := _closest_elevated_leg(to)
+	if (from.y > 2.1 and from_link.is_empty()) or (to.y > 2.1 and to_link.is_empty()):
+		return PackedVector3Array()
+	var path := PackedVector3Array()
+	var ground_start := from
+	if not from_link.is_empty():
+		var from_path: PackedVector3Array = from_link["path"]
+		var from_index: int = from_link["index"]
+		if not to_link.is_empty() and from_link["id"] == to_link["id"]:
+			var to_index: int = to_link["index"]
+			var step := 1 if to_index >= from_index else -1
+			for i in range(from_index, to_index + step, step):
+				path.append(from_path[i])
+			_append_supported_endpoint(path, to)
+			return path
+		for i in range(from_index, -1, -1):
+			path.append(from_path[i])
+		ground_start = from_path[0]
+	var ground_target := to
+	if not to_link.is_empty():
+		var to_path: PackedVector3Array = to_link["path"]
+		ground_target = to_path[0]
+	var ground_route := ground.find_path_near(ground_start, ground_target)
+	if ground_route.is_empty() and ground_start.distance_to(ground_target) > 1.0:
+		return PackedVector3Array()
+	path.append_array(ground_route)
+	if not to_link.is_empty():
+		var to_path: PackedVector3Array = to_link["path"]
+		for i in range(int(to_link["index"]) + 1):
+			path.append(to_path[i])
+		_append_supported_endpoint(path, to)
+	return path
+
+func _closest_elevated_leg(point: Vector3) -> Dictionary:
+	if point.y <= 1.6:
+		return {}
+	var best: Dictionary = {}
+	var distance := 4.2
+	for transition in transitions:
+		var path := PackedVector3Array([transition["base"]])
+		_append_leg(path, transition["base"], transition["top"])
+		_append_leg(path, transition["top"], transition["entry"])
+		_append_leg(path, transition["entry"], transition["roof"])
+		for i in range(path.size()):
+			var candidate := path[i]
+			if absf(candidate.y - point.y) > 0.85:
+				continue
+			var d := point.distance_to(candidate)
+			if d < distance:
+				distance = d
+				best = {"id": transition["id"], "path": path, "index": i}
+	return best
+
+func _append_supported_endpoint(path: PackedVector3Array, point: Vector3) -> void:
+	if path.is_empty():
+		return
+	var last := path[path.size() - 1]
+	if last.distance_to(point) > 0.1 and _valid_transition(root.get_world_3d().direct_space_state, last, point):
+		_append_leg(path, last, point)
