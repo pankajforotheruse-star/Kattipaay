@@ -169,7 +169,7 @@ func from_save_dict(data: Dictionary) -> bool:
 	return true
 
 ## Select an actual visible sample, not the first registry entry or a hidden center.
-func best_visible_sample(eye: Vector3, physics: PhysicsDirectSpaceState3D, view_direction: Vector3, viewer_rid: RID, max_distance: float = ChalkMatchRules.DISCOVERY_DISTANCE_METRES, min_dot: float = ChalkMatchRules.AIM_MIN_DOT) -> Dictionary:
+func best_visible_sample(eye: Vector3, physics: PhysicsDirectSpaceState3D, view_direction: Vector3, viewer_rid: RID, max_distance: float = ChalkMatchRules.DISCOVERY_DISTANCE_METRES, min_dot: float = ChalkMatchRules.AIM_MIN_DOT, aim_camera: Camera3D = null) -> Dictionary:
 	if struck or local_points.is_empty() or view_direction.length_squared() < 0.001:
 		return {}
 	var scale := global_transform.basis.get_scale()
@@ -195,6 +195,17 @@ func best_visible_sample(eye: Vector3, physics: PhysicsDirectSpaceState3D, view_
 				continue
 			var dot := offset.normalized().dot(forward)
 			var score := dot - distance * 0.005
+			if aim_camera != null:
+				if aim_camera.is_position_behind(point):
+					continue
+				var viewport_size := aim_camera.get_viewport().get_visible_rect().size
+				var screen_error := aim_camera.unproject_position(point).distance_to(viewport_size * 0.5)
+				if screen_error > minf(viewport_size.x, viewport_size.y) * 0.075:
+					continue
+				# Rank the mark actually under the reticle, not the actor-eye cone alone.
+				score = -screen_error - distance * 0.005
+				if not _sample_point_visible(sample, aim_camera.global_position, physics, 50.0, viewer_rid):
+					continue
 			if dot >= min_dot and score > best_score and _sample_point_visible(sample, eye, physics, max_distance, viewer_rid, forward, min_dot):
 				best_score = score
 				best = {"point": point, "score": score}

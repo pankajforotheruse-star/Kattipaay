@@ -19,6 +19,9 @@ var stride := 0.0
 var breathing := 0.0
 var animation_blend := 0.0
 var pose := "idle"
+var activity := "idle"
+var focus_point := Vector3.ZERO
+var focus_left := 0.0
 var pose_timer := 0.0
 var torso: Node3D
 var head: Node3D
@@ -218,6 +221,10 @@ func set_pose(action: String, seconds: float = 0.35) -> void:
 	pose = action
 	pose_timer = maxf(seconds, 0.0)
 
+func focus_on(point: Vector3, seconds: float) -> void:
+	focus_point = point
+	focus_left = maxf(seconds, 0.0)
+
 func _process(delta: float) -> void:
 	var actor := get_parent() as CharacterBody3D
 	if actor == null:
@@ -231,7 +238,10 @@ func _process(delta: float) -> void:
 		hover_left = maxf(0.0, hover_left - delta)
 		writing_state = "hover" if hover_left > 0.0 else "carry"
 	var writing := carrying_chalk and (contact_active or hover_left > 0.0) and not moving
+	focus_left = maxf(0.0, focus_left - delta)
 	var facing := (contact_point - actor.global_position) if writing else horizontal
+	if not writing and not moving and focus_left > 0.0:
+		facing = focus_point - actor.global_position
 	facing.y = 0
 	if facing.length_squared() > 0.001:
 		var desired := atan2(-facing.x, -facing.z)
@@ -259,6 +269,16 @@ func _process(delta: float) -> void:
 	right_leg.rotation.x = lerpf(right_leg.rotation.x, -swing - crouch_angle, 1.0 - exp(-12.0 * delta))
 	var left_target := -swing * 0.78
 	var right_target := swing * 0.78
+	if activity == "search" and not writing:
+		head.rotation.y = lerpf(head.rotation.y, sin(breathing * 2.4) * 0.32, 1.0 - exp(-10.0 * delta))
+		left_target -= 0.15
+		right_target -= 0.2
+	elif activity == "defend" and not moving:
+		left_target = -0.35
+		right_target = -0.35
+	if not writing and focus_left > 0.0:
+		var look_delta := focus_point - head.global_position
+		head.rotation.x = lerpf(head.rotation.x, clampf(atan2(-look_delta.y, maxf(0.1, Vector2(look_delta.x, look_delta.z).length())), -0.55, 0.75), 1.0 - exp(-12.0 * delta))
 	if pose_timer > 0.0:
 		pose_timer -= delta
 		match pose:

@@ -89,6 +89,10 @@ var practice_cover: RigidBody3D
 var practice_guide: Label
 var practice_arrow: Label3D
 var practice_call := -1
+var physical_coin: Node3D
+var phase_transition_tint: ColorRect
+var phase_transition_total := 0.0
+var cpu_action_hold := 0.0
 var practice_lines: Array[ChalkStroke3D] = []
 var practice_target: ChalkStroke3D
 var practice_notice: Label
@@ -175,6 +179,7 @@ func _ready() -> void:
 	_make_cpu_body()
 	_make_touch_controls()
 	_make_coin_visual()
+	_make_physical_coin()
 	_make_result_visual()
 	_make_phase_hud()
 	_make_territory_signs()
@@ -342,6 +347,8 @@ func _process(delta: float) -> void:
 	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
 	_update_chalk_carry_states()
 	_update_draw_preview(delta)
+	_update_physical_coin()
+	_update_actor_activity()
 	if practice_active:
 		_tick_guided_practice()
 		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
@@ -353,6 +360,9 @@ func _process(delta: float) -> void:
 		return
 	if phase_banner_seconds > 0.0:
 		phase_banner_seconds = maxf(0.0, phase_banner_seconds - delta)
+		if phase_transition_tint != null:
+			phase_transition_tint.color.a = 0.72 * phase_banner_seconds / maxf(phase_transition_total, 0.001)
+			phase_transition_tint.visible = phase_banner_seconds > 0.0
 		if phase_banner_seconds <= 0.0 and phase_banner != null:
 			phase_banner.hide()
 		_update_hud()
@@ -382,6 +392,7 @@ func _process(delta: float) -> void:
 	cpu_scan_cooldown = maxf(0.0, cpu_scan_cooldown - delta)
 	human_reveal_scan_cooldown = maxf(0.0, human_reveal_scan_cooldown - delta)
 	cpu_idle_time -= delta
+	cpu_action_hold = maxf(0.0, cpu_action_hold - delta)
 	if phase == "DRAWING":
 		_tick_cpu_writing(delta)
 	elif phase == "SEARCHING":
@@ -484,6 +495,10 @@ func _choose_cpu_destination() -> void:
 	cpu_route_index = 0
 
 func _advance_bot() -> void:
+	if phase == "SEARCHING" and cpu_action_hold > 0.0:
+		cpu_body.velocity.x = 0.0
+		cpu_body.velocity.z = 0.0
+		return
 	if is_instance_valid(cpu_pending_stroke) or (phase == "DRAWING" and not cpu_draw_travelling):
 		cpu_body.velocity.x = 0.0
 		cpu_body.velocity.z = 0.0
@@ -809,6 +824,10 @@ func _cpu_inspect() -> void:
 			stroke.visible = false
 			message = "CPU struck one of your lines"
 			_actor_pose(CPU_ID, "strike")
+			cpu_action_hold = 0.20
+			var robot := _chalk_rig(CPU_ID)
+			if is_instance_valid(robot):
+				robot.focus_on(stroke.to_global(stroke.local_center), 0.35)
 			cpu_inspection_count += 1
 			cpu_total_inspections += 1
 			_play_cue("play_line_strike")
@@ -834,6 +853,9 @@ func _human_strike_visible() -> void:
 	message = "You struck a CPU chalk line"
 	_set_feedback(message)
 	_actor_pose(HUMAN_ID, "strike")
+	var human := _chalk_rig(HUMAN_ID)
+	if is_instance_valid(human):
+		human.focus_on(target["point"], 0.35)
 	_play_cue("play_line_strike")
 
 func _advance_phase() -> void:
@@ -843,6 +865,9 @@ func _advance_phase() -> void:
 	cpu_contact_patch.clear()
 	cpu_draw_travelling = false
 	phase_banner_seconds = 0.0
+	cpu_action_hold = 0.0
+	if phase_transition_tint != null:
+		phase_transition_tint.hide()
 	if phase_banner != null:
 		phase_banner.hide()
 	_reset_match_input()
@@ -880,10 +905,14 @@ func _advance_phase() -> void:
 		phase_left = coin_result_seconds
 		_play_cue("play_coin_clink")
 		_animate_coin_flip()
+		_actor_pose(HUMAN_ID, "coin")
+		_actor_pose(CPU_ID, "coin")
 	elif phase == "COIN_RESULT":
 		if coin_tween != null and coin_tween.is_running():
 			coin_tween.kill()
 		coin_panel.hide()
+		if physical_coin != null:
+			physical_coin.hide()
 		search_number = 1
 		_begin_search(first_searcher)
 		message = coin_summary + " — Search 1"
@@ -1246,6 +1275,10 @@ func _inspect_nearby_public_cover() -> void:
 		cpu_cover_hold_seconds = 1.2
 		message = "CPU checked a hiding spot"
 		_actor_pose(CPU_ID, "inspect")
+		cpu_action_hold = 0.35
+		var robot := _chalk_rig(CPU_ID)
+		if is_instance_valid(robot):
+			robot.focus_on(body.global_position, 0.5)
 		cpu_inspection_count += 1
 		cpu_total_inspections += 1
 		return
@@ -1577,6 +1610,12 @@ func _make_phase_hud() -> void:
 	territory_status.add_theme_color_override("font_outline_color", Color(0.06, 0.10, 0.12))
 	territory_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(territory_status)
+	phase_transition_tint = ColorRect.new()
+	phase_transition_tint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	phase_transition_tint.color = Color(0.12, 0.085, 0.05, 0.0)
+	phase_transition_tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(phase_transition_tint)
+	phase_transition_tint.hide()
 	phase_banner = Label.new()
 	phase_banner.set_anchors_preset(Control.PRESET_CENTER)
 	phase_banner.offset_left = -330
@@ -1995,7 +2034,7 @@ func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
 	for stroke in lines:
 		if not is_instance_valid(stroke) or not ChalkMatchRules.can_strike(stroke.owner_id, HUMAN_ID, "SEARCHING", stroke.struck):
 			continue
-		var sample := stroke.best_visible_sample(eye, get_world_3d().direct_space_state, forward, walker.get_rid())
+		var sample := stroke.best_visible_sample(eye, get_world_3d().direct_space_state, forward, walker.get_rid(), ChalkMatchRules.DISCOVERY_DISTANCE_METRES, ChalkMatchRules.VIEW_MIN_DOT, camera)
 		if not sample.is_empty() and float(sample["score"]) > best_score:
 			best_score = float(sample["score"])
 			best = sample
@@ -2030,6 +2069,10 @@ func _resize_match_viewport() -> void:
 
 func _show_phase_banner(label: String, phase_duration: float) -> void:
 	phase_banner_seconds = minf(0.85, phase_duration * 0.1)
+	phase_transition_total = phase_banner_seconds
+	if phase_transition_tint != null:
+		phase_transition_tint.color.a = 0.72
+		phase_transition_tint.show()
 	if phase_banner != null:
 		phase_banner.text = label
 		phase_banner.show()
@@ -2154,3 +2197,66 @@ func _practice_instruction() -> String:
 		4: return "5/6 SEARCH — leave chalk mode, aim at the practice mark and press E / FIND."
 		5: return "6/6 COIN — choose H / HEADS or T / TAILS. Most surviving marks wins."
 		_: return "PRACTICE COMPLETE — START MATCH / ENTER when ready."
+
+func _make_physical_coin() -> void:
+	physical_coin = Node3D.new()
+	physical_coin.name = "PhysicalTossCoin"
+	add_child(physical_coin)
+	var gold := StandardMaterial3D.new()
+	gold.albedo_color = Color(0.86, 0.62, 0.24)
+	gold.metallic = 0.72
+	gold.roughness = 0.33
+	var coin_mesh := CylinderMesh.new()
+	coin_mesh.top_radius = 0.18
+	coin_mesh.bottom_radius = 0.18
+	coin_mesh.height = 0.032
+	coin_mesh.radial_segments = 48
+	var body := MeshInstance3D.new()
+	body.mesh = coin_mesh
+	body.material_override = gold
+	physical_coin.add_child(body)
+	for face in [0, 1]:
+		var imprint := Label3D.new()
+		imprint.text = "H" if face == 0 else "T"
+		imprint.font_size = 64
+		imprint.pixel_size = 0.003
+		imprint.modulate = Color(0.24, 0.12, 0.045)
+		imprint.position.y = 0.018 if face == 0 else -0.018
+		imprint.rotation.x = -PI * 0.5 if face == 0 else PI * 0.5
+		physical_coin.add_child(imprint)
+	physical_coin.hide()
+
+func _update_physical_coin() -> void:
+	if physical_coin == null:
+		return
+	physical_coin.visible = phase == "MEETING" or phase == "COIN_RESULT"
+	if not physical_coin.visible:
+		return
+	if phase == "MEETING":
+		physical_coin.position = Vector3(0, 1.25, 0)
+		physical_coin.rotation = Vector3(PI * 0.25, 0, 0)
+		return
+	var t := clampf((coin_result_seconds - phase_left) / maxf(coin_result_seconds * 0.65, 0.01), 0.0, 1.0)
+	# Presentation follows the authoritative result; physics visuals never choose the winner.
+	physical_coin.position = Vector3(0, 1.25 + 1.4 * 4.0 * t * (1.0 - t), 0)
+	physical_coin.rotation = Vector3(TAU * 3.0 * t + (PI * t if coin_face == 1 else 0.0), 0, 0)
+	if t >= 1.0:
+		var human := _chalk_rig(HUMAN_ID)
+		var robot := _chalk_rig(CPU_ID)
+		if is_instance_valid(human):
+			human.focus_on(physical_coin.global_position, 0.1)
+		if is_instance_valid(robot):
+			robot.focus_on(physical_coin.global_position, 0.1)
+
+func _update_actor_activity() -> void:
+	var robot := _chalk_rig(CPU_ID)
+	if not is_instance_valid(robot):
+		return
+	if phase == "SEARCHING":
+		if searcher == HUMAN_ID:
+			robot.activity = "defend"
+			robot.focus_on(walker.global_position + Vector3.UP * 0.45, 0.12)
+		else:
+			robot.activity = "search"
+	else:
+		robot.activity = "idle"
