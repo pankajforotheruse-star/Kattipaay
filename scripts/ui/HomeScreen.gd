@@ -30,9 +30,11 @@ var _current_character_index: int = 0
 var _swipe_start: Vector2 = Vector2.ZERO
 
 func _ready() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_setup_background()
 	_connect_signals()
 	_add_3d_test_launch()
+	_play_vs_cpu_btn.text = "PLAY 2D — VS CPU"
 	# Hide non-MVP placeholders; only real Play VS CPU and tutorial paths are
 	# presented as ready. Existing handlers remain for future development.
 	for unused_button in [_play_online_btn, _offline_play_btn, _settings_btn,
