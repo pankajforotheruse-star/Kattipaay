@@ -421,6 +421,8 @@ func _human_stroke_created(stroke: ChalkStroke3D) -> void:
 		practice_lines.append(stroke)
 		if practice_step == 1:
 			practice_step = 2
+		elif practice_step == 3 and _practice_mark_under_cover(stroke):
+			practice_step = 4
 		_set_feedback("Practice chalk accepted — follow the next instruction.")
 		_play_cue("play_chalk_draw")
 		return
@@ -1065,8 +1067,8 @@ func _update_mobile_buttons() -> void:
 	var states := {
 		"DRAW": can_draw_now,
 		"FIND": phase == "DRAWING" or (phase == "SEARCHING" and searcher == HUMAN_ID),
-		"HEADS": phase == "MEETING" or (practice_active and practice_step == 5),
-		"TAILS": phase == "MEETING" or (practice_active and practice_step == 5),
+		"HEADS": phase == "MEETING" or (practice_active and practice_step == 6),
+		"TAILS": phase == "MEETING" or (practice_active and practice_step == 6),
 		"ARGUE": phase == "SEARCHING" and searcher == CPU_ID and argument_uses < 1,
 	}
 	for caption in states:
@@ -1244,8 +1246,10 @@ func _toggle_aimed_cover() -> bool:
 		if practice_active and body == practice_cover:
 			if after and practice_step == 2:
 				practice_step = 3
+			elif not after and practice_step == 4:
+				practice_step = 5
 			elif not after and practice_step == 3:
-				practice_step = 4
+				practice_step = 2
 		_actor_pose(HUMAN_ID, "inspect")
 	return true
 
@@ -1835,7 +1839,7 @@ func _make_readiness_panel() -> void:
 	layer.add_child(finish_practice)
 	finish_practice.hide()
 	practice_notice = Label.new()
-	practice_notice.text = "UNTIMED PRACTICE • 1/6"
+	practice_notice.text = "UNTIMED PRACTICE • 1/7"
 	practice_notice.position = Vector2(18, 110)
 	practice_notice.add_theme_font_size_override("font_size", 20)
 	practice_notice.add_theme_constant_override("outline_size", 6)
@@ -1890,9 +1894,9 @@ func _toggle_drawing() -> void:
 	_set_game_cursor()
 
 func _call_coin(face: int) -> void:
-	if practice_active and practice_step == 5 and not match_paused:
+	if practice_active and practice_step == 6 and not match_paused:
 		practice_call = face
-		practice_step = 6
+		practice_step = 7
 		_set_feedback("Practice call: %s. The real toss decides who searches first." % ("HEADS" if face == 0 else "TAILS"))
 		return
 	if _actions_blocked() or phase != "MEETING" or coin_call >= 0:
@@ -1910,8 +1914,8 @@ func _request_interact() -> void:
 		if not _find_human_strike_target(targets).is_empty():
 			practice_target.struck = true
 			practice_target.hide()
-			if practice_step == 4:
-				practice_step = 5
+			if practice_step == 5:
+				practice_step = 6
 			_set_feedback("Practice strike accepted. Try calling the coin next.")
 			return
 	if phase == "SEARCHING" and searcher == HUMAN_ID:
@@ -2176,32 +2180,56 @@ func _nearest_practice_cover() -> RigidBody3D:
 func _tick_guided_practice() -> void:
 	if practice_step == 0 and Vector2(walker.global_position.x - practice_origin.x, walker.global_position.z - practice_origin.z).length() >= 0.8:
 		practice_step = 1
-	if practice_step == 2 and not is_instance_valid(practice_cover):
-		practice_step = 4
-	if practice_step == 4 and is_instance_valid(practice_target) and practice_target.struck:
+	if practice_step in [2, 3, 4] and not is_instance_valid(practice_cover):
 		practice_step = 5
+	if practice_step == 5 and is_instance_valid(practice_target) and practice_target.struck:
+		practice_step = 6
 	if practice_notice != null:
-		practice_notice.text = "UNTIMED PRACTICE • %d/6" % mini(practice_step + 1, 6)
+		practice_notice.text = "UNTIMED PRACTICE • %d/7" % mini(practice_step + 1, 7)
 	if is_instance_valid(practice_arrow):
 		practice_arrow.hide()
-		if practice_step in [2, 3] and is_instance_valid(practice_cover):
+		if practice_step in [2, 3, 4] and is_instance_valid(practice_cover):
 			practice_arrow.text = "PRACTICE COVER"
-			practice_arrow.global_position = practice_cover.global_position + Vector3.UP * 0.65
+			var at := practice_cover.global_position
+			if practice_step == 3:
+				at = practice_cover.get_meta("cover_base_position", at)
+			practice_arrow.global_position = at + Vector3.UP * 0.65
 			practice_arrow.show()
-		elif practice_step == 4 and is_instance_valid(practice_target):
+		elif practice_step == 5 and is_instance_valid(practice_target):
 			practice_arrow.text = "PRACTICE CHALK"
 			practice_arrow.global_position = practice_target.to_global(practice_target.local_center) + Vector3.UP * 0.5
 			practice_arrow.show()
 
 func _practice_instruction() -> String:
 	match practice_step:
-		0: return "1/6 WALK — use the left thumb or WASD to move."
-		1: return "2/6 DRAW — approach a wall or floor, stop, enter chalk mode and drag."
-		2: return "3/6 HIDE — aim at the marked practice cover and use E / FIND to lift it."
-		3: return "4/6 REPLACE — aim at the lifted cover and use E / FIND again."
-		4: return "5/6 SEARCH — leave chalk mode, aim at the practice mark and press E / FIND."
-		5: return "6/6 COIN — choose H / HEADS or T / TAILS. Most surviving marks wins."
+		0: return "1/7 WALK — use the left thumb or WASD to move."
+		1: return "2/7 DRAW — approach a wall or floor, stop, enter chalk mode and drag."
+		2: return "3/7 LIFT — aim at the marked practice cover and use E / FIND."
+		3: return "4/7 HIDE — draw a line on the exposed ground underneath the cover."
+		4: return "5/7 REPLACE — aim at the lifted cover and use E / FIND again."
+		5: return "6/7 SEARCH — leave chalk mode, aim at the practice mark and press E / FIND."
+		6: return "7/7 COIN — choose H / HEADS or T / TAILS. Most surviving marks wins."
 		_: return "PRACTICE COMPLETE — START MATCH / ENTER when ready."
+
+func _practice_mark_under_cover(stroke: ChalkStroke3D) -> bool:
+	if not is_instance_valid(practice_cover) or not bool(practice_cover.get_meta("cover_lifted", false)):
+		return false
+	var base: Transform3D = practice_cover.get_meta("cover_base_transform", practice_cover.global_transform)
+	for child in practice_cover.find_children("*", "CollisionShape3D", true, false):
+		var collider := child as CollisionShape3D
+		if collider == null or not collider.shape is BoxShape3D:
+			continue
+		var dimensions := (collider.shape as BoxShape3D).size * 0.5
+		var frame := base * practice_cover.global_transform.affine_inverse() * collider.global_transform
+		var under := true
+		for point in stroke.local_points:
+			var local := frame.affine_inverse() * stroke.to_global(point)
+			if absf(local.x) > dimensions.x or absf(local.z) > dimensions.z or absf(local.y + dimensions.y) > 0.18:
+				under = false
+				break
+		if under and stroke.local_points.size() >= 2:
+			return true
+	return false
 
 func _make_physical_coin() -> void:
 	physical_coin = Node3D.new()

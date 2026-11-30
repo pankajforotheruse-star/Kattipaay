@@ -91,6 +91,12 @@ jobs:
           timeout 90s ./Godot_v4.4-stable_linux.x86_64 --headless --path . --script res://scripts/tests/ChalkGaon3DParityHardening.gd --log-file 3d-parity-hardening.log
           grep -q 'CHALK_GAON_3D_PARITY_HARDENING: PASS' 3d-parity-hardening.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-parity-hardening.log
+      - name: Remaining V10 V11 V22 V53 physical interaction regression
+        run: |
+          set -euo pipefail
+          timeout 110s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DRemainingInteractionQA.gd --log-file 3d-remaining-interaction.log
+          grep -q 'CHALK_GAON_3D_REMAINING_INTERACTION_QA: PASS' 3d-remaining-interaction.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-remaining-interaction.log
       - name: Human and robot physical chalk writing, grip, hover and relocation
         run: |
           set -euo pipefail
@@ -191,4 +197,5 @@ jobs:
             3d-end-to-end.log
             3d-vertical-slice.log
             3d-writing-qa.log
+            3d-remaining-interaction.log
           if-no-files-found: ignore
