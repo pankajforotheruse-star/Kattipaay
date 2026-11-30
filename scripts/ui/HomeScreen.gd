@@ -30,6 +30,9 @@ var _current_character_index: int = 0
 var _swipe_start: Vector2 = Vector2.ZERO
 
 func _ready() -> void:
+	# Defensive: a 3D match captures the mouse, and every route back to the
+	# menu must leave a cursor that can click PLAY VS CPU.
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_setup_background()
 	_connect_signals()
 	_add_3d_test_launch()

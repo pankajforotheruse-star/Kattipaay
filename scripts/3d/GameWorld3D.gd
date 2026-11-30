@@ -289,7 +289,7 @@ func _process(delta: float) -> void:
 		result_hold_left -= delta
 		_update_hud()
 		if result_hold_left <= 0.0 and result_scene_exit_enabled and get_tree().current_scene == self:
-			get_tree().change_scene_to_file("res://scenes/main.tscn")
+			_return_to_menu()
 		return
 	phase_left -= delta
 	if phase != "MEETING" and phase_left <= 5.0 and not five_second_warned:
@@ -1347,10 +1347,17 @@ func _make_pause_menu() -> void:
 	exit.text = "EXIT TO MAIN MENU"
 	exit.custom_minimum_size.y = 54.0
 	exit.pressed.connect(func() -> void:
-		_set_match_paused(false)
-		get_tree().change_scene_to_file("res://scenes/main.tscn"))
+		_return_to_menu())
 	stack.add_child(exit)
 	pause_menu.hide()
+
+## Single way out of the match. The 3D world captures the mouse
+## (Input.MOUSE_MODE_CAPTURED) and the village menu it returns to is
+## clicked with a cursor, so the capture is handed back here on every
+## exit path — result hold expiring and PAUSE -> EXIT TO MAIN MENU.
+func _return_to_menu() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().change_scene_to_file("res://scenes/main.tscn")
 
 func _set_match_paused(paused: bool) -> void:
 	match_paused = paused

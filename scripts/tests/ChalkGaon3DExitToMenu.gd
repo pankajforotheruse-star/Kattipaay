@@ -46,6 +46,7 @@ func _case_result_hold_exit() -> void:
 	_check(_is_home(current_scene), "result hold exit lands on the village menu")
 	_check(_gs().current == _gs().State.MAIN_MENU, "top-level state returns to MAIN_MENU after the match")
 	_check(_visible_control_count(current_scene) > 0, "village menu draws visible Controls (no bare gray node)")
+	_check(Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "mouse is VISIBLE on the menu after the result-hold exit")
 
 func _case_pause_exit() -> void:
 	await _ensure_village_menu()
@@ -62,6 +63,7 @@ func _case_pause_exit() -> void:
 	await _await_village_menu()
 	_check(_is_home(current_scene), "EXIT TO MAIN MENU lands on the village menu")
 	_check(_visible_control_count(current_scene) > 0, "village menu draws visible Controls after EXIT")
+	_check(Input.mouse_mode == Input.MOUSE_MODE_VISIBLE, "mouse is VISIBLE on the menu after PAUSE -> EXIT")
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
