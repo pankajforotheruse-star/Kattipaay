@@ -166,13 +166,16 @@ func _make_cpu_body() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_P:
-			_set_match_paused(not match_paused)
+		if event.keycode == KEY_P or event.keycode == KEY_ESCAPE:
+			if phase == "RESULT":
+				_return_to_menu()
+			else:
+				_set_match_paused(not match_paused)
 			return
 		if match_paused:
 			return
 		if event.keycode == KEY_R and phase == "RESULT":
-			get_tree().reload_current_scene()
+			_restart_match()
 			return
 		if phase == "MEETING" and event.keycode == KEY_H:
 			coin_call = 0
@@ -289,7 +292,7 @@ func _process(delta: float) -> void:
 		result_hold_left -= delta
 		_update_hud()
 		if result_hold_left <= 0.0 and result_scene_exit_enabled and get_tree().current_scene == self:
-			get_tree().change_scene_to_file("res://scenes/main.tscn")
+			_return_to_menu()
 		return
 	phase_left -= delta
 	if phase != "MEETING" and phase_left <= 5.0 and not five_second_warned:
@@ -325,7 +328,8 @@ func _process(delta: float) -> void:
 			_cpu_defender_action()
 			cpu_idle_time = 3.5
 		if searcher == CPU_ID:
-			_cpu_inspect()
+			if argument_delay <= 0.0:
+				_cpu_inspect()
 		else:
 			if human_reveal_scan_cooldown <= 0.0:
 				human_reveal_scan_cooldown = 0.12
@@ -1346,9 +1350,12 @@ func _make_pause_menu() -> void:
 	var exit := Button.new()
 	exit.text = "EXIT TO MAIN MENU"
 	exit.custom_minimum_size.y = 54.0
-	exit.pressed.connect(func() -> void:
-		_set_match_paused(false)
-		get_tree().change_scene_to_file("res://scenes/main.tscn"))
+	exit.pressed.connect(_return_to_menu)
+	var restart := Button.new()
+	restart.text = "RESTART MATCH"
+	restart.custom_minimum_size.y = 54.0
+	restart.pressed.connect(_restart_match)
+	stack.add_child(restart)
 	stack.add_child(exit)
 	pause_menu.hide()
 
@@ -1358,8 +1365,33 @@ func _set_match_paused(paused: bool) -> void:
 	if pause_menu != null:
 		pause_menu.visible = paused
 	if paused:
-		if draw_controller != null:
-			draw_controller.enabled = false
+		_reset_match_input()
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if drawing_mode else Input.MOUSE_MODE_CAPTURED
+
+func _reset_match_input() -> void:
+	if draw_controller != null:
+		draw_controller.enabled = false
+		draw_controller.reset_input()
+	mobile_move = Vector2.ZERO
+	mobile_move_touch = -1
+	mobile_jump = false
+	find_interact_requested = false
+
+func _return_to_menu() -> void:
+	_reset_match_input()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var err := get_tree().change_scene_to_file("res://scenes/main.tscn")
+	if err != OK:
+		push_error("Unable to return to menu: %d" % err)
+
+func _restart_match() -> void:
+	_reset_match_input()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	var err := get_tree().reload_current_scene()
+	if err != OK:
+		push_error("Unable to restart match: %d" % err)
+
+func _exit_tree() -> void:
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
