@@ -131,7 +131,7 @@ func _cover_and_target() -> void:
 		var mark := game.practice_lines[0] as ChalkStroke3D
 		game.practice_cover = cover
 		_check(game._practice_mark_under_cover(mark), "V11 stroke lies beneath the original physical cover")
-		var physics := game.get_world_3d().direct_space_state
+		var physics: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
 		var eye := Vector3(-25,1.4,-0.5)
 		_check(mark.visible_to_eye(eye, physics,3.5), "V11 mark visible when cover lifted")
 		_check(game._can_restore_cover(cover), "V11 clear footprint permits replacing cover")
