@@ -26,8 +26,14 @@ func configure(view: Camera3D, actor: CharacterBody3D) -> void:
 	camera = view
 	player = actor
 
+func reset_input() -> void:
+	_end_stroke()
+	active_touch_id = -1
+
 func _unhandled_input(event: InputEvent) -> void:
 	if not enabled or camera == null or player == null:
+		if current != null or active_touch_id >= 0:
+			reset_input()
 		return
 	if event is InputEventScreenTouch:
 		if event.pressed and active_touch_id == -1:
