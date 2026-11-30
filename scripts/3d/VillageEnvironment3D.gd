@@ -19,6 +19,7 @@ var mobile_move_touch := -1
 var mobile_start := Vector2.ZERO
 var mobile_jump := false
 var material_textures: Dictionary = {}
+var normal_textures: Dictionary = {}
 var surface_material_cache: Dictionary = {}
 var soundscape: VillageSoundscape3D
 var performance_qa: AndroidPerformance3D
@@ -59,8 +60,9 @@ func _make_light() -> void:
 	var quality := str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier", "balanced"))
 	get_viewport().scaling_3d_scale = 0.75 if quality == "low" else 1.0 if quality == "high" else 0.9
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-55, -25, 0)
-	sun.light_energy = 1.25
+	sun.rotation_degrees = Vector3(-48, -32, 0)
+	sun.light_color = Color(1.0, 0.91, 0.77)
+	sun.light_energy = 1.35
 	sun.shadow_enabled = quality != "low"
 	sun.directional_shadow_max_distance = 70.0
 	add_child(sun)
@@ -79,7 +81,7 @@ func _make_light() -> void:
 	e.fog_density = 0.003
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.85, 0.83, 0.78)
-	e.ambient_light_energy = 0.8
+	e.ambient_light_energy = 0.72
 	env.environment = e
 	add_child(env)
 
@@ -123,6 +125,21 @@ func _cached_surface_material(label: String, color: Color) -> StandardMaterial3D
 	material.albedo_color = color
 	material.roughness = 0.93
 	material.albedo_texture = _surface_texture(label)
+	material.uv1_triplanar = true
+	material.uv1_scale = Vector3(0.52, 0.52, 0.52)
+	if str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier", "balanced")) != "low":
+		if not normal_textures.has(category):
+			var normal := NoiseTexture2D.new()
+			normal.width = 128
+			normal.height = 128
+			normal.seamless = true
+			normal.as_normal_map = true
+			normal.bump_strength = 2.0
+			normal.noise = (material.albedo_texture as NoiseTexture2D).noise
+			normal_textures[category] = normal
+		material.normal_enabled = true
+		material.normal_texture = normal_textures[category]
+		material.normal_scale = 0.55
 	surface_material_cache[key] = material
 	return material
 
@@ -145,6 +162,7 @@ func _surface_texture(label: String) -> Texture2D:
 	texture.width = 128
 	texture.height = 128
 	texture.noise = noise
+	texture.seamless = true
 	var gradient := Gradient.new()
 	gradient.set_color(0, Color(0.72, 0.71, 0.69))
 	gradient.set_color(1, Color(1.0, 0.99, 0.97))
@@ -164,7 +182,7 @@ func _visual_trim(label: String, at: Vector3, dimensions: Vector3, paint: Color)
 	add_child(mesh)
 
 func _build_zone(cx: float, index: int) -> void:
-	var wall := Color(0.72, 0.60, 0.45) if index == 0 else Color(0.70, 0.54, 0.46)
+	var wall := Color(0.72, 0.63, 0.48) if index == 0 else Color(0.67, 0.46, 0.35)
 	# Courtyard houses with walkable flat roofs and physical ramp access.
 	_build_house(cx - 11, -10, wall)
 	_build_house(cx + 9, 9, wall)

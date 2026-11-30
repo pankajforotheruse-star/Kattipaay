@@ -183,6 +183,10 @@ func _build_difficulty_picker(for_3d: bool = false) -> void:
 	panel.anchors_preset = Control.PRESET_CENTER
 	panel.custom_minimum_size = Vector2(340, 360)
 	panel.add_theme_stylebox_override("panel", _picker_style())
+	if for_3d:
+		panel.theme = VillageTheme3D.build()
+		panel.add_theme_stylebox_override("panel", VillageTheme3D.panel())
+		panel.custom_minimum_size = Vector2(520, 440)
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 16)
@@ -199,10 +203,19 @@ func _build_difficulty_picker(for_3d: bool = false) -> void:
 	title.text = "3D VILLAGE - pick difficulty" if for_3d else "Play vs CPU - pick difficulty"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
+	if for_3d:
+		var explainer := Label.new()
+		explainer.text = "HUMAN vs ROBOT • DRAW, HIDE, SEARCH\n40s drawing • Two 30s searches • Most surviving chalk wins"
+		explainer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		explainer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		box.add_child(explainer)
 
 	for i in range(SOLO_DIFFICULTY_LABELS.size()):
 		var btn := Button.new()
 		btn.text = SOLO_DIFFICULTY_LABELS[i]
+		if for_3d:
+			var mark_range := ChalkMatchRules.cpu_target_range(i)
+			btn.text += "  •  %d–%d robot target marks" % [mark_range.x, mark_range.y]
 		btn.custom_minimum_size = Vector2(0, 48)
 		var action: Callable = _start_3d_with_difficulty if for_3d else _start_solo_with_difficulty
 		btn.pressed.connect(action.bind(i))
@@ -259,6 +272,7 @@ func _add_3d_test_launch() -> void:
 	launch.text = "PLAY 3D VILLAGE — VS CPU"
 	launch.custom_minimum_size = Vector2(0, 64)
 	launch.add_theme_font_size_override("font_size", 22)
+	launch.theme = VillageTheme3D.build()
 	launch.pressed.connect(func() -> void:
 		if _difficulty_picker and is_instance_valid(_difficulty_picker):
 			_close_difficulty_picker()

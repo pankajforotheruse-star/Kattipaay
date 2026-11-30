@@ -1416,6 +1416,7 @@ func _make_result_visual() -> void:
 	layer.name = "RoundResultPresentation"
 	add_child(layer)
 	result_panel = Panel.new()
+	result_panel.theme = VillageTheme3D.build()
 	result_panel.name = "ResultBanner"
 	result_panel.set_anchors_preset(Control.PRESET_CENTER)
 	result_panel.offset_left = -320.0
@@ -1449,10 +1450,12 @@ func _make_result_visual() -> void:
 	result_panel.add_child(actions)
 	var replay := Button.new()
 	replay.text = "PLAY AGAIN"
+	replay.custom_minimum_size = Vector2(220, 42)
 	replay.pressed.connect(_restart_match)
 	actions.add_child(replay)
 	var menu := Button.new()
 	menu.text = "MAIN MENU"
+	menu.custom_minimum_size = Vector2(220, 42)
 	menu.pressed.connect(_return_to_menu)
 	actions.add_child(menu)
 	result_panel.hide()
@@ -1671,6 +1674,7 @@ func _make_pause_menu() -> void:
 	layer.name = "PauseAndAudioSettings"
 	add_child(layer)
 	pause_menu = PanelContainer.new()
+	pause_menu.theme = VillageTheme3D.build()
 	pause_menu.name = "PausePanel"
 	pause_menu.set_anchors_preset(Control.PRESET_CENTER)
 	pause_menu.offset_left = -205.0
@@ -1794,6 +1798,7 @@ func _make_readiness_panel() -> void:
 	layer.layer = 20
 	add_child(layer)
 	readiness_panel = PanelContainer.new()
+	readiness_panel.theme = VillageTheme3D.build()
 	readiness_panel.set_anchors_preset(Control.PRESET_CENTER)
 	readiness_panel.offset_left = -290.0
 	readiness_panel.offset_right = 290.0

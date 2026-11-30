@@ -21,6 +21,8 @@ func _ready() -> void:
 	for cx in [-27.0, 27.0]:
 		_dress_courtyard(cx)
 	_make_batched_vegetation()
+	_make_distant_landscape()
+	_make_landmark_signs()
 
 func _make_palette() -> void:
 	var colors := {
@@ -172,3 +174,40 @@ func _make_batched_vegetation() -> void:
 		inst.multimesh = batch
 		inst.material_override = paint[color_key]
 		add_child(inst)
+
+func _make_distant_landscape() -> void:
+	# Outside the sealed play area only: no route, collision or visibility
+	# changes to competitive chalk surfaces.
+	var landscape := StandardMaterial3D.new()
+	landscape.albedo_color = Color(0.40, 0.43, 0.29)
+	landscape.roughness = 1.0
+	for i in range(14):
+		var hill := MeshInstance3D.new()
+		hill.name = "DistantVillageRidge"
+		var shape := SphereMesh.new()
+		shape.radius = 1.0
+		shape.height = 2.0
+		shape.radial_segments = 16
+		shape.rings = 8
+		hill.mesh = shape
+		hill.material_override = landscape
+		hill.position = Vector3(-95.0 + i * 15.0, -4.0, -55.0 - float(i % 3) * 10.0)
+		hill.scale = Vector3(18, 13 + float(i % 4) * 2.0, 19)
+		add_child(hill)
+
+func _make_landmark_signs() -> void:
+	for house in HOUSE_LOCATIONS:
+		var sign := Label3D.new()
+		sign.text = ("BLUE COURTYARD" if house.z < 0 else "BLUE ROOF HOUSE") if house.x < 0 else ("COPPER COURTYARD" if house.z < 0 else "COPPER ROOF HOUSE")
+		sign.position = house + Vector3(0, 3.08, 3.78)
+		sign.font_size = 48
+		sign.pixel_size = 0.007
+		sign.modulate = Color(0.85, 0.94, 1.0) if house.x < 0 else Color(1.0, 0.75, 0.48)
+		add_child(sign)
+		var ramp := Label3D.new()
+		ramp.text = "ROOF ACCESS"
+		ramp.position = house + Vector3(5.3, 1.65, 7.8)
+		ramp.font_size = 44
+		ramp.pixel_size = 0.006
+		ramp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		add_child(ramp)

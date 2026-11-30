@@ -73,21 +73,31 @@ func _ready() -> void:
 		_part("ChestInset", _box(Vector3(0.31, 0.32, 0.065)), Vector3(0, 0.12, -0.17), dark_metal, torso)
 		_part("PowerCore", _sphere(0.07), Vector3(0, 0.15, -0.21), light, torso)
 		_part("RobotWaist", _box(Vector3(0.36, 0.20, 0.26)), Vector3(0, -0.18, 0), dark_metal, torso)
+		for panel_index in range(4):
+			_part("CoolingFin", _box(Vector3(0.25, 0.025, 0.035)), Vector3(0, -0.02 + panel_index * 0.075, 0.17), dark_metal, torso)
+		for side in [-1, 1]:
+			_part("ShoulderAccent", _box(Vector3(0.08, 0.12, 0.20)), Vector3(float(side) * 0.25, 0.25, 0), accent, torso)
 		_part("HeadHousing", _box(Vector3(0.38, 0.28, 0.31)), Vector3(0, 0.65, 0), metal, head)
 		_part("OpticalVisor", _box(Vector3(0.32, 0.11, 0.045)), Vector3(0, 0.67, -0.17), dark_metal, head)
 		_part("OpticalStrip", _box(Vector3(0.24, 0.045, 0.028)), Vector3(0, 0.67, -0.20), light, head)
 		_part("Antenna", _capsule(0.017, 0.17), Vector3(0.12, 0.86, 0), dark_metal, head)
 		_part("AntennaLight", _sphere(0.032), Vector3(0.12, 0.95, 0), accent, head)
 	else:
-		_part("Shirt", _capsule(0.245, 0.66), Vector3(0, 0.08, 0), cloth, torso)
+		_part("Shirt", CharacterSurfaces3D.human_shirt(), Vector3.ZERO, cloth, torso)
+		_part("ShirtPlacket", _box(Vector3(0.035, 0.32, 0.012)), Vector3(0, 0.09, -0.145), cloth, torso)
+		for button_index in range(3):
+			_part("ShirtButton", _sphere(0.009), Vector3(0, -0.02 + button_index * 0.09, -0.153), shoes, torso)
 		_part("Neck", _capsule(0.082, 0.16), Vector3(0, 0.43, 0), skin, torso)
-		_part("Face", _sphere(0.18), Vector3(0, 0.63, 0), skin, head)
-		_part("Hair", _sphere(0.182), Vector3(0, 0.71, 0.028), hair, head)
+		_part("Face", CharacterSurfaces3D.human_head(), Vector3(0, 0.63, 0), skin, head)
+		_part("Hair", CharacterSurfaces3D.human_hair(), Vector3(0, 0.72, 0.0), hair, head)
+		_part("LowerLip", _capsule(0.012, 0.062), Vector3(0, 0.54, -0.141), _material(Color(0.38, 0.20, 0.15)), head).rotation.z = PI * 0.5
 		_part("Nose", _sphere(0.035), Vector3(0, 0.62, -0.17), skin, head)
 		_part("Collar", _capsule(0.12, 0.25), Vector3(0, 0.37, 0), trousers, torso)
 		_part("Belt", _box(Vector3(0.35, 0.07, 0.25)), Vector3(0, -0.20, 0), shoes, torso)
 		for side in [-1, 1]:
-			_part("Eye", _sphere(0.018), Vector3(float(side) * 0.068, 0.65, -0.167), hair, head)
+			_part("EyeWhite", _sphere(0.022), Vector3(float(side) * 0.058, 0.65, -0.135), _material(Color(0.86, 0.82, 0.72)), head)
+			_part("Eye", _sphere(0.011), Vector3(float(side) * 0.058, 0.65, -0.153), hair, head)
+			_part("Eyebrow", _capsule(0.012, 0.064), Vector3(float(side) * 0.058, 0.69, -0.137), hair, head).rotation.z = PI * 0.5
 			_part("Ear", _sphere(0.037), Vector3(float(side) * 0.17, 0.62, 0), skin, head)
 	for side in [-1, 1]:
 		var sign_side := float(side)
@@ -135,7 +145,7 @@ func _ready() -> void:
 		var leg := Node3D.new()
 		leg.position = Vector3(sign_side * 0.135, -0.26, 0)
 		visual_root.add_child(leg)
-		_part("Thigh", _box(Vector3(0.15, 0.29, 0.15)) if opponent else _capsule(0.102, 0.31), Vector3(0, -0.14, 0), metal if opponent else trousers, leg)
+		_part("Thigh", _box(Vector3(0.15, 0.29, 0.15)) if opponent else CharacterSurfaces3D.trouser_leg(), Vector3(0, -0.14, 0), metal if opponent else trousers, leg)
 		var knee := Node3D.new()
 		knee.position.y = -0.29
 		leg.add_child(knee)
@@ -383,4 +393,6 @@ func _material(color: Color, metallic: float = 0.0) -> StandardMaterial3D:
 	mat.albedo_color = color
 	mat.metallic = metallic
 	mat.roughness = 0.38 if metallic > 0.0 else 0.91
+	# Profile surfaces are closed at tiny terminal rings and use explicit normals.
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return mat
