@@ -1,4 +1,4 @@
-extends "res://scripts/graybox/VillageGraybox.gd"
+extends "res://scripts/3d/VillageEnvironment3D.gd"
 ## Independent 3D Play vs CPU development match. Does not replace production 2D flow.
 ## 40s draw -> coin meeting -> two 30s search phases -> survivor comparison.
 ## Physical NPC movement and occlusion check, not access to opponent stroke locations.
@@ -83,6 +83,12 @@ var match_paused := false
 var readiness_panel: PanelContainer
 var waiting_for_ready := false
 var practice_active := false
+var practice_step := 0
+var practice_origin := Vector3.ZERO
+var practice_cover: RigidBody3D
+var practice_guide: Label
+var practice_arrow: Label3D
+var practice_call := -1
 var practice_lines: Array[ChalkStroke3D] = []
 var practice_target: ChalkStroke3D
 var practice_notice: Label
@@ -166,7 +172,6 @@ func _ready() -> void:
 	cpu_target = rng.randi_range(count_range.x, count_range.y)
 	cpu_draw_interval = configured_draw_seconds / float(cpu_target)
 	drawing_mode = false
-	debug_phase = "DRAWING"
 	_make_cpu_body()
 	_make_touch_controls()
 	_make_coin_visual()
@@ -259,8 +264,6 @@ func _physics_process(delta: float) -> void:
 		return
 	# Existing graybox controller moves one controllable human.
 	# Disable original debug territory switch; enforce phase gates here.
-	debug_phase = "DRAWING" if phase == "DRAWING" else "SEARCHING"
-	debug_owner_id = HUMAN_ID
 	super._physics_process(delta)
 	if practice_active:
 		return
@@ -331,7 +334,6 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	if waiting_for_ready:
 		return
-	super._process(delta)
 	if match_paused:
 		draw_controller.enabled = false
 		_update_hud()
@@ -341,6 +343,7 @@ func _process(delta: float) -> void:
 	_update_chalk_carry_states()
 	_update_draw_preview(delta)
 	if practice_active:
+		_tick_guided_practice()
 		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
 		_update_hud()
 		return
@@ -405,7 +408,9 @@ func _process(delta: float) -> void:
 func _human_stroke_created(stroke: ChalkStroke3D) -> void:
 	if practice_active:
 		practice_lines.append(stroke)
-		_set_feedback("Practice chalk accepted! F / DRAW to walk; E / FIND to inspect or strike. ENTER starts match.")
+		if practice_step == 1:
+			practice_step = 2
+		_set_feedback("Practice chalk accepted — follow the next instruction.")
 		_play_cue("play_chalk_draw")
 		return
 	if phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3):
@@ -997,7 +1002,7 @@ func _update_hud() -> void:
 ## One hint line per phase, naming only the controls that actually act now.
 func _phase_hint() -> String:
 	if practice_active:
-		return "PRACTICE — F / DRAW: mode • E / FIND: interact • ENTER: start match"
+		return _practice_instruction()
 	if phase == "COIN_RESULT":
 		return coin_summary
 	if phase == "RESULT":
@@ -1031,8 +1036,8 @@ func _update_mobile_buttons() -> void:
 	var states := {
 		"DRAW": can_draw_now,
 		"FIND": phase == "DRAWING" or (phase == "SEARCHING" and searcher == HUMAN_ID),
-		"HEADS": phase == "MEETING",
-		"TAILS": phase == "MEETING",
+		"HEADS": phase == "MEETING" or (practice_active and practice_step == 5),
+		"TAILS": phase == "MEETING" or (practice_active and practice_step == 5),
 		"ARGUE": phase == "SEARCHING" and searcher == CPU_ID and argument_uses < 1,
 	}
 	for caption in states:
@@ -1207,6 +1212,11 @@ func _toggle_aimed_cover() -> bool:
 	if before != after:
 		message = "You lifted the cover — inspect underneath" if after else "You put the cover back"
 		_set_feedback(message)
+		if practice_active and body == practice_cover:
+			if after and practice_step == 2:
+				practice_step = 3
+			elif not after and practice_step == 3:
+				practice_step = 4
 		_actor_pose(HUMAN_ID, "inspect")
 	return true
 
@@ -1781,9 +1791,10 @@ func _make_readiness_panel() -> void:
 	layer.add_child(finish_practice)
 	finish_practice.hide()
 	practice_notice = Label.new()
-	practice_notice.text = "UNTIMED PRACTICE"
+	practice_notice.text = "UNTIMED PRACTICE • 1/6"
 	practice_notice.position = Vector2(18, 110)
 	practice_notice.add_theme_font_size_override("font_size", 20)
+	practice_notice.add_theme_constant_override("outline_size", 6)
 	layer.add_child(practice_notice)
 	practice_notice.hide()
 	practice_notice.set_meta("finish_button", finish_practice)
@@ -1835,6 +1846,11 @@ func _toggle_drawing() -> void:
 	_set_game_cursor()
 
 func _call_coin(face: int) -> void:
+	if practice_active and practice_step == 5 and not match_paused:
+		practice_call = face
+		practice_step = 6
+		_set_feedback("Practice call: %s. The real toss decides who searches first." % ("HEADS" if face == 0 else "TAILS"))
+		return
 	if _actions_blocked() or phase != "MEETING" or coin_call >= 0:
 		return
 	coin_call = face
@@ -1850,7 +1866,9 @@ func _request_interact() -> void:
 		if not _find_human_strike_target(targets).is_empty():
 			practice_target.struck = true
 			practice_target.hide()
-			_set_feedback("Practice strike accepted. ENTER starts the real match.")
+			if practice_step == 4:
+				practice_step = 5
+			_set_feedback("Practice strike accepted. Try calling the coin next.")
 			return
 	if phase == "SEARCHING" and searcher == HUMAN_ID:
 		find_interact_requested = true
@@ -1869,12 +1887,24 @@ func _request_argument() -> void:
 func _begin_practice() -> void:
 	waiting_for_ready = false
 	practice_active = true
+	practice_step = 0
+	practice_origin = walker.global_position
+	practice_call = -1
 	readiness_panel.hide()
 	_set_game_cursor()
 	var finish_button := practice_notice.get_meta("finish_button") as Button
 	finish_button.show()
 	practice_notice.show()
-	message = "Practice drawing and inspecting covers. Press ENTER or START MATCH when ready."
+	message = "Guided practice is untimed. You can skip at any point."
+	practice_cover = _nearest_practice_cover()
+	practice_arrow = Label3D.new()
+	practice_arrow.text = "PRACTICE"
+	practice_arrow.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	practice_arrow.font_size = 48
+	practice_arrow.pixel_size = 0.008
+	practice_arrow.modulate = Color(1.0, 0.88, 0.45)
+	add_child(practice_arrow)
+	practice_arrow.hide()
 	# The demonstration line is physically attached to nearby ground and never enters the score.
 	var physics := get_world_3d().direct_space_state
 	var start := walker.global_position + Vector3(0.7, 2, -2.0)
@@ -1908,6 +1938,10 @@ func _start_ready_match() -> void:
 	if is_instance_valid(practice_target):
 		practice_target.queue_free()
 	practice_target = null
+	if is_instance_valid(practice_arrow):
+		practice_arrow.queue_free()
+	practice_arrow = null
+	practice_cover = null
 	_restore_open_cover()
 	waiting_for_ready = false
 	practice_active = false
@@ -2078,3 +2112,45 @@ func _update_chalk_carry_states() -> void:
 		human.set_carrying_chalk(phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and drawing_mode))
 	if is_instance_valid(bot):
 		bot.set_carrying_chalk((phase == "DRAWING" and not practice_active) or is_instance_valid(cpu_pending_stroke))
+
+func _nearest_practice_cover() -> RigidBody3D:
+	var best: RigidBody3D
+	var distance := INF
+	for node in get_tree().get_nodes_in_group("future_movable_props"):
+		var body := node as RigidBody3D
+		if body != null and Territory3D.can_draw(HUMAN_ID, body.global_position):
+			var d := body.global_position.distance_to(walker.global_position)
+			if d < distance:
+				distance = d
+				best = body
+	return best
+
+func _tick_guided_practice() -> void:
+	if practice_step == 0 and Vector2(walker.global_position.x - practice_origin.x, walker.global_position.z - practice_origin.z).length() >= 0.8:
+		practice_step = 1
+	if practice_step == 2 and not is_instance_valid(practice_cover):
+		practice_step = 4
+	if practice_step == 4 and is_instance_valid(practice_target) and practice_target.struck:
+		practice_step = 5
+	if practice_notice != null:
+		practice_notice.text = "UNTIMED PRACTICE • %d/6" % mini(practice_step + 1, 6)
+	if is_instance_valid(practice_arrow):
+		practice_arrow.hide()
+		if practice_step in [2, 3] and is_instance_valid(practice_cover):
+			practice_arrow.text = "PRACTICE COVER"
+			practice_arrow.global_position = practice_cover.global_position + Vector3.UP * 0.65
+			practice_arrow.show()
+		elif practice_step == 4 and is_instance_valid(practice_target):
+			practice_arrow.text = "PRACTICE CHALK"
+			practice_arrow.global_position = practice_target.to_global(practice_target.local_center) + Vector3.UP * 0.5
+			practice_arrow.show()
+
+func _practice_instruction() -> String:
+	match practice_step:
+		0: return "1/6 WALK — use the left thumb or WASD to move."
+		1: return "2/6 DRAW — approach a wall or floor, stop, enter chalk mode and drag."
+		2: return "3/6 HIDE — aim at the marked practice cover and use E / FIND to lift it."
+		3: return "4/6 REPLACE — aim at the lifted cover and use E / FIND again."
+		4: return "5/6 SEARCH — leave chalk mode, aim at the practice mark and press E / FIND."
+		5: return "6/6 COIN — choose H / HEADS or T / TAILS. Most surviving marks wins."
+		_: return "PRACTICE COMPLETE — START MATCH / ENTER when ready."

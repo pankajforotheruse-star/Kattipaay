@@ -1,0 +1,486 @@
+extends Node3D
+## Shared village geometry, movement, camera and physical surface infrastructure.
+const ZONE_HALF := 23.0
+const ZONE_CENTERS := [-27.0, 27.0]
+const GROUND_COLOR := Color(0.58, 0.45, 0.32)
+var walker: CharacterBody3D
+var camera: Camera3D
+var camera_fallback := false
+var camera_collision_shape := SphereShape3D.new()
+var yaw := 0.0
+var pitch := -0.14
+var velocity_y := 0.0
+var info: Label
+var crouched := false
+var draw_controller: DrawController3D
+var drawing_mode := false
+var mobile_move := Vector2.ZERO
+var mobile_move_touch := -1
+var mobile_start := Vector2.ZERO
+var mobile_jump := false
+var material_textures: Dictionary = {}
+var surface_material_cache: Dictionary = {}
+var soundscape: VillageSoundscape3D
+var performance_qa: AndroidPerformance3D
+const WALK_ACCELERATION := 13.0
+const WALK_DECELERATION := 19.0
+const CAMERA_FOLLOW_RATE := 12.0
+
+func _ready() -> void:
+	_make_light()
+	_add_box("Earth", Vector3(0, -0.6, 0), Vector3(108, 1, 51), GROUND_COLOR)
+	_add_box("North boundary", Vector3(0, 2.2, -25.0), Vector3(108, 4.4, 1.0), Color(0.42, 0.32, 0.26))
+	_add_box("South boundary", Vector3(0, 2.2, 25.0), Vector3(108, 4.4, 1.0), Color(0.42, 0.32, 0.26))
+	_add_box("West boundary", Vector3(-54, 2.2, 0), Vector3(1, 4.4, 51), Color(0.42, 0.32, 0.26))
+	_add_box("East boundary", Vector3(54, 2.2, 0), Vector3(1, 4.4, 51), Color(0.42, 0.32, 0.26))
+	# Two physically adjacent territories; a clearly visible center crossing is kept open.
+	_add_box("North divider", Vector3(0, 1.5, -15.0), Vector3(0.65, 3.0, 19.0), Color(0.8, 0.7, 0.49))
+	_add_box("South divider", Vector3(0, 1.5, 15.0), Vector3(0.65, 3.0, 19.0), Color(0.8, 0.7, 0.49))
+	for i in range(2):
+		_build_zone(ZONE_CENTERS[i], i)
+		_add_marker("PlayerSpawn3D" if i == 0 else "CpuSpawn3D", Vector3(ZONE_CENTERS[i], 0.85, 0))
+	if not bool(ProjectSettings.get_setting("chalk_gaon/3d_benchmark_no_decor", false)):
+		var village_art := VillageArt3D.new()
+		village_art.name = "AuthoredVillageDressing"
+		add_child(village_art)
+	_make_walker()
+	soundscape = VillageSoundscape3D.new()
+	soundscape.name = "SpatialVillageSoundscape"
+	add_child(soundscape)
+	performance_qa = AndroidPerformance3D.new()
+	performance_qa.name = "AndroidPerformanceQA"
+	add_child(performance_qa)
+	_make_ui()
+	_make_draw_controller()
+	_validate_layout()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _make_light() -> void:
+	var quality := str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier", "balanced"))
+	get_viewport().scaling_3d_scale = 0.75 if quality == "low" else 1.0 if quality == "high" else 0.9
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, -25, 0)
+	sun.light_energy = 1.25
+	sun.shadow_enabled = quality != "low"
+	sun.directional_shadow_max_distance = 70.0
+	add_child(sun)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_material := ProceduralSkyMaterial.new()
+	sky_material.sky_top_color = Color(0.24, 0.42, 0.67)
+	sky_material.sky_horizon_color = Color(0.79, 0.78, 0.70)
+	sky_material.ground_bottom_color = Color(0.22, 0.20, 0.16)
+	sky.sky_material = sky_material
+	e.sky = sky
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	e.fog_enabled = quality != "low"
+	e.fog_density = 0.003
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.85, 0.83, 0.78)
+	e.ambient_light_energy = 0.8
+	env.environment = e
+	add_child(env)
+
+func _add_box(label: String, pos: Vector3, size: Vector3, color: Color, tilt: Vector3 = Vector3.ZERO) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = "%s_%d" % [label.validate_node_name(), get_child_count()]
+	body.add_to_group("graybox_surfaces")
+	if label.begins_with("MOVABLE_CANDIDATE"):
+		body.add_to_group("future_movable_props")
+	body.position = pos
+	body.rotation = tilt
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var collision := CollisionShape3D.new()
+	collision.shape = shape
+	body.add_child(collision)
+	var mesh := MeshInstance3D.new()
+	var cube := BoxMesh.new()
+	cube.size = size
+	mesh.mesh = cube
+	mesh.material_override = _cached_surface_material(label, color)
+	body.add_child(mesh)
+	add_child(body)
+	return body
+
+## Cache material instances by texture category and color to reduce render-state
+## changes and Android VRAM allocations across repeated village modules.
+func _cached_surface_material(label: String, color: Color) -> StandardMaterial3D:
+	var lower := label.to_lower()
+	var category := "soil"
+	if "roof" in lower or "wall" in lower or "house" in lower or "shed" in lower:
+		category = "plaster"
+	elif "crate" in lower or "cart" in lower or "log" in lower or "trunk" in lower:
+		category = "wood"
+	elif "stone" in lower or "ramp" in lower or "step" in lower:
+		category = "stone"
+	var key := category + "_" + color.to_html()
+	if surface_material_cache.has(key):
+		return surface_material_cache[key]
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = 0.93
+	material.albedo_texture = _surface_texture(label)
+	surface_material_cache[key] = material
+	return material
+
+## Reusable noise textures add visible soil, stone, wood and plaster variation.
+func _surface_texture(label: String) -> Texture2D:
+	var key := "soil"
+	var lower := label.to_lower()
+	if "roof" in lower or "wall" in lower or "house" in lower or "shed" in lower:
+		key = "plaster"
+	elif "crate" in lower or "cart" in lower or "log" in lower or "trunk" in lower:
+		key = "wood"
+	elif "stone" in lower or "ramp" in lower or "step" in lower:
+		key = "stone"
+	if material_textures.has(key):
+		return material_textures[key]
+	var noise := FastNoiseLite.new()
+	noise.seed = {"soil": 125, "plaster": 84, "wood": 27, "stone": 39}[key]
+	noise.frequency = 0.045 if key != "wood" else 0.09
+	var texture := NoiseTexture2D.new()
+	texture.width = 128
+	texture.height = 128
+	texture.noise = noise
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(0.72, 0.71, 0.69))
+	gradient.set_color(1, Color(1.0, 0.99, 0.97))
+	texture.color_ramp = gradient
+	material_textures[key] = texture
+	return texture
+
+## Decorative trim does not affect collisions or CPU navigation.
+func _visual_trim(label: String, at: Vector3, dimensions: Vector3, paint: Color) -> void:
+	var mesh := MeshInstance3D.new()
+	mesh.name = label.validate_node_name()
+	mesh.position = at
+	var shape := BoxMesh.new()
+	shape.size = dimensions
+	mesh.mesh = shape
+	mesh.material_override = _cached_surface_material(label, paint)
+	add_child(mesh)
+
+func _build_zone(cx: float, index: int) -> void:
+	var wall := Color(0.72, 0.60, 0.45) if index == 0 else Color(0.70, 0.54, 0.46)
+	# Courtyard houses with walkable flat roofs and physical ramp access.
+	_build_house(cx - 11, -10, wall)
+	_build_house(cx + 9, 9, wall)
+	# Architectural hiding: short broken walls, alcove, low clearance.
+	_add_box("Broken wall", Vector3(cx + 5, 1.2, -6), Vector3(7, 2.4, 0.5), wall)
+	_add_box("Recess left", Vector3(cx + 3, 1.1, -17), Vector3(0.5, 2.2, 3), wall)
+	_add_box("Recess back", Vector3(cx + 5, 1.1, -18.5), Vector3(4.5, 2.2, 0.5), wall)
+	_add_box("Recess right", Vector3(cx + 7, 1.1, -17), Vector3(0.5, 2.2, 3), wall)
+	_add_box("Low shelter roof", Vector3(cx - 1, 1.6, 15), Vector3(6, 0.35, 4), Color(0.38, 0.28, 0.19))
+	for j in range(3):
+		_add_box("Crate_%d" % j, Vector3(cx + 3 + j * 1.6, 0.6, 3 + j * 0.65), Vector3(1.2, 1.2, 1.2), Color(0.43, 0.30, 0.18))
+	# Fallen log and adjacent rock provide simple obstructed surfaces.
+	_add_box("Fallen log", Vector3(cx - 2, 0.48, -3), Vector3(5, 0.95, 1), Color(0.36, 0.24, 0.15))
+	_add_box("Stone", Vector3(cx - 14, 0.65, 12), Vector3(2.5, 1.3, 2.5), Color(0.43, 0.42, 0.39))
+	_add_round_tree(Vector3(cx + 15, 0, -13))
+	_add_box("Raised platform", Vector3(cx - 15, 0.7, -2), Vector3(5, 1.4, 5), Color(0.48, 0.37, 0.27))
+	_add_box("Ruined shed rear", Vector3(cx + 20, 1.3, 17), Vector3(6, 2.6, 0.45), wall)
+	_add_box("Ruined shed left", Vector3(cx + 17, 1.0, 15), Vector3(0.45, 2.0, 4), wall)
+	_add_box("Ruined shed lintel", Vector3(cx + 20, 2.6, 13), Vector3(6, 0.5, 0.45), wall)
+	_add_box("Bush cover", Vector3(cx - 15, 0.45, -17), Vector3(3.4, 0.9, 2.7), Color(0.29, 0.45, 0.22))
+	_add_movable_crate(Vector3(cx - 8, 0.6, 6))
+	_add_small_cover("LooseBrick", Vector3(cx - 3.2, 0.04, 2.4), Vector3(0.75, 0.26, 0.55), Color(0.56, 0.28, 0.18), 2.5)
+	_add_small_cover("LeafCover", Vector3(cx + 1.4, 0.0, 6.4), Vector3(1.05, 0.18, 0.8), Color(0.42, 0.36, 0.18), 0.9)
+	_add_box("Stone steps lower", Vector3(cx - 16, 0.24, -6), Vector3(2.5, 0.48, 1.5), Color(0.47, 0.42, 0.35))
+	_add_box("Stone steps upper", Vector3(cx - 16, 0.52, -4.5), Vector3(2.5, 1.04, 1.5), Color(0.47, 0.42, 0.35))
+	_add_box("Haystack obstacle", Vector3(cx + 17, 0.8, -4), Vector3(2.5, 1.6, 2.5), Color(0.69, 0.53, 0.25))
+	_add_box("Cart base", Vector3(cx - 7, 0.45, -14), Vector3(3.7, 0.9, 2.2), Color(0.42, 0.29, 0.17))
+	_add_box("Cart screen", Vector3(cx - 7, 1.35, -15.1), Vector3(3.7, 1.0, 0.22), Color(0.42, 0.29, 0.17))
+	# Spawn paint is visual-only: the old collision box blocked the bot path graph at spawn.
+	var spawn_paint := _add_box("Territory marker", Vector3(cx, -0.096, 0), Vector3(2, 0.002, 2), Color(0.18, 0.45, 0.8) if index == 0 else Color(0.85, 0.35, 0.17))
+	(spawn_paint.get_child(0) as CollisionShape3D).disabled = true
+
+func _build_house(x: float, z: float, wall: Color) -> void:
+	# U-shaped room with doorway gap; roof provides a drawing-ready overhead surface.
+	_add_box("House left", Vector3(x - 3.5, 1.6, z), Vector3(0.5, 3.2, 7), wall)
+	_add_box("House right", Vector3(x + 3.5, 1.6, z), Vector3(0.5, 3.2, 7), wall)
+	_add_box("House back", Vector3(x, 1.6, z - 3.5), Vector3(7, 3.2, 0.5), wall)
+	_add_box("Front left", Vector3(x - 2.6, 1.6, z + 3.5), Vector3(1.8, 3.2, 0.5), wall)
+	_add_box("Front right", Vector3(x + 2.6, 1.6, z + 3.5), Vector3(1.8, 3.2, 0.5), wall)
+	_add_marker("RoofAnchor_%d_%d" % [int(x), int(z)], Vector3(x, 3.85, z))
+	_add_marker("RampBase_%d_%d" % [int(x), int(z)], Vector3(x + 5.3, 0.85, z + 7.3))
+	_add_marker("RampTop_%d_%d" % [int(x), int(z)], Vector3(x + 5.3, 3.90, z - 4.1))
+	_add_marker("RoofEntry_%d_%d" % [int(x), int(z)], Vector3(x + 3.5, 3.90, z - 3.9))
+	_add_box("Flat roof", Vector3(x, 3.45, z), Vector3(7.7, 0.35, 7.7), Color(0.55, 0.37, 0.28))
+	# Keep a physical parapet but leave the ramp landing unobstructed.
+	_add_box("Roof parapet", Vector3(x - 0.9, 3.95, z - 3.7), Vector3(5.5, 0.9, 0.4), wall)
+	# A bridge connects the side-mounted ramp to the roof without crossing the house wall.
+	_add_box("Roof ramp landing", Vector3(x + 3.8, 3.46, z - 3.6), Vector3(2.0, 0.28, 1.0), Color(0.53, 0.46, 0.36))
+	# Inclined solid ramp is actually walkable, unlike decorative stairs.
+	var rise := 3.45
+	var run := 10.0
+	var angle := atan(rise / run)
+	_add_box("Roof access ramp", Vector3(x + 5.3, rise * 0.5 - 0.08, z + 1.5), Vector3(1.9, 0.45, 12.3), Color(0.47, 0.44, 0.39), Vector3(angle, 0, 0))
+	# Recessed windows, timber frames and trim add scale without blocking ramps.
+	for side in [-1, 1]:
+		_visual_trim("Weathered timber window frame", Vector3(x + float(side) * 3.79, 1.9, z + 0.5), Vector3(0.06, 1.15, 1.0), Color(0.25, 0.18, 0.12))
+		_visual_trim("Window dark recess", Vector3(x + float(side) * 3.83, 1.9, z + 0.5), Vector3(0.07, 0.85, 0.72), Color(0.10, 0.12, 0.12))
+	_visual_trim("Door lintel", Vector3(x, 2.75, z + 3.78), Vector3(2.1, 0.18, 0.18), Color(0.32, 0.22, 0.15))
+	_visual_trim("Door threshold", Vector3(x, 0.12, z + 3.9), Vector3(2.1, 0.18, 0.55), Color(0.40, 0.36, 0.31))
+	_visual_trim("Roof weathering band", Vector3(x, 3.58, z + 3.85), Vector3(7.5, 0.16, 0.12), Color(0.39, 0.29, 0.22))
+	# Ramp upper end overlaps the rooftop edge; verify this transition in-engine.
+
+func _make_walker() -> void:
+	walker = CharacterBody3D.new()
+	walker.name = "GrayboxExplorer"
+	walker.position = Vector3(ZONE_CENTERS[0], 1.3, 0)
+	walker.floor_snap_length = 0.35
+	walker.collision_layer = 2
+	walker.collision_mask = 3
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.35
+	capsule.height = 1.7
+	var collider := CollisionShape3D.new()
+	collider.shape = capsule
+	walker.add_child(collider)
+	var avatar := CharacterRig3D.new()
+	avatar.name = "HumanAvatar"
+	walker.add_child(avatar)
+	add_child(walker)
+	camera = Camera3D.new()
+	camera.current = true
+	camera.near = 0.06
+	camera_collision_shape.radius = 0.22
+	add_child(camera)
+
+func _make_ui() -> void:
+	var canvas := CanvasLayer.new()
+	add_child(canvas)
+	info = Label.new()
+	info.position = Vector2(18, 16)
+	info.add_theme_font_size_override("font_size", 19)
+	canvas.add_child(info)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch and not drawing_mode:
+		if event.pressed and event.position.x < get_viewport().get_visible_rect().size.x * 0.45 and mobile_move_touch < 0:
+			mobile_move_touch = event.index
+			mobile_start = event.position
+		elif not event.pressed and event.index == mobile_move_touch:
+			mobile_move_touch = -1
+			mobile_move = Vector2.ZERO
+	if event is InputEventScreenDrag and not drawing_mode:
+		if event.index == mobile_move_touch:
+			mobile_move = (event.position - mobile_start) / 75.0
+			mobile_move = mobile_move.limit_length(1.0)
+		elif event.position.x >= get_viewport().get_visible_rect().size.x * 0.45:
+			yaw -= event.relative.x * 0.006
+			pitch = clampf(pitch - event.relative.y * 0.006, -0.9, 0.3)
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		yaw -= event.relative.x * 0.003
+		pitch = clampf(pitch - event.relative.y * 0.003, -0.9, 0.3)
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F9 and performance_qa != null:
+			performance_qa.export_report()
+		if event.keycode == KEY_F10 and performance_qa != null and performance_qa.enabled:
+			get_viewport().get_texture().get_image().save_png("user://chalk_gaon_3d_qa_screenshot.png")
+		if event.keycode == KEY_C:
+			_toggle_crouch()
+	if event is InputEventMouseButton and event.pressed and not drawing_mode:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _physics_process(delta: float) -> void:
+	var direction := Vector2.ZERO
+	direction.x = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+	direction.y = float(Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) - float(Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP))
+	direction = (direction + mobile_move).limit_length(1.0)
+	if drawing_mode and direction.length_squared() > 0.01 and draw_controller != null:
+		draw_controller.reset_input()
+		if is_instance_valid(draw_controller.actor_rig):
+			draw_controller.actor_rig.cancel_writing()
+	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	var move := (right * direction.x - forward * direction.y)
+	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) else 5.0) * (0.5 if crouched else 1.0)
+	var desired := _desired_horizontal_motion(move, speed, delta)
+	var response := WALK_ACCELERATION if desired.length_squared() > 0.01 else WALK_DECELERATION
+	var blend := 1.0 - exp(-response * delta)
+	walker.velocity.x = lerpf(walker.velocity.x, desired.x, blend)
+	walker.velocity.z = lerpf(walker.velocity.z, desired.z, blend)
+	if walker.is_on_floor():
+		if Input.is_key_pressed(KEY_SPACE) or mobile_jump:
+			if draw_controller != null:
+				draw_controller.reset_input()
+			walker.velocity.y = 6.8
+		else:
+			walker.velocity.y = -0.1
+	else:
+		walker.velocity.y -= 17.5 * delta
+	var before_move := walker.global_position
+	var walker_grounded := walker.is_on_floor()
+	var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
+	walker.move_and_slide()
+	var walker_motion := walker.global_position - before_move
+	if walker_grounded and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
+		CharacterStep3D.try_step(walker, commanded_motion)
+	if not _player_position_allowed(walker.global_position):
+		walker.global_position = before_move
+		walker.velocity = Vector3.ZERO
+	if soundscape != null and walker.is_on_floor():
+		soundscape.footstep(walker.global_position, Vector2(walker.velocity.x, walker.velocity.z).length(), walker.global_position.y > 2.4)
+	_update_player_camera(delta)
+
+func _toggle_crouch() -> void:
+	var collider := walker.get_node("CollisionShape3D") as CollisionShape3D
+	var capsule := collider.shape as CapsuleShape3D
+	if crouched:
+		var query := PhysicsShapeQueryParameters3D.new()
+		var standing := CapsuleShape3D.new()
+		standing.radius = 0.35
+		standing.height = 1.7
+		query.shape = standing
+		query.transform = Transform3D(Basis.IDENTITY, walker.global_position)
+		query.exclude = [walker.get_rid()]
+		if not get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty():
+			return
+		capsule.height = 1.7
+		collider.position.y = 0.0
+		crouched = false
+	else:
+		capsule.height = 1.1
+		collider.position.y = -0.3
+		crouched = true
+	walker.set_meta("crouched", crouched)
+
+func _validate_layout() -> void:
+	assert(ZONE_CENTERS.size() == 2)
+	assert(walker != null and camera != null)
+	print("Village environment and movement infrastructure ready")
+
+## World-space waypoints for future territory and navigation adapters.
+## These markers do not move the existing CPU or change gameplay rules.
+func _add_marker(marker_name: String, marker_position: Vector3) -> void:
+	var marker := Marker3D.new()
+	marker.name = marker_name
+	marker.position = marker_position
+	add_child(marker)
+
+func _make_draw_controller() -> void:
+	draw_controller = DrawController3D.new()
+	draw_controller.name = "DrawController3D"
+	add_child(draw_controller)
+	draw_controller.configure(camera, walker)
+	draw_controller.enabled = false
+
+
+## Physically movable concealment props. RigidBody3D provides real collision,
+## friction and raycast occlusion; strokes parented here follow the object.
+func _add_movable_crate(at: Vector3) -> void:
+	var body := RigidBody3D.new()
+	body.name = "MovableCrate_%d" % get_child_count()
+	body.position = at
+	body.mass = 12.0
+	body.linear_damp = 2.5
+	body.angular_damp = 3.0
+	body.add_to_group("graybox_surfaces")
+	body.add_to_group("future_movable_props")
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.2, 1.2, 1.2)
+	var collider := CollisionShape3D.new()
+	collider.shape = shape
+	body.add_child(collider)
+	var cube := BoxMesh.new()
+	cube.size = shape.size
+	var skin := MeshInstance3D.new()
+	skin.mesh = cube
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = Color(0.61, 0.42, 0.18)
+	skin.material_override = paint
+	body.add_child(skin)
+	add_child(body)
+
+func _player_position_allowed(position: Vector3) -> bool:
+	return Territory3D.can_enter(ChalkMatchRules.HUMAN_ID, position, "DRAWING", ChalkMatchRules.HUMAN_ID)
+
+func _update_player_camera(delta: float, snap: bool = false) -> void:
+	var target := walker.global_position + Vector3.UP * (0.32 if crouched else 0.67)
+	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var offset := -forward * 4.3 * cos(pitch) + Vector3.UP * (1.1 - sin(pitch) * 3.1)
+	var desired := _safe_camera_position(target, target + offset)
+	var candidate := desired
+	# Pull in immediately; smooth the unobstructed recovery outward.
+	if not snap and camera.global_position.distance_to(desired) < 12.0 and camera.global_position.distance_to(target) <= desired.distance_to(target):
+		candidate = camera.global_position.lerp(desired, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
+	candidate = _safe_camera_position(target, candidate)
+	camera_fallback = candidate.distance_to(target) < 0.85
+	var avatar := walker.get_node_or_null("HumanAvatar") as Node3D
+	if avatar != null:
+		avatar.visible = not camera_fallback
+	if camera_fallback:
+		# Temporarily use the player's eye instead of forcing a camera into a wall.
+		camera.global_position = target
+		camera.look_at(target + Vector3(forward.x * cos(pitch), sin(pitch), forward.z * cos(pitch)) * 4.0)
+	else:
+		camera.global_position = candidate
+		camera.look_at(target + forward * 2.0 + Vector3.UP * sin(pitch) * 2.8)
+
+
+func _safe_camera_position(target: Vector3, desired: Vector3) -> Vector3:
+	var motion := desired - target
+	if motion.length_squared() < 0.001:
+		return target
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = camera_collision_shape
+	query.transform = Transform3D(Basis.IDENTITY, target)
+	query.motion = motion
+	query.margin = 0.03
+	query.collision_mask = 1
+	query.exclude = [walker.get_rid()]
+	var safe := get_world_3d().direct_space_state.cast_motion(query)
+	var fraction := safe[0] if safe.size() > 0 else 1.0
+	return target + motion * maxf(0.0, fraction - 0.015 if fraction < 1.0 else fraction)
+
+func _desired_horizontal_motion(move: Vector3, speed: float, _delta: float) -> Vector3:
+	return move * speed
+
+func _add_small_cover(label: String, at: Vector3, dimensions: Vector3, color: Color, mass_value: float) -> void:
+	var body := RigidBody3D.new()
+	body.name = "%s_%d" % [label, get_child_count()]
+	body.position = at
+	body.mass = mass_value
+	body.linear_damp = 3.0
+	body.angular_damp = 4.0
+	body.add_to_group("graybox_surfaces")
+	body.add_to_group("future_movable_props")
+	var collision := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = dimensions
+	collision.shape = shape
+	body.add_child(collision)
+	var visual := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = dimensions
+	visual.mesh = box
+	visual.material_override = _cached_surface_material(label, color)
+	body.add_child(visual)
+	add_child(body)
+
+func _add_round_tree(at: Vector3) -> void:
+	var trunk := _add_box("Tree trunk", at + Vector3(0, 2.1, 0), Vector3(1, 4.2, 1), Color(0.33, 0.21, 0.12))
+	var trunk_shape := CylinderShape3D.new()
+	trunk_shape.radius = 0.5
+	trunk_shape.height = 4.2
+	(trunk.get_child(0) as CollisionShape3D).shape = trunk_shape
+	var trunk_mesh := CylinderMesh.new()
+	trunk_mesh.top_radius = 0.5
+	trunk_mesh.bottom_radius = 0.5
+	trunk_mesh.height = 4.2
+	(trunk.get_child(1) as MeshInstance3D).mesh = trunk_mesh
+	for offset in [Vector3(0, 5.2, 0), Vector3(-1.6, 4.5, 0), Vector3(1.6, 4.5, 0), Vector3(0, 4.5, -1.6), Vector3(0, 4.5, 1.6)]:
+		var crown := _add_box("Tree crown", at + offset, Vector3(2.6, 2.6, 2.6), Color(0.27, 0.43, 0.23))
+		var sphere_shape := SphereShape3D.new()
+		sphere_shape.radius = 1.3
+		(crown.get_child(0) as CollisionShape3D).shape = sphere_shape
+		var sphere := SphereMesh.new()
+		sphere.radius = 1.3
+		sphere.height = 2.6
+		sphere.radial_segments = 12
+		sphere.rings = 6
+		(crown.get_child(1) as MeshInstance3D).mesh = sphere
