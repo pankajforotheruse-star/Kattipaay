@@ -2,7 +2,7 @@ name: 3D Android QA APK
 on:
   push:
     branches: [feature/chalk-gaon-3d-migration]
-    paths: ['.github/workflows/3d-android-qa.yml']
+    paths: ['.github/workflows/3d-android-qa.yml', 'scripts/android_3d_qa.sh', 'export_presets.cfg']
   workflow_dispatch:
     inputs:
       quality:
