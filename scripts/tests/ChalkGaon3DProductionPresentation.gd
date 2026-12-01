@@ -21,9 +21,11 @@ func _run() -> void:
 		for color_key in ["leaf", "leaf_light"]:
 			var grass := art.get_node_or_null("PlantedVillageEdge_" + color_key) as MultiMeshInstance3D
 			_check(grass != null and grass.multimesh != null and grass.multimesh.instance_count >= 80, "Edge vegetation is batched")
-			if grass != null and grass.multimesh != null:
-				for i in range(grass.multimesh.instance_count):
-					_check(absf(grass.multimesh.get_instance_transform(i).origin.z) >= 22.5, "Grass remains outside public lanes and rooms")
+		# Dummy/headless renderer cannot read back GPU instance transforms.
+		# Validate the actual authored array used to populate both batches.
+		_check(art.planted_positions.size() >= 160, "Authored positions for both vegetation batches")
+		for position in art.planted_positions:
+			_check(absf(position.z) >= 22.5, "Grass remains outside public lanes and rooms")
 		var wells := 0
 		var charpais := 0
 		for child in game.get_children():

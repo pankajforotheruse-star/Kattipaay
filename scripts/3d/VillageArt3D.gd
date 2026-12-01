@@ -11,6 +11,7 @@ const HOUSE_LOCATIONS := [
 var rng := RandomNumberGenerator.new()
 var paint: Dictionary = {}
 var detail_level := 1
+var planted_positions := PackedVector3Array()
 
 func _ready() -> void:
 	rng.seed = 27051998
@@ -137,7 +138,9 @@ func _make_batched_vegetation() -> void:
 			var side := -1.0 if i % 2 == 0 else 1.0
 			var x := rng.randf_range(-50.0, 50.0)
 			var z := side * rng.randf_range(22.5, 24.0)
-			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), Vector3(x, -0.02, z)))
+			var position := Vector3(x, -0.02, z)
+			planted_positions.append(position)
+			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), position))
 		var inst := MultiMeshInstance3D.new()
 		inst.name = "PlantedVillageEdge_" + color_key
 		inst.multimesh = batch
