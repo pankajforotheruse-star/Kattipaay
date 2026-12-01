@@ -31,6 +31,17 @@ jobs:
           set -euo pipefail
           ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import --log-file graybox-import.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' graybox-import.log
+      - name: Require actual production skins and grip acceptance on 3D branch
+        if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+        run: |
+          set -euo pipefail
+          test -s assets/3d/production/human.glb
+          test -s assets/3d/production/robot.glb
+          for role in Human Robot; do
+            timeout 110s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script "res://scripts/tests/ChalkGaon3DProduction${role}QA.gd" --log-file "3d-production-${role}.log"
+            grep -q "CHALK_GAON_3D_PRODUCTION_${role^^}_QA: PASS" "3d-production-${role}.log"
+            ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' "3d-production-${role}.log"
+          done
       - name: Graybox structure smoke
         run: |
           set -euo pipefail
@@ -205,4 +216,5 @@ jobs:
             3d-writing-qa.log
             3d-remaining-interaction.log
             3d-village-plan.log
+            3d-production-*.log
           if-no-files-found: ignore

@@ -2,7 +2,7 @@ name: 3D Scripted Balance Study (100+ full matches per difficulty)
 on:
   push:
     branches: [feature/chalk-gaon-3d-migration]
-    paths: ['.github/workflows/3d-scripted-balance.yml', 'scripts/3d/GameWorld3D.gd', 'scripts/3d/DrawController3D.gd', 'scripts/3d/ChalkStroke3D.gd', 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd', 'scripts/3d/CharacterRig3D.gd', 'scripts/3d/VillageEnvironment3D.gd']
+    paths: ['assets/3d/production/**', 'scripts/3d/ProductionHuman3D.gd', 'scripts/3d/ProductionRobot3D.gd', '.github/workflows/3d-scripted-balance.yml', 'scripts/3d/GameWorld3D.gd', 'scripts/3d/DrawController3D.gd', 'scripts/3d/ChalkStroke3D.gd', 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd', 'scripts/3d/CharacterRig3D.gd', 'scripts/3d/VillageEnvironment3D.gd']
   workflow_dispatch:
     inputs:
       rounds:
