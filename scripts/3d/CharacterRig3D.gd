@@ -45,6 +45,7 @@ var contact_initialized := false
 var contact_error := 0.0
 var ground_foot_targets: Array[Vector3] = [Vector3.INF, Vector3.INF]
 var grounded_foot_count := 0
+var production_human: ProductionHuman3D
 var was_airborne := false
 var landing_blend := 0.0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
@@ -164,6 +165,19 @@ func _ready() -> void:
 		else:
 			right_arm = arm
 			right_leg = leg
+	# The old geometry is a physical contact/pose driver. Hide it only after
+	# the actual imported skinned model has validated its joints and clips.
+	if not opponent and ResourceLoader.exists(ProductionHuman3D.ASSET):
+		var candidate := ProductionHuman3D.new()
+		candidate.name = "ProductionSkinnedHuman"
+		add_child(candidate)
+		if candidate.install():
+			production_human = candidate
+			for node in visual_root.find_children("*", "MeshInstance3D", true, false):
+				if node != chalk_tool:
+					(node as MeshInstance3D).hide()
+		else:
+			candidate.queue_free()
 
 ## Local writing envelope, same for human and robot; the 3.5m eye/raycast
 ## ceiling remains a separate rule. Ground contact uses a bent stance.
@@ -351,6 +365,8 @@ func _process(delta: float) -> void:
 		elbows[1].quaternion = elbows[1].quaternion.slerp(Quaternion(Vector3.RIGHT, -0.65 if carrying_chalk else (-0.4 if pose != "idle" else -0.14)), blend)
 		right_wrist.quaternion = right_wrist.quaternion.slerp(Quaternion(Vector3.FORWARD, 0.15 if carrying_chalk else 0.0), blend)
 	chalk_tool.visible = carrying_chalk
+	if is_instance_valid(production_human):
+		production_human.update_from_proxy(self, delta, moving, writing)
 
 func _solve_writing_arm(tip_target: Vector3) -> void:
 	# The shaft is tilted like a pencil. Offset the grip by the real tip

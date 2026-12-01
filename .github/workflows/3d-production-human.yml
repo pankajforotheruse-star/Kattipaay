@@ -1,0 +1,98 @@
+name: Production Human Asset Qualification
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['.github/workflows/3d-production-human.yml','scripts/tools/prepare_production_human.py','scripts/3d/ProductionHuman3D.gd','scripts/tests/ChalkGaon3DProductionHumanQA.gd']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned licensed model data
+        run: python3 scripts/tools/prepare_production_human.py
+      - name: Install Godot 4.4 and virtual display
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          unzip -q Godot_v4.4-stable_linux.x86_64.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+      - name: Clean model import
+        run: |
+          set -euo pipefail
+          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import --log-file production-human-import.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' production-human-import.log
+      - name: Actual imported skeleton, native animation and grip qualification
+        run: |
+          set -euo pipefail
+          timeout 110s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DProductionHumanQA.gd --log-file production-human-qa.log
+          grep -q 'CHALK_GAON_3D_PRODUCTION_HUMAN_QA: PASS' production-human-qa.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' production-human-qa.log
+      - name: Render imported human and writing contact
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          timeout 180s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DProductionHumanQA.gd --log-file production-human-rendered.log
+          grep -q 'CHALK_GAON_3D_PRODUCTION_HUMAN_QA: PASS' production-human-rendered.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' production-human-rendered.log
+      - name: Preserve working gameplay with the actual imported avatar
+        run: |
+          set -euo pipefail
+          for spec in ChalkGaon3DVerticalSliceQA ChalkGaon3DWritingQA ChalkGaon3DRemainingInteractionQA ChalkGaon3DVillagePlanQA; do
+            timeout 150s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script "res://scripts/tests/${spec}.gd" --log-file "${spec}.asset.log"
+            ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' "${spec}.asset.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-human-qualification
+          path: |
+            production-human-*.log
+            3d-production-human-frames/
+            *.asset.log
+            assets/3d/production/human-provenance.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualified-production-human
+          path: |
+            assets/3d/production/human.glb
+            assets/3d/production/human-provenance.json
+          if-no-files-found: error
+  publish:
+    needs: qualify
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration' && github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualified-production-human
+          path: assets/3d/production
+      - name: Publish only qualified model data to the existing 3D branch
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          target='refs/heads/feature/chalk-gaon-3d-migration'
+          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD"
+          python3 -c 'import json,hashlib,pathlib; p=pathlib.Path("assets/3d/production"); assert hashlib.sha256((p/"human.glb").read_bytes()).hexdigest()==json.loads((p/"human-provenance.json").read_text())["prepared_sha256"]'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- assets/3d/production/human.glb assets/3d/production/human-provenance.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Vendor qualified MIT-licensed skinned human and native mocap asset'
+          git push origin "HEAD:$target"

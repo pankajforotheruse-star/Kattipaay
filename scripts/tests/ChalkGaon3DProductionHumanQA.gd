@@ -1,0 +1,77 @@
+extends SceneTree
+## Separate release gate for the actual imported artist-authored skin.
+## No fallback can satisfy this test.
+var problems: Array[String] = []
+func _initialize() -> void:
+	call_deferred("_run")
+func _run() -> void:
+	var rendered := DisplayServer.get_name() != "headless"
+	var world := Node3D.new()
+	root.add_child(world)
+	var actor := CharacterBody3D.new()
+	actor.position = Vector3(0,0.85,0)
+	world.add_child(actor)
+	var rig := CharacterRig3D.new()
+	actor.add_child(rig)
+	var human := rig.production_human
+	if human == null or not human.installed:
+		push_error("PRODUCTION HUMAN: imported skinned actor was not installed")
+		quit(1)
+		return
+	_check(human.mesh_count > 0 and human.skeleton.get_bone_count() >= 25, "Actual skinned mesh and skeleton")
+	_check(not (rig.head.get_node("Face") as MeshInstance3D).visible,"Prototype face is no longer rendered")
+	_check(human.clips.has("idle") and human.clips.has("walk"),"Native mocap clips")
+	var floor := MeshInstance3D.new()
+	var floor_mesh := BoxMesh.new()
+	floor_mesh.size = Vector3(6,0.1,6)
+	floor.mesh = floor_mesh
+	floor.position.y = -0.05
+	world.add_child(floor)
+	var camera := Camera3D.new()
+	world.add_child(camera)
+	camera.position = Vector3(2.1,1.3,-3.0)
+	camera.look_at(Vector3(0,0.9,0))
+	camera.current = true
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-35,-40,0)
+	world.add_child(light)
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.27,0.33,0.33)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.9,0.88,0.83)
+	e.ambient_light_energy = 0.8
+	env.environment = e
+	world.add_child(env)
+	rig.set_carrying_chalk(true)
+	for i in range(40):
+		await process_frame
+	_check(human.grip_error < 0.12, "Real skinned wrist reaches carry grip")
+	print("PRODUCTION_HUMAN_CARRY_WRIST_ERROR_M=",human.grip_error)
+	if rendered:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-production-human-frames"))
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("res://3d-production-human-frames/01_carry.png")
+	rig.set_chalk_contact(Vector3(0.15,1.10,-0.45),Vector3.BACK)
+	for i in range(40):
+		await process_frame
+	_check(rig.contact_error < 0.045, "Authoritative chalk tip remains on physical sample")
+	_check(human.grip_error < 0.12, "Actual imported wrist reaches writing grip")
+	print("PRODUCTION_HUMAN_WRITE_WRIST_ERROR_M=",human.grip_error)
+	if rendered:
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("res://3d-production-human-frames/02_write.png")
+	rig.cancel_writing()
+	actor.velocity = Vector3(2,0,0)
+	for i in range(20):
+		await process_frame
+	_check(not rig.contact_active and rig.writing_state == "carry","Relocation cancels real writing pose")
+	for issue in problems:
+		push_error("PRODUCTION HUMAN: "+issue)
+	if problems.is_empty():
+		print("CHALK_GAON_3D_PRODUCTION_HUMAN_QA: PASS")
+	quit(0 if problems.is_empty() else 1)
+func _check(ok: bool, description: String) -> void:
+	if not ok:
+		problems.append(description)
