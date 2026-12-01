@@ -1,0 +1,7 @@
+{
+  "source": "https://raw.githubusercontent.com/memoriesrohit/avatar-studio/2fd9ec82fbe1613d40ae38aadcca3f410725f740/models/arjun_smart.glb",
+  "source_git_blob": "ff072e481798bc84a8e4b5f95cac23c9e86e3f68",
+  "prepared_sha256": "71c62beaea37aa12495c79d3fd04fde69acf6d5ace9c8eae456b6ffdd43bad06",
+  "license": "MIT (Microsoft Rocketbox; avatar-studio adaptation)",
+  "modifications": "Original outfit retained; alternate outfit nodes removed from active scene; selected animations and in-place hip motion."
+}
