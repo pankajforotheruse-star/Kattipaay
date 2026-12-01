@@ -47,8 +47,10 @@ func _run() -> void:
 	rig.set_carrying_chalk(true)
 	for i in range(40):
 		await process_frame
-	_check(human.grip_error < 0.12, "Real skinned wrist reaches carry grip")
-	print("PRODUCTION_HUMAN_CARRY_WRIST_ERROR_M=",human.grip_error)
+	_check(human.carry_grip_error < 0.005, "Visible chalk is attached to the actual imported carry hand")
+	var hand_world := human.skeleton.to_global(human.skeleton.get_bone_global_pose(int(human.bones["righthand"])).origin)
+	_check(rig.chalk_tool.global_position.distance_to(hand_world) < 0.18, "Carry chalk remains within actual hand length")
+	print("PRODUCTION_HUMAN_CARRY_ATTACHMENT_ERROR_M=",human.carry_grip_error," FINGER_ERROR_M=",human.finger_contact_error)
 	if rendered:
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-production-human-frames"))
 		await RenderingServer.frame_post_draw
@@ -58,7 +60,7 @@ func _run() -> void:
 		await process_frame
 	_check(rig.contact_error < 0.045, "Authoritative chalk tip remains on physical sample")
 	_check(human.grip_error < 0.12, "Actual imported wrist reaches writing grip")
-	print("PRODUCTION_HUMAN_WRITE_WRIST_ERROR_M=",human.grip_error)
+	print("PRODUCTION_HUMAN_WRITE_WRIST_ERROR_M=",human.grip_error," FINGER_ERROR_M=",human.finger_contact_error)
 	if rendered:
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png("res://3d-production-human-frames/02_write.png")

@@ -365,6 +365,9 @@ func _process(delta: float) -> void:
 		elbows[1].quaternion = elbows[1].quaternion.slerp(Quaternion(Vector3.RIGHT, -0.65 if carrying_chalk else (-0.4 if pose != "idle" else -0.14)), blend)
 		right_wrist.quaternion = right_wrist.quaternion.slerp(Quaternion(Vector3.FORWARD, 0.15 if carrying_chalk else 0.0), blend)
 	chalk_tool.visible = carrying_chalk
+	# The imported carry pose may move the visual tool to its own hand.
+	# Restore the fixed local contact-tool transform before each writing pose.
+	chalk_tool.transform = Transform3D(Basis.IDENTITY, Vector3(0,-0.035,-0.021))
 	if is_instance_valid(production_human):
 		production_human.update_from_proxy(self, delta, moving, writing)
 

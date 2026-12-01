@@ -11,6 +11,9 @@ var clips: Dictionary = {}
 var current_clip := ""
 var base_y := 0.0
 var grip_error := INF
+var carry_grip_error := INF
+var carry_anchor := Vector3.ZERO
+var finger_contact_error := INF
 var mesh_count := 0
 var installed := false
 
@@ -113,10 +116,21 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 		_align("leftarm","leftforearm",_direction(proxy.get("left_arm"),proxy.get("elbows")[0]))
 		var left_elbow := proxy.get("elbows")[0] as Node3D
 		_align("leftforearm","lefthand",-left_elbow.global_basis.y)
-	if carried or writing or action in ["inspect","strike","coin"]:
-		var wrist := proxy.get("right_wrist") as Node3D
-		var elbow := proxy.get("elbows")[1] as Node3D
+	var wrist := proxy.get("right_wrist") as Node3D
+	var elbow := proxy.get("elbows")[1] as Node3D
+	var chalk := proxy.get("chalk_tool") as MeshInstance3D
+	if writing or action in ["inspect","strike","coin"]:
 		_solve_grip(wrist,elbow)
+		if carried:
+			_pinch_chalk(chalk.global_position, chalk.global_basis.x.normalized())
+	elif carried:
+		# Carry follows the new skeleton's own arm lengths and actual hand.
+		# Never stretch a differently proportioned arm toward the old rig.
+		_align("rightarm","rightforearm",_direction(proxy.get("right_arm"),elbow))
+		_align("rightforearm","righthand",-elbow.global_basis.y)
+		if bones.has("righthandmiddle1"):
+			_align("righthand","righthandmiddle1",-wrist.global_basis.y)
+		_attach_carry_chalk(chalk,wrist)
 	else:
 		grip_error = 0.0
 
@@ -165,3 +179,28 @@ func _solve_grip(wrist: Node3D, proxy_elbow: Node3D) -> void:
 	if bones.has("righthandmiddle1"):
 		_align("righthand","righthandmiddle1",-wrist.global_basis.y)
 	grip_error = skeleton.to_global(_bone("righthand").origin).distance_to(desired_world)
+
+func _attach_carry_chalk(chalk: MeshInstance3D, wrist: Node3D) -> void:
+	var actual_wrist := skeleton.to_global(_bone("righthand").origin)
+	var basis := wrist.global_basis.orthonormalized()
+	carry_anchor = actual_wrist - basis.y * 0.075 - basis.z * 0.015
+	if bones.has("righthandthumb2") and bones.has("righthandindex2"):
+		carry_anchor = (skeleton.to_global(_bone("righthandthumb2").origin)+skeleton.to_global(_bone("righthandindex2").origin))*0.5
+	chalk.global_transform = Transform3D(basis,carry_anchor)
+	_pinch_chalk(carry_anchor,basis.x)
+	carry_grip_error = chalk.global_position.distance_to(carry_anchor)
+
+func _pinch_chalk(center: Vector3, across: Vector3) -> void:
+	# Solve real articulated fingers on the imported skin, not the invisible
+	# contact-driver hand. The writing tip itself remains physics-authoritative.
+	finger_contact_error = 0.0
+	for digit in ["thumb","index","middle"]:
+		var first: String = "righthand"+digit+"1"
+		var second: String = "righthand"+digit+"2"
+		var third: String = "righthand"+digit+"3"
+		if not bones.has(first) or not bones.has(second) or not bones.has(third):
+			continue
+		var goal := center + across * (-0.016 if digit=="thumb" else 0.016)
+		_align(first,second,goal-skeleton.to_global(_bone(first).origin))
+		_align(second,third,goal-skeleton.to_global(_bone(second).origin))
+		finger_contact_error = maxf(finger_contact_error,skeleton.to_global(_bone(third).origin).distance_to(goal))
