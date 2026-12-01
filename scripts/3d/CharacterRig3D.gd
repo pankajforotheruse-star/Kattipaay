@@ -46,6 +46,7 @@ var contact_error := 0.0
 var ground_foot_targets: Array[Vector3] = [Vector3.INF, Vector3.INF]
 var grounded_foot_count := 0
 var production_human: ProductionHuman3D
+var production_robot: ProductionRobot3D
 var was_airborne := false
 var landing_blend := 0.0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
@@ -173,6 +174,17 @@ func _ready() -> void:
 		add_child(candidate)
 		if candidate.install():
 			production_human = candidate
+			for node in visual_root.find_children("*", "MeshInstance3D", true, false):
+				if node != chalk_tool:
+					(node as MeshInstance3D).hide()
+		else:
+			candidate.queue_free()
+	elif opponent and ResourceLoader.exists(ProductionRobot3D.ROBOT_ASSET):
+		var candidate := ProductionRobot3D.new()
+		candidate.name = "ProductionSkinnedRobot"
+		add_child(candidate)
+		if candidate.install():
+			production_robot = candidate
 			for node in visual_root.find_children("*", "MeshInstance3D", true, false):
 				if node != chalk_tool:
 					(node as MeshInstance3D).hide()
@@ -370,6 +382,8 @@ func _process(delta: float) -> void:
 	chalk_tool.transform = Transform3D(Basis.IDENTITY, Vector3(0,-0.035,-0.021))
 	if is_instance_valid(production_human):
 		production_human.update_from_proxy(self, delta, moving, writing)
+	if is_instance_valid(production_robot):
+		production_robot.update_from_proxy(self, delta, moving, writing)
 
 func _solve_writing_arm(tip_target: Vector3) -> void:
 	# The shaft is tilted like a pencil. Offset the grip by the real tip

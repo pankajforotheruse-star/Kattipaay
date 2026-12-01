@@ -28,3 +28,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Research reference: Gonzalez-Franco et al., The Rocketbox Library and the Utility of Freely Available Rigged Avatars, Frontiers in Virtual Reality (2020), DOI 10.3389/frvir.2020.561558.
+
+# Production robot asset candidate
+
+Source: https://github.com/godotengine/tps-demo/tree/a82f15448e9b015440d3bbdf5e10801b260c4e9f/player/model
+All source assets Copyright (c) 2018 Juan Linietsky, Fernando Miguel Calabró. Distributed under Creative Commons Attribution 3.0 (CC BY 3.0), https://creativecommons.org/licenses/by/3.0/legalcode. Original Substance Painter materials used to create the scene were provided by GameTextures.com (as acknowledged by the source project).
+
+Chalk Gaon adaptations: only the robot model data, not shooter mechanics; detach weapon meshes/material primitives, select idle/no-gun run/air animations and remove horizontal root motion. Character uses independent physical chalk-contact IK. No weapons, shooter project code, effects or gameplay scenes are imported.

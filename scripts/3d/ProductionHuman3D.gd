@@ -18,9 +18,10 @@ var mesh_count := 0
 var installed := false
 
 func install() -> bool:
-	if not ResourceLoader.exists(ASSET):
+	var path := _asset_path()
+	if not ResourceLoader.exists(path):
 		return false
-	var packed := ResourceLoader.load(ASSET) as PackedScene
+	var packed := ResourceLoader.load(path) as PackedScene
 	if packed == null:
 		return false
 	var imported := packed.instantiate() as Node3D
@@ -36,12 +37,23 @@ func install() -> bool:
 	for i in range(skeleton.get_bone_count()):
 		var key := _normalize(skeleton.get_bone_name(i))
 		bones[key] = i
+	var aliases := _bone_aliases()
+	for canonical in aliases:
+		for variant in aliases[canonical]:
+			var normalized := _normalize(str(variant))
+			if bones.has(normalized):
+				bones[canonical] = bones[normalized]
+				break
 	for key in ["hips","spine","head","leftarm","leftforearm","lefthand","rightarm","rightforearm","righthand","leftupleg","leftleg","leftfoot","rightupleg","rightleg","rightfoot"]:
 		if not bones.has(key):
 			push_warning("Production human missing required bone: " + key)
 			return false
 	for name in player.get_animation_list():
 		clips[String(name).get_file().to_lower()] = name
+	var clip_aliases := _clip_aliases()
+	for canonical in clip_aliases:
+		if clips.has(clip_aliases[canonical]):
+			clips[canonical] = clips[clip_aliases[canonical]]
 	if not clips.has("idle") or not clips.has("walk"):
 		return false
 	var bounds := AABB()
@@ -59,7 +71,7 @@ func install() -> bool:
 	var ratio := 1.74 / bounds.size.y
 	scale = Vector3.ONE * ratio
 	# Source avatar-studio asset faces +Z; gameplay rig faces -Z.
-	rotation.y = PI
+	rotation.y = _asset_forward_yaw()
 	base_y = -0.85 - bounds.position.y * ratio
 	position.y = base_y
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
@@ -95,14 +107,14 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 	var head := proxy.get("head") as Node3D
 	var carried := bool(proxy.get("carrying_chalk"))
 	var action := str(proxy.get("pose"))
-	var procedural_legs := writing or speed > 2.8 or bool(actor.get_meta("crouched",false)) or absf(actor.velocity.y) > 0.8
+	var procedural_legs := writing or not _native_legs_at_speed(speed) or bool(actor.get_meta("crouched",false)) or absf(actor.velocity.y) > 0.8
 	var clip := "walk" if moving and not procedural_legs else "idle"
 	if not writing and not moving and action == "argue" and clips.has("argue"):
 		clip = "argue"
 	elif not writing and not moving and action == "win" and clips.has("cheer"):
 		clip = "cheer"
 	_play(clip)
-	player.speed_scale = clampf(speed / 1.5, 0.65, 1.65) if clip == "walk" else 1.0
+	player.speed_scale = clampf(speed / _native_stride_speed(), 0.65, 1.65) if clip == "walk" else 1.0
 	position.y = base_y + proxy_root.position.y if procedural_legs else base_y
 	# Begin each evaluation from the native pose, not last frame's IK result.
 	player.advance(delta)
@@ -204,3 +216,21 @@ func _pinch_chalk(center: Vector3, across: Vector3) -> void:
 		_align(first,second,goal-skeleton.to_global(_bone(first).origin))
 		_align(second,third,goal-skeleton.to_global(_bone(second).origin))
 		finger_contact_error = maxf(finger_contact_error,skeleton.to_global(_bone(third).origin).distance_to(goal))
+
+func _asset_path() -> String:
+	return ASSET
+
+func _asset_forward_yaw() -> float:
+	return PI
+
+func _bone_aliases() -> Dictionary:
+	return {}
+
+func _clip_aliases() -> Dictionary:
+	return {}
+
+func _native_legs_at_speed(speed: float) -> bool:
+	return speed <= 2.8
+
+func _native_stride_speed() -> float:
+	return 1.5
