@@ -56,7 +56,15 @@ def prepare(raw):
         if not mesh["primitives"]:
             fallback=next(m["primitives"] for m in meshes if m["primitives"])
             mesh["primitives"]=fallback[:1]
-    doc["animations"]=[a for a in doc["animations"] if a.get("name","").split("/")[-1].lower() in CLIPS]
+    print("SOURCE_ROBOT_CLIPS", [a.get("name","") for a in doc["animations"]], flush=True)
+    selected=[]
+    for a in doc["animations"]:
+        name=norm(a.get("name",""))
+        matches=[clip for clip in CLIPS if name.endswith(norm(clip))]
+        if matches:
+            a["name"]=max(matches,key=len)
+            selected.append(a)
+    doc["animations"]=selected
     joint_indices=set(j for skin in doc["skins"] for j in skin["joints"])
     roots={i for i in joint_indices if not any(i in node.get("children",[]) for j,node in enumerate(nodes) if j in joint_indices)}
     # Keep authored stance and vertical movement; the physics actor owns all
