@@ -12,7 +12,7 @@ import urllib.request
 SOURCE = "https://raw.githubusercontent.com/godotengine/tps-demo/a82f15448e9b015440d3bbdf5e10801b260c4e9f/player/model/player.glb"
 BLOB = "d4cfd9ac472f1a9798f6daa1ad0e78b6c75a5575"
 ROOT = Path("assets/3d/production")
-WEAPON = re.compile(r"gun|rifle|weapon|bullet|muzzle|laser|ammo|projectile", re.I)
+WEAPON = re.compile(r"gun|rifle|weapon|bullet|muzzle|laser|ammo|projectile|cannon", re.I)
 CLIPS = {"idle", "running_nogun", "jump_2_upwards", "jump_4_falling", "jump_5_hardlanding"}
 
 def norm(s):

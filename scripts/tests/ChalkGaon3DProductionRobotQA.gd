@@ -24,7 +24,7 @@ func _run() -> void:
 	_check(human.clips.has("idle") and human.clips.has("walk"),"Native idle and no-gun running clip")
 	for node in human.find_children("*","MeshInstance3D",true,false):
 		var label := str(node.name).to_lower()
-		_check(not ("gun" in label or "rifle" in label or "weapon" in label), "No weapon mesh in the live robot")
+		_check(not ("gun" in label or "rifle" in label or "weapon" in label or "cannon" in label), "No weapon mesh in the live robot")
 	var floor := MeshInstance3D.new()
 	var floor_mesh := BoxMesh.new()
 	floor_mesh.size = Vector3(6,0.1,6)

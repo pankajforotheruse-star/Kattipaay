@@ -198,6 +198,9 @@ func _attach_carry_chalk(chalk: MeshInstance3D, wrist: Node3D) -> void:
 	carry_anchor = actual_wrist - basis.y * 0.075 - basis.z * 0.015
 	if bones.has("righthandthumb2") and bones.has("righthandindex2"):
 		carry_anchor = (skeleton.to_global(_bone("righthandthumb2").origin)+skeleton.to_global(_bone("righthandindex2").origin))*0.5
+	# Retargeted mechanical finger offsets can exceed the grip envelope.
+	# Keep the carry attachment inside the wrist-to-palm volume.
+	carry_anchor = actual_wrist + (carry_anchor - actual_wrist).limit_length(0.145)
 	chalk.global_transform = Transform3D(basis,carry_anchor)
 	_pinch_chalk(carry_anchor,basis.x)
 	carry_grip_error = chalk.global_position.distance_to(carry_anchor)
