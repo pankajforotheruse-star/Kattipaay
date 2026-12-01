@@ -59,7 +59,7 @@ def prepare(raw):
     print("SOURCE_ROBOT_CLIPS", [a.get("name","") for a in doc["animations"]], flush=True)
     selected=[]
     for a in doc["animations"]:
-        name=norm(a.get("name",""))
+        name=norm(a.get("name","").removesuffix("-cycle"))
         matches=[clip for clip in CLIPS if name.endswith(norm(clip))]
         if matches:
             a["name"]=max(matches,key=len)
