@@ -16,16 +16,25 @@ func _run() -> void:
 	var art := game.get_node_or_null("AuthoredVillageDressing") as VillageArt3D
 	_check(art != null, "Original modular village dressing loaded")
 	if art != null:
-		_check(art.get_child_count() > 90, "Village includes authored modular details")
-		_check(art.get_node_or_null("BatchedGrass_leaf") is MultiMeshInstance3D, "Vegetation batched into MultiMesh")
-		_check(art.get_node_or_null("BatchedGrass_leaf_light") is MultiMeshInstance3D, "Second vegetation color batched")
-		var colliders := 0
-		for child in art.get_children():
-			if child is CollisionObject3D:
-				colliders += 1
-		_check(colliders == 4, "Two wells and two charpais have physical colliders")
-		var well := art.get_node_or_null("WellPhysicalCollision")
-		_check(well is StaticBody3D and well.is_in_group("graybox_surfaces"), "Well can physically block searcher and receive chalk")
+		# Test actual design invariants rather than the old scattered-prop count.
+		_check(art.get_child_count() >= 40, "Village has planned facade and landscape detail")
+		for color_key in ["leaf", "leaf_light"]:
+			var grass := art.get_node_or_null("PlantedVillageEdge_" + color_key) as MultiMeshInstance3D
+			_check(grass != null and grass.multimesh != null and grass.multimesh.instance_count >= 80, "Edge vegetation is batched")
+			if grass != null and grass.multimesh != null:
+				for i in range(grass.multimesh.instance_count):
+					_check(absf(grass.multimesh.get_instance_transform(i).origin.z) >= 22.5, "Grass remains outside public lanes and rooms")
+		var wells := 0
+		var charpais := 0
+		for child in game.get_children():
+			if child is StaticBody3D and child.name.begins_with("Masonry well"):
+				wells += 1
+				_check(child.is_in_group("graybox_surfaces"), "Well blocks searcher and accepts chalk")
+				_check((child.get_child(0) as CollisionShape3D).shape is CylinderShape3D and (child.get_child(1) as MeshInstance3D).mesh is CylinderMesh, "Well visual and collision geometry match")
+			if child is StaticBody3D and child.name.begins_with("Charpai woven platform"):
+				charpais += 1
+				_check(child.is_in_group("graybox_surfaces"), "Charpai surface is physical and chalk-receiving")
+		_check(wells == 2 and charpais == 2, "Two actual wells and two actual charpais are integrated into compounds")
 	var sound := game.get_node_or_null("SpatialVillageSoundscape") as VillageSoundscape3D
 	_check(sound != null, "Spatial village soundscape loaded")
 	if sound != null:
@@ -77,7 +86,11 @@ func _run() -> void:
 	game._update_hud()
 	_check(not game.interaction_hint.text.contains("STRIKE"), "Defender hint hides the inert strike key")
 	# A refused draw must say which of the three rules stopped it.
-	var chalk_surface := game.get_node_or_null("AuthoredVillageDressing/WellPhysicalCollision") as CollisionObject3D
+	var chalk_surface: CollisionObject3D
+	for child in game.get_children():
+		if child is StaticBody3D and child.name.begins_with("Masonry well"):
+			chalk_surface = child
+			break
 	_check(chalk_surface != null, "Chalk-receiving surface available for rejection checks")
 	if chalk_surface != null:
 		var off_surface := DrawController3D.reject_reason({}, game.HUMAN_ID, Vector3.ZERO, 9.0)

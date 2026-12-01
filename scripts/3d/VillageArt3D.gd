@@ -109,8 +109,9 @@ func _dress_courtyard(cx: float) -> void:
 	# Art follows the new physical village plan. Market textiles hang high
 	# above the street, and all full-size props are created by the level.
 	if detail_level > 0:
-		for i in range(5):
-			_box("Market awning cloth", Vector3(cx - 1.8 + float(i) * 0.9, 3.6, -3.4), Vector3(0.88, 0.30, 0.025), "fabric" if i % 2 == 0 else "fabric_blue")
+		# Painted cloth hangs on the physical service-home facade, not in mid-air.
+		for i in range(3):
+			_box("Service house textile", Vector3(cx + 12.0 - 2.3 + float(i) * 0.15, 1.55, -11.17), Vector3(0.12, 0.55, 0.025), "fabric" if i % 2 == 0 else "fabric_blue")
 	for side in [-1.0, 1.0]:
 		var sign := Label3D.new()
 		sign.text = "NORTH COURTYARD" if side < 0 else "SOUTH COURTYARD"
