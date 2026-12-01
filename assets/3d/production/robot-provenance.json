@@ -1,0 +1,7 @@
+{
+  "source": "https://raw.githubusercontent.com/godotengine/tps-demo/a82f15448e9b015440d3bbdf5e10801b260c4e9f/player/model/player.glb",
+  "source_git_blob": "d4cfd9ac472f1a9798f6daa1ad0e78b6c75a5575",
+  "prepared_sha256": "a1c166aa65099f839658f5d5cfac8889d8e1f8e1ec2d55fe4c52d107fed6f8c0",
+  "license": "CC BY 3.0; Juan Linietsky and Fernando Miguel Calabr\u00f3",
+  "modifications": "Noncombat scene adaptation: weapon mesh nodes/material primitives detached; native idle/no-gun run/air clips only; physics-authoritative in-place root motion."
+}
