@@ -91,6 +91,12 @@ jobs:
           timeout 90s ./Godot_v4.4-stable_linux.x86_64 --headless --path . --script res://scripts/tests/ChalkGaon3DParityHardening.gd --log-file 3d-parity-hardening.log
           grep -q 'CHALK_GAON_3D_PARITY_HARDENING: PASS' 3d-parity-hardening.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-parity-hardening.log
+      - name: Planned village connectivity and fixed-tick locomotion
+        run: |
+          set -euo pipefail
+          timeout 110s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DVillagePlanQA.gd --log-file 3d-village-plan.log
+          grep -q 'CHALK_GAON_3D_VILLAGE_PLAN_QA: PASS' 3d-village-plan.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-village-plan.log
       - name: Remaining V10 V11 V22 V53 physical interaction regression
         run: |
           set -euo pipefail
@@ -198,4 +204,5 @@ jobs:
             3d-vertical-slice.log
             3d-writing-qa.log
             3d-remaining-interaction.log
+            3d-village-plan.log
           if-no-files-found: ignore

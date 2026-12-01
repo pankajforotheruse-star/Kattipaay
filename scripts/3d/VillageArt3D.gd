@@ -92,85 +92,53 @@ func _pot(at: Vector3, radius: float) -> void:
 		add_child(lip)
 
 func _dress_house(p: Vector3) -> void:
-	# Noncolliding dressing: wooden shutters, brick plinth, door and rafters.
-	_box("FrontDoorWoodAjar", p + Vector3(-1.20, 1.2, 4.32), Vector3(1.62, 2.4, 0.10), "wood", Vector3(0, 1.1, 0))
-	_box("DoorCrossbeam", p + Vector3(0, 2.48, 3.94), Vector3(2.0, 0.16, 0.15), "wood_light")
-	_box("DoorIronLatch", p + Vector3(0.56, 1.2, 3.95), Vector3(0.12, 0.26, 0.07), "iron")
+	# Flush architectural finish on existing physical facades. No decorative
+	# door or pottery sits invisibly across a traversable entrance.
 	for side in [-1.0, 1.0]:
-		var x: float = float(side) * 2.1
-		_box("Shutter", p + Vector3(x, 1.83, 3.81), Vector3(0.83, 1.18, 0.09), "wood_light")
-		_box("ShutterBrace", p + Vector3(x, 1.83, 3.89), Vector3(0.12, 1.08, 0.08), "wood")
-		_box("RoofRafter", p + Vector3(side * 2.75, 3.72, 3.65), Vector3(0.17, 0.19, 1.2), "wood")
-		_pot(p + Vector3(side * 2.65, 0.02, 4.75), 0.38)
-	# A short broken brick base avoids making every house look like a box.
+		var x := float(side) * 2.1
+		_box("Shutter", p + Vector3(x, 1.83, 3.755), Vector3(0.83, 1.18, 0.035), "wood_light")
+		_box("ShutterBrace", p + Vector3(x, 1.83, 3.785), Vector3(0.12, 1.08, 0.025), "wood")
+		_box("RoofRafter", p + Vector3(side * 2.75, 3.58, 3.65), Vector3(0.17, 0.14, 0.36), "wood")
 	for i in range(8 if detail_level > 0 else 4):
 		var x := -3.3 + float(i) * (0.9 if detail_level > 0 else 1.8)
-		_box("MudBrickPlinth", p + Vector3(x, 0.24, 3.95), Vector3(0.75, 0.30, 0.18), "brick")
-	# Hanging bunting, spaced to avoid excessive draw calls on entry phones.
-	if detail_level > 0:
-		for i in range(5):
-			_box("CourtyardFabricPennant", p + Vector3(-2.4 + float(i) * 1.2, 3.1, 4.7),
-				Vector3(0.72, 0.38, 0.035), "fabric" if i % 2 == 0 else "fabric_blue",
-				Vector3(0, 0, 0.14 if i % 2 == 0 else -0.14))
+		if absf(x) > 1.8:
+			_box("MudBrickPlinth", p + Vector3(x, 0.24, 3.765), Vector3(0.70, 0.30, 0.03), "brick")
+	# Eaves and doorway beams remain flush to the main wall silhouette.
 
 func _dress_courtyard(cx: float) -> void:
-	# Recognizable village objects: a handpump/well, charpai and pottery.
-	var well := Vector3(cx - 4.8, 0, 10.5)
-	_solid_landmark("WellPhysicalCollision", well + Vector3(0, 0.55, 0), Vector3(2.25, 1.1, 2.25))
-	_box("WellWoodenCover", well + Vector3(0, 1.10, 0), Vector3(2.26, 0.09, 2.26), "wood")
-	for i in range(8):
-		var angle := TAU * float(i) / 8.0
-		_box("WellBrick", well + Vector3(cos(angle) * 1.0, 0.52, sin(angle) * 1.0),
-			Vector3(0.82, 1.0, 0.34), "brick", Vector3(0, -angle, 0))
-	_box("WellCrossbar", well + Vector3(0, 2.05, 0), Vector3(2.5, 0.18, 0.18), "wood")
-	for sign_side in [-1.0, 1.0]:
-		_box("WellSupport", well + Vector3(sign_side * 1.15, 1.52, 0),
-			Vector3(0.15, 1.25, 0.15), "wood")
-	var bed := Vector3(cx + 9.5, 0.0, -12.0)
-	_solid_landmark("CharpaiPhysicalCollision", bed + Vector3(0, 0.33, 0), Vector3(2.6, 0.66, 1.35))
-	_box("CharpaiWovenBed", bed + Vector3(0, 0.58, 0), Vector3(2.6, 0.15, 1.35), "straw")
-	for dx in [-1.15, 1.15]:
-		for dz in [-0.52, 0.52]:
-			_box("CharpaiLeg", bed + Vector3(dx, 0.34, dz), Vector3(0.17, 0.68, 0.17), "wood")
-	for offset in [Vector3(-12, 0, 13), Vector3(11, 0, 13), Vector3(16, 0, -8)]:
-		_pot(Vector3(cx, 0, 0) + offset, rng.randf_range(0.28, 0.49))
-	# Straw bundles are grouped near the shed, not scattered into walk routes.
-	for i in range(4):
-		var at := Vector3(cx + 16.5 + float(i % 2) * 0.65, 0.45, 18.2 + float(i / 2) * 0.65)
-		var bale := MeshInstance3D.new()
-		bale.name = "HayBundle"
-		var mesh := CylinderMesh.new()
-		mesh.top_radius = 0.45
-		mesh.bottom_radius = 0.47
-		mesh.height = 1.1
-		mesh.radial_segments = 8
-		bale.mesh = mesh
-		bale.material_override = paint["straw"]
-		bale.position = at
-		bale.rotation.z = PI * 0.5
-		add_child(bale)
+	# Art follows the new physical village plan. Market textiles hang high
+	# above the street, and all full-size props are created by the level.
+	if detail_level > 0:
+		for i in range(5):
+			_box("Market awning cloth", Vector3(cx - 1.8 + float(i) * 0.9, 3.6, -3.4), Vector3(0.88, 0.30, 0.025), "fabric" if i % 2 == 0 else "fabric_blue")
+	for side in [-1.0, 1.0]:
+		var sign := Label3D.new()
+		sign.text = "NORTH COURTYARD" if side < 0 else "SOUTH COURTYARD"
+		sign.position = Vector3(cx + side * 6.6, 1.1, side * 6.5 - side * 0.26)
+		sign.rotation.y = PI if side < 0 else 0.0
+		sign.font_size = 45
+		sign.pixel_size = 0.006
+		sign.modulate = Color(0.91, 0.81, 0.65)
+		add_child(sign)
 
 func _make_batched_vegetation() -> void:
-	# Hundreds of tiny low-poly grass clumps become only two MultiMesh draw calls.
-	var amount := 120 if detail_level == 0 else 320 if detail_level == 1 else 560
+	# Vegetation belongs to planted edges, not roadways, rooms or ramps.
+	# All clumps are short decorative grass, never false hiding geometry.
+	var amount := 80 if detail_level == 0 else 180 if detail_level == 1 else 260
 	for color_key in ["leaf", "leaf_light"]:
 		var mesh := PrismMesh.new()
-		mesh.size = Vector3(0.23, 0.36, 0.12)
+		mesh.size = Vector3(0.17, 0.16, 0.10)
 		var batch := MultiMesh.new()
 		batch.transform_format = MultiMesh.TRANSFORM_3D
 		batch.mesh = mesh
 		batch.instance_count = amount
 		for i in range(amount):
+			var side := -1.0 if i % 2 == 0 else 1.0
 			var x := rng.randf_range(-50.0, 50.0)
-			var z := rng.randf_range(-22.0, 22.0)
-			# Keep the central meeting and spawn corridors readable.
-			if absf(x) < 5.0 or (absf(z) < 4.0 and absf(x + 27.0) < 5.0) or (absf(z) < 4.0 and absf(x - 27.0) < 5.0):
-				z = 18.0 + rng.randf_range(-2.0, 2.0)
-			var transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(
-				Vector3(rng.randf_range(0.7, 1.35), rng.randf_range(0.65, 1.2), 1.0)), Vector3(x, 0.17, z))
-			batch.set_instance_transform(i, transform)
+			var z := side * rng.randf_range(22.5, 24.0)
+			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), Vector3(x, -0.02, z)))
 		var inst := MultiMeshInstance3D.new()
-		inst.name = "BatchedGrass_" + color_key
+		inst.name = "PlantedVillageEdge_" + color_key
 		inst.multimesh = batch
 		inst.material_override = paint[color_key]
 		add_child(inst)

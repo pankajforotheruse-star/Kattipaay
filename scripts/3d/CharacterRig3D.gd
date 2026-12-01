@@ -45,6 +45,8 @@ var contact_initialized := false
 var contact_error := 0.0
 var ground_foot_targets: Array[Vector3] = [Vector3.INF, Vector3.INF]
 var grounded_foot_count := 0
+var was_airborne := false
+var landing_blend := 0.0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
 @export var opponent := false
 
@@ -254,16 +256,29 @@ func _process(delta: float) -> void:
 	var facing := (contact_point - actor.global_position) if writing else horizontal
 	if not writing and not moving and focus_left > 0.0:
 		facing = focus_point - actor.global_position
+	elif not writing and actor.has_meta("view_yaw") and (not moving or opponent):
+		var aim_yaw := float(actor.get_meta("view_yaw"))
+		facing = Vector3(-sin(aim_yaw), 0, -cos(aim_yaw))
 	facing.y = 0
 	if facing.length_squared() > 0.001:
 		var desired := atan2(-facing.x, -facing.z)
 		rotation.y = lerp_angle(rotation.y, desired, 1.0 - exp(- (24.0 if writing else 10.0) * delta))
-	var pace := clampf(speed / 5.0, 0.0, 1.5)
+	# Cadence derives from actual displacement speed, not a rapid timed arm
+	# swing. A two-step cycle covers roughly 1.5m walking / 3m running.
+	var real_velocity := actor.get_real_velocity()
+	var gait_speed := Vector2(real_velocity.x, real_velocity.z).length() if moving else 0.0
+	var pace := clampf(gait_speed / 5.0, 0.0, 1.5)
 	animation_blend = lerpf(animation_blend, pace, 1.0 - exp(-8.0 * delta))
-	stride += speed * delta * 1.8
+	var cycle_length := lerpf(1.5, 3.0, clampf(gait_speed / 5.0, 0.0, 1.0))
+	stride += gait_speed * delta * TAU / (cycle_length * 3.1)
+	var airborne := not actor.is_on_floor() and absf(actor.velocity.y) > 0.8
+	if was_airborne and actor.is_on_floor():
+		landing_blend = 1.0
+	was_airborne = airborne
+	landing_blend = move_toward(landing_blend, 0.0, delta * 5.0)
 	breathing += delta * 1.65
 	var swing := sin(stride * 3.1) * 0.54 * minf(animation_blend, 1.0)
-	var crouch_amount := 1.0 if bool(actor.get_meta("crouched", false)) else 0.0
+	var crouch_amount := 1.0 if bool(actor.get_meta("crouched", false)) else landing_blend * 0.24
 	var lean := 0.0
 	var crouch_angle := 0.95 * crouch_amount
 	if writing:
@@ -281,6 +296,11 @@ func _process(delta: float) -> void:
 	right_leg.rotation.x = lerpf(right_leg.rotation.x, -swing - crouch_angle, 1.0 - exp(-12.0 * delta))
 	var left_target := -swing * 0.78
 	var right_target := swing * 0.78
+	if airborne:
+		left_leg.rotation.x = lerpf(left_leg.rotation.x, -0.28, 1.0 - exp(-12.0 * delta))
+		right_leg.rotation.x = lerpf(right_leg.rotation.x, -0.40, 1.0 - exp(-12.0 * delta))
+		left_target = -0.36
+		right_target = -0.22
 	if activity == "search" and not writing:
 		head.rotation.y = lerpf(head.rotation.y, sin(breathing * 2.4) * 0.32, 1.0 - exp(-10.0 * delta))
 		left_target -= 0.15

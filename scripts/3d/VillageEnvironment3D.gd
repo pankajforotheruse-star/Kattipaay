@@ -23,20 +23,29 @@ var normal_textures: Dictionary = {}
 var surface_material_cache: Dictionary = {}
 var soundscape: VillageSoundscape3D
 var performance_qa: AndroidPerformance3D
-const WALK_ACCELERATION := 13.0
-const WALK_DECELERATION := 19.0
+var locomotion := VillageLocomotion3D.new()
+var camera_eye_height := 0.67
+var camera_yaw := 0.0
+var camera_pitch := -0.14
 const CAMERA_FOLLOW_RATE := 12.0
 
 func _ready() -> void:
 	_make_light()
-	_add_box("Earth", Vector3(0, -0.6, 0), Vector3(108, 1, 51), GROUND_COLOR)
-	_add_box("North boundary", Vector3(0, 2.2, -25.0), Vector3(108, 4.4, 1.0), Color(0.42, 0.32, 0.26))
-	_add_box("South boundary", Vector3(0, 2.2, 25.0), Vector3(108, 4.4, 1.0), Color(0.42, 0.32, 0.26))
-	_add_box("West boundary", Vector3(-54, 2.2, 0), Vector3(1, 4.4, 51), Color(0.42, 0.32, 0.26))
-	_add_box("East boundary", Vector3(54, 2.2, 0), Vector3(1, 4.4, 51), Color(0.42, 0.32, 0.26))
-	# Two physically adjacent territories; a clearly visible center crossing is kept open.
+	var earth := _add_box("Earth", Vector3(0, -0.6, 0), Vector3(108, 1, 51), GROUND_COLOR)
+	var street_material := ShaderMaterial.new()
+	street_material.shader = preload("res://shaders/village_ground.gdshader")
+	(earth.get_child(1) as MeshInstance3D).material_override = street_material
+	_add_box("North boundary", Vector3(0, 1.35, -25.0), Vector3(108, 2.7, 1.0), Color(0.42, 0.32, 0.26))
+	_add_box("South boundary", Vector3(0, 1.35, 25.0), Vector3(108, 2.7, 1.0), Color(0.42, 0.32, 0.26))
+	_add_box("West boundary", Vector3(-54, 1.35, 0), Vector3(1, 2.7, 51), Color(0.42, 0.32, 0.26))
+	_add_box("East boundary", Vector3(54, 1.35, 0), Vector3(1, 2.7, 51), Color(0.42, 0.32, 0.26))
+	# Village halves meet at a common market gate. The divider belongs to
+	# the compound architecture, not an unexplained invisible boundary.
 	_add_box("North divider", Vector3(0, 1.5, -15.0), Vector3(0.65, 3.0, 19.0), Color(0.8, 0.7, 0.49))
 	_add_box("South divider", Vector3(0, 1.5, 15.0), Vector3(0.65, 3.0, 19.0), Color(0.8, 0.7, 0.49))
+	for sign_side in [-1, 1]:
+		_add_box("Market gate pier", Vector3(0, 1.8, float(sign_side) * 5.1), Vector3(1.0, 3.6, 1.0), Color(0.55, 0.39, 0.26))
+	_add_box("Market gate timber", Vector3(0, 3.55, 0), Vector3(0.55, 0.38, 11.0), Color(0.28, 0.19, 0.12))
 	for i in range(2):
 		_build_zone(ZONE_CENTERS[i], i)
 		_add_marker("PlayerSpawn3D" if i == 0 else "CpuSpawn3D", Vector3(ZONE_CENTERS[i], 0.85, 0))
@@ -182,38 +191,78 @@ func _visual_trim(label: String, at: Vector3, dimensions: Vector3, paint: Color)
 	add_child(mesh)
 
 func _build_zone(cx: float, index: int) -> void:
-	var wall := Color(0.72, 0.63, 0.48) if index == 0 else Color(0.67, 0.46, 0.35)
-	# Courtyard houses with walkable flat roofs and physical ramp access.
-	_build_house(cx - 11, -10, wall)
-	_build_house(cx + 9, 9, wall)
-	# Architectural hiding: short broken walls, alcove, low clearance.
-	_add_box("Broken wall", Vector3(cx + 5, 1.2, -6), Vector3(7, 2.4, 0.5), wall)
-	_add_box("Recess left", Vector3(cx + 3, 1.1, -17), Vector3(0.5, 2.2, 3), wall)
-	_add_box("Recess back", Vector3(cx + 5, 1.1, -18.5), Vector3(4.5, 2.2, 0.5), wall)
-	_add_box("Recess right", Vector3(cx + 7, 1.1, -17), Vector3(0.5, 2.2, 3), wall)
-	_add_box("Low shelter roof", Vector3(cx - 1, 1.6, 15), Vector3(6, 0.35, 4), Color(0.38, 0.28, 0.19))
+	var wall := Color(0.72, 0.63, 0.48) if index == 0 else Color(0.67, 0.49, 0.36)
+	var stone := Color(0.46, 0.42, 0.35)
+	var wood := Color(0.38, 0.26, 0.15)
+	# Two main homes and two service homes sit in coherent compounds,
+	# connected by a wide through-street and a north/south cross-lane.
+	for offset in VillagePlan3D.ROOF_HOUSE_OFFSETS:
+		_build_house(cx + offset.x, offset.y, wall)
+	for offset in VillagePlan3D.STOREHOUSE_OFFSETS:
+		_build_service_home(cx + offset.x, offset.y, wall)
+	# Compound boundaries attach to homes, leaving deliberate courtyard
+	# entrances and roof-ramp approaches open. No isolated random walls.
+	_add_box("North courtyard rear wall", Vector3(cx - 2.0, 1.0, -20.5), Vector3(16, 2.0, 0.5), wall)
+	_add_box("South courtyard rear wall", Vector3(cx + 2.0, 1.0, 21.0), Vector3(16, 2.0, 0.5), wall)
+	_add_box("North stable yard west wall", Vector3(cx - 20, 1.0, -11.5), Vector3(0.5, 2.0, 11), wall)
+	_add_box("South stable yard east wall", Vector3(cx + 20, 1.0, 13.0), Vector3(0.5, 2.0, 11), wall)
+	_add_box("North garden wall", Vector3(cx + 7, 0.66, -6.5), Vector3(7, 1.32, 0.44), wall)
+	_add_box("South garden wall", Vector3(cx - 7, 0.66, 6.5), Vector3(7, 1.32, 0.44), wall)
+	# Public village functions are clustered, not sprinkled into empty ground.
+	# Wells, charpai and grain stores are physical, draw-capable objects.
+	_build_well(Vector3(cx + 5.8, 0, -10.0))
+	_add_box("Charpai woven platform", Vector3(cx - 8.5, 0.55, 9.5), Vector3(2.5, 0.18, 1.35), Color(0.68, 0.53, 0.31))
+	for dx in [-1.0, 1.0]:
+		for dz in [-0.48, 0.48]:
+			_add_box("Charpai timber leg", Vector3(cx - 8.5 + dx, 0.22, 9.5 + dz), Vector3(0.16, 0.62, 0.16), wood)
 	for j in range(3):
-		_add_box("Crate_%d" % j, Vector3(cx + 3 + j * 1.6, 0.6, 3 + j * 0.65), Vector3(1.2, 1.2, 1.2), Color(0.43, 0.30, 0.18))
-	# Fallen log and adjacent rock provide simple obstructed surfaces.
-	_add_box("Fallen log", Vector3(cx - 2, 0.48, -3), Vector3(5, 0.95, 1), Color(0.36, 0.24, 0.15))
-	_add_box("Stone", Vector3(cx - 14, 0.65, 12), Vector3(2.5, 1.3, 2.5), Color(0.43, 0.42, 0.39))
-	_add_round_tree(Vector3(cx + 15, 0, -13))
-	_add_box("Raised platform", Vector3(cx - 15, 0.7, -2), Vector3(5, 1.4, 5), Color(0.48, 0.37, 0.27))
-	_add_box("Ruined shed rear", Vector3(cx + 20, 1.3, 17), Vector3(6, 2.6, 0.45), wall)
-	_add_box("Ruined shed left", Vector3(cx + 17, 1.0, 15), Vector3(0.45, 2.0, 4), wall)
-	_add_box("Ruined shed lintel", Vector3(cx + 20, 2.6, 13), Vector3(6, 0.5, 0.45), wall)
-	_add_box("Bush cover", Vector3(cx - 15, 0.45, -17), Vector3(3.4, 0.9, 2.7), Color(0.29, 0.45, 0.22))
-	_add_movable_crate(Vector3(cx - 8, 0.6, 6))
+		_add_box("Grain store crate", Vector3(cx + 8.5 + j * 1.35, 0.5, -17.8), Vector3(1.12, 1.15, 1.12), wood)
+	_add_box("Cart base", Vector3(cx - 15.8, 0.45, 19.0), Vector3(3.2, 0.9, 1.65), wood)
+	_add_box("Cart screen", Vector3(cx - 15.8, 1.25, 19.7), Vector3(3.2, 0.85, 0.20), wood)
+	_add_box("Hay store", Vector3(cx + 16.8, 0.75, -18.1), Vector3(2.4, 1.65, 1.6), Color(0.60, 0.46, 0.24))
+	_add_box("Stone seating", Vector3(cx + 7.0, 0.38, -5.8), Vector3(3.1, 0.76, 0.62), stone)
+	_add_box("Stone seating", Vector3(cx - 7.0, 0.38, 5.8), Vector3(3.1, 0.76, 0.62), stone)
+	_add_round_tree(Vector3(cx + 18, 0, -10))
+	_add_round_tree(Vector3(cx - 18, 0, 10))
+	_add_movable_crate(Vector3(cx + 6.0, 0.50, -5.0))
 	_add_small_cover("LooseBrick", Vector3(cx - 3.2, 0.04, 2.4), Vector3(0.75, 0.26, 0.55), Color(0.56, 0.28, 0.18), 2.5)
 	_add_small_cover("LeafCover", Vector3(cx + 1.4, 0.0, 6.4), Vector3(1.05, 0.18, 0.8), Color(0.42, 0.36, 0.18), 0.9)
-	_add_box("Stone steps lower", Vector3(cx - 16, 0.24, -6), Vector3(2.5, 0.48, 1.5), Color(0.47, 0.42, 0.35))
-	_add_box("Stone steps upper", Vector3(cx - 16, 0.52, -4.5), Vector3(2.5, 1.04, 1.5), Color(0.47, 0.42, 0.35))
-	_add_box("Haystack obstacle", Vector3(cx + 17, 0.8, -4), Vector3(2.5, 1.6, 2.5), Color(0.69, 0.53, 0.25))
-	_add_box("Cart base", Vector3(cx - 7, 0.45, -14), Vector3(3.7, 0.9, 2.2), Color(0.42, 0.29, 0.17))
-	_add_box("Cart screen", Vector3(cx - 7, 1.35, -15.1), Vector3(3.7, 1.0, 0.22), Color(0.42, 0.29, 0.17))
-	# Spawn paint is visual-only: the old collision box blocked the bot path graph at spawn.
-	var spawn_paint := _add_box("Territory marker", Vector3(cx, -0.096, 0), Vector3(2, 0.002, 2), Color(0.18, 0.45, 0.8) if index == 0 else Color(0.85, 0.35, 0.17))
+	# Fixed public route markers serve navigation and level acceptance.
+	for i in range(VillagePlan3D.PUBLIC_WAYPOINTS.size()):
+		var offset: Vector2 = VillagePlan3D.PUBLIC_WAYPOINTS[i]
+		_add_marker("VillageRoute_%d_%d" % [index, i], Vector3(cx + offset.x, 0.85, offset.y))
+	# Flush spawn paint cannot block or cover a valid chalk mark.
+	var spawn_paint := _add_box("Territory marker", Vector3(cx, -0.096, 0), Vector3(1.3, 0.002, 1.3), Color(0.30, 0.40, 0.42) if index == 0 else Color(0.51, 0.34, 0.23))
 	(spawn_paint.get_child(0) as CollisionShape3D).disabled = true
+
+func _build_service_home(x: float, z: float, wall: Color) -> void:
+	# Two real rooms with a full-width open doorway, recessed front and
+	# physically supported eaves. Service roofs are too steep to traverse.
+	_add_box("Service house rear wall", Vector3(x, 1.35, z - 2.6), Vector3(6.6, 2.7, 0.4), wall)
+	_add_box("Service house west wall", Vector3(x - 3.1, 1.35, z), Vector3(0.4, 2.7, 5.2), wall)
+	_add_box("Service house east wall", Vector3(x + 3.1, 1.35, z), Vector3(0.4, 2.7, 5.2), wall)
+	for side in [-1.0, 1.0]:
+		_add_box("Service house front pier", Vector3(x + side * 2.27, 1.35, z + 2.6), Vector3(1.65, 2.7, 0.4), wall)
+		_add_box("Service pitched roof", Vector3(x + side * 1.78, 3.34, z), Vector3(4.0, 0.25, 6.1), Color(0.47, 0.29, 0.19), Vector3(0, 0, -side * 0.62))
+	_add_box("Service doorway lintel", Vector3(x, 2.53, z + 2.6), Vector3(2.9, 0.34, 0.44), wall)
+	_add_box("Service interior shelf", Vector3(x, 0.50, z - 2.1), Vector3(2.0, 1.0, 0.55), Color(0.37, 0.25, 0.16))
+
+func _build_well(at: Vector3) -> void:
+	var body := _add_box("Masonry well", at + Vector3(0, 0.46, 0), Vector3(2.0, 1.12, 2.0), Color(0.47, 0.35, 0.25))
+	var shape := CylinderShape3D.new()
+	shape.radius = 1.0
+	shape.height = 1.12
+	(body.get_child(0) as CollisionShape3D).shape = shape
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = 1.0
+	mesh.bottom_radius = 1.0
+	mesh.height = 1.12
+	mesh.radial_segments = 24
+	(body.get_child(1) as MeshInstance3D).mesh = mesh
+	_add_box("Well timber cap", at + Vector3(0, 1.08, 0), Vector3(1.75, 0.12, 1.75), Color(0.32, 0.21, 0.13))
+	for side in [-1.0, 1.0]:
+		_add_box("Well timber upright", at + Vector3(side * 1.0, 1.22, 0), Vector3(0.15, 2.62, 0.15), Color(0.31, 0.21, 0.13))
+	_add_box("Well crossbeam", at + Vector3(0, 2.52, 0), Vector3(2.3, 0.15, 0.15), Color(0.31, 0.21, 0.13))
 
 func _build_house(x: float, z: float, wall: Color) -> void:
 	# U-shaped room with doorway gap; roof provides a drawing-ready overhead surface.
@@ -318,19 +367,20 @@ func _physics_process(delta: float) -> void:
 	var move := (right * direction.x - forward * direction.y)
 	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) else 5.0) * (0.5 if crouched else 1.0)
 	var desired := _desired_horizontal_motion(move, speed, delta)
-	var response := WALK_ACCELERATION if desired.length_squared() > 0.01 else WALK_DECELERATION
-	var blend := 1.0 - exp(-response * delta)
-	walker.velocity.x = lerpf(walker.velocity.x, desired.x, blend)
-	walker.velocity.z = lerpf(walker.velocity.z, desired.z, blend)
-	if walker.is_on_floor():
-		if Input.is_key_pressed(KEY_SPACE) or mobile_jump:
+	var on_ground := walker.is_on_floor()
+	var flat := VillageLocomotion3D.horizontal_velocity(walker.velocity, desired, on_ground, delta)
+	walker.velocity.x = flat.x
+	walker.velocity.z = flat.z
+	var jump_now := locomotion.take_jump(Input.is_key_pressed(KEY_SPACE) or mobile_jump, on_ground)
+	if on_ground:
+		if jump_now:
 			if draw_controller != null:
 				draw_controller.reset_input()
-			walker.velocity.y = 6.8
+			walker.velocity.y = VillageLocomotion3D.JUMP_SPEED
 		else:
 			walker.velocity.y = -0.1
 	else:
-		walker.velocity.y -= 17.5 * delta
+		walker.velocity.y -= VillageLocomotion3D.GRAVITY * delta
 	var before_move := walker.global_position
 	var walker_grounded := walker.is_on_floor()
 	var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
@@ -343,7 +393,7 @@ func _physics_process(delta: float) -> void:
 		walker.velocity = Vector3.ZERO
 	if soundscape != null and walker.is_on_floor():
 		soundscape.footstep(walker.global_position, Vector2(walker.velocity.x, walker.velocity.z).length(), walker.global_position.y > 2.4)
-	_update_player_camera(delta)
+	walker.set_meta("view_yaw", yaw)
 
 func _toggle_crouch() -> void:
 	var collider := walker.get_node("CollisionShape3D") as CollisionShape3D
@@ -418,9 +468,13 @@ func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(ChalkMatchRules.HUMAN_ID, position, "DRAWING", ChalkMatchRules.HUMAN_ID)
 
 func _update_player_camera(delta: float, snap: bool = false) -> void:
-	var target := walker.global_position + Vector3.UP * (0.32 if crouched else 0.67)
-	var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
-	var offset := -forward * 4.3 * cos(pitch) + Vector3.UP * (1.1 - sin(pitch) * 3.1)
+	var blend := 1.0 if snap else 1.0 - exp(-24.0 * delta)
+	camera_eye_height = lerpf(camera_eye_height, 0.32 if crouched else 0.67, blend)
+	camera_yaw = lerp_angle(camera_yaw, yaw, blend)
+	camera_pitch = lerpf(camera_pitch, pitch, blend)
+	var target := walker.global_position + Vector3.UP * camera_eye_height
+	var forward := Vector3(-sin(camera_yaw), 0.0, -cos(camera_yaw))
+	var offset := -forward * 4.3 * cos(camera_pitch) + Vector3.UP * (1.1 - sin(camera_pitch) * 3.1)
 	var desired := _safe_camera_position(target, target + offset)
 	var candidate := desired
 	# Pull in immediately; smooth the unobstructed recovery outward.
@@ -434,10 +488,10 @@ func _update_player_camera(delta: float, snap: bool = false) -> void:
 	if camera_fallback:
 		# Temporarily use the player's eye instead of forcing a camera into a wall.
 		camera.global_position = target
-		camera.look_at(target + Vector3(forward.x * cos(pitch), sin(pitch), forward.z * cos(pitch)) * 4.0)
+		camera.look_at(target + Vector3(forward.x * cos(camera_pitch), sin(camera_pitch), forward.z * cos(camera_pitch)) * 4.0)
 	else:
 		camera.global_position = candidate
-		camera.look_at(target + forward * 2.0 + Vector3.UP * sin(pitch) * 2.8)
+		camera.look_at(target + forward * 2.0 + Vector3.UP * sin(camera_pitch) * 2.8)
 
 
 func _safe_camera_position(target: Vector3, desired: Vector3) -> Vector3:

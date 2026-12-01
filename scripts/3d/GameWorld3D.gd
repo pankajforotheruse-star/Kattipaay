@@ -292,6 +292,7 @@ func _physics_process(delta: float) -> void:
 		cpu_view_yaw = lerp_angle(cpu_view_yaw, atan2(-flat_velocity.x, -flat_velocity.z), minf(1.0, delta * 8.0))
 	elif phase == "SEARCHING" and searcher == CPU_ID and argument_delay <= 0.0:
 		cpu_view_yaw += delta * 1.8
+	cpu_body.set_meta("view_yaw", cpu_view_yaw)
 	var old_bot_position := cpu_body.global_position
 	var bot_grounded := cpu_body.is_on_floor()
 	# move_and_slide modifies velocity on wall impact. Capture the command
@@ -343,7 +344,10 @@ func _process(delta: float) -> void:
 		draw_controller.enabled = false
 		_update_hud()
 		return
-	# The normal graybox uses debug-phase toggling; the 3D match owns it here.
+	# Camera follows on the rendered frame while motion remains fixed-tick.
+	if phase != "RESULT" and phase != "COIN_RESULT" and phase_banner_seconds <= 0.0:
+		_update_player_camera(delta)
+	# The match owns action permissions.
 	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
 	_update_chalk_carry_states()
 	_update_draw_preview(delta)
@@ -472,10 +476,8 @@ func _choose_cpu_destination() -> void:
 			cpu_roof_attempted = true
 			if _assign_physical_roof_route(nav):
 				return
-		if cpu_patrol_step < 3:
-			var patrol_points := [
-				Vector3(-14, 0.85, 0), Vector3(-27, 0.85, -9),
-				Vector3(-40, 0.85, 10)]
+		var patrol_points := VillagePlan3D.patrol_points(destination_zone)
+		if cpu_patrol_step < patrol_points.size():
 			var waypoint: Vector3 = patrol_points[cpu_patrol_step]
 			cpu_patrol_step += 1
 			var patrol_path := nav.find_path_near(cpu_body.global_position, waypoint)
@@ -535,8 +537,9 @@ func _advance_bot() -> void:
 			cpu_route_index += 1
 		else:
 			var direction := horizontal.normalized()
-			cpu_body.velocity.x = move_toward(cpu_body.velocity.x, direction.x * cpu_speed, 15.0 * get_physics_process_delta_time())
-			cpu_body.velocity.z = move_toward(cpu_body.velocity.z, direction.z * cpu_speed, 15.0 * get_physics_process_delta_time())
+			var flat := VillageLocomotion3D.horizontal_velocity(cpu_body.velocity, direction * cpu_speed, cpu_body.is_on_floor(), get_physics_process_delta_time())
+			cpu_body.velocity.x = flat.x
+			cpu_body.velocity.z = flat.z
 	else:
 		cpu_body.velocity.x = 0.0
 		cpu_body.velocity.z = 0.0
@@ -1771,6 +1774,7 @@ func _reset_match_input() -> void:
 	mobile_move = Vector2.ZERO
 	mobile_move_touch = -1
 	mobile_jump = false
+	locomotion.reset_jump(Input.is_key_pressed(KEY_SPACE))
 	find_interact_requested = false
 
 func _return_to_menu() -> void:

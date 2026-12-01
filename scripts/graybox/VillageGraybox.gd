@@ -23,7 +23,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				walker.velocity = Vector3.ZERO
 	super._unhandled_input(event)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_update_player_camera(delta)
 	if draw_controller != null:
 		draw_controller.enabled = drawing_mode and debug_phase == "DRAWING"
 
