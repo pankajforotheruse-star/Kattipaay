@@ -224,7 +224,7 @@ func _build_zone(cx: float, index: int) -> void:
 	_add_box("Stone seating", Vector3(cx - 7.0, 0.38, 5.8), Vector3(3.1, 0.76, 0.62), stone)
 	_add_round_tree(Vector3(cx + 18, 0, -10))
 	_add_round_tree(Vector3(cx - 18, 0, 10))
-	_add_movable_crate(Vector3(cx + 6.0, 0.50, -5.0))
+	_add_movable_crate(Vector3(cx + 8.8, 0.60, -4.5))
 	_add_small_cover("LooseBrick", Vector3(cx - 3.2, 0.04, 2.4), Vector3(0.75, 0.26, 0.55), Color(0.56, 0.28, 0.18), 2.5)
 	_add_small_cover("LeafCover", Vector3(cx + 1.4, 0.0, 6.4), Vector3(1.05, 0.18, 0.8), Color(0.42, 0.36, 0.18), 0.9)
 	# Fixed public route markers serve navigation and level acceptance.
