@@ -72,19 +72,20 @@ func _make_light() -> void:
 	var quality := str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier", "balanced"))
 	get_viewport().scaling_3d_scale = 0.75 if quality == "low" else 1.0 if quality == "high" else 0.9
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-48, -32, 0)
-	sun.light_color = Color(1.0, 0.91, 0.77)
-	sun.light_energy = 1.35
+	sun.rotation_degrees = Vector3(-43, -36, 0)
+	sun.light_color = Color(1.0, 0.94, 0.83)
+	sun.light_energy = 1.2
 	sun.shadow_enabled = quality != "low"
 	sun.directional_shadow_max_distance = 70.0
+	sun.directional_shadow_blend_splits = true
 	add_child(sun)
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
 	e.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_material := ProceduralSkyMaterial.new()
-	sky_material.sky_top_color = Color(0.24, 0.42, 0.67)
-	sky_material.sky_horizon_color = Color(0.79, 0.78, 0.70)
+	sky_material.sky_top_color = Color(0.28, 0.47, 0.69)
+	sky_material.sky_horizon_color = Color(0.79, 0.82, 0.80)
 	sky_material.ground_bottom_color = Color(0.22, 0.20, 0.16)
 	sky.sky_material = sky_material
 	e.sky = sky
@@ -92,8 +93,8 @@ func _make_light() -> void:
 	e.fog_enabled = quality != "low"
 	e.fog_density = 0.003
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	e.ambient_light_color = Color(0.85, 0.83, 0.78)
-	e.ambient_light_energy = 0.72
+	e.ambient_light_color = Color(0.79, 0.84, 0.91)
+	e.ambient_light_energy = 0.65
 	env.environment = e
 	add_child(env)
 
@@ -122,23 +123,16 @@ func _add_box(label: String, pos: Vector3, size: Vector3, color: Color, tilt: Ve
 ## Cache material instances by texture category and color to reduce render-state
 ## changes and Android VRAM allocations across repeated village modules.
 func _cached_surface_material(label: String, color: Color) -> StandardMaterial3D:
-	var lower := label.to_lower()
-	var category := "soil"
-	if "roof" in lower or "wall" in lower or "house" in lower or "shed" in lower:
-		category = "plaster"
-	elif "crate" in lower or "cart" in lower or "log" in lower or "trunk" in lower:
-		category = "wood"
-	elif "stone" in lower or "ramp" in lower or "step" in lower:
-		category = "stone"
+	var category := _surface_category(label)
 	var key := category + "_" + color.to_html()
 	if surface_material_cache.has(key):
 		return surface_material_cache[key]
 	var material := StandardMaterial3D.new()
 	material.albedo_color = color
-	material.roughness = 0.93
+	material.roughness = float({"wood": 0.84, "terracotta": 0.89, "stone": 0.92, "plaster": 0.96, "soil": 0.98, "foliage": 0.96, "fabric": 0.94, "brick": 0.94}[category])
 	material.albedo_texture = _surface_texture(label)
 	material.uv1_triplanar = true
-	material.uv1_scale = Vector3(0.52, 0.52, 0.52)
+	material.uv1_scale = Vector3(1.2, 0.24, 1.2) if category == "wood" else Vector3.ONE * (0.85 if category == "stone" or category == "brick" else 0.58)
 	if str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier", "balanced")) != "low":
 		if not normal_textures.has(category):
 			var normal := NoiseTexture2D.new()
@@ -146,38 +140,53 @@ func _cached_surface_material(label: String, color: Color) -> StandardMaterial3D
 			normal.height = 128
 			normal.seamless = true
 			normal.as_normal_map = true
-			normal.bump_strength = 2.0
+			normal.bump_strength = 1.4
 			normal.noise = (material.albedo_texture as NoiseTexture2D).noise
 			normal_textures[category] = normal
 		material.normal_enabled = true
 		material.normal_texture = normal_textures[category]
-		material.normal_scale = 0.55
+		material.normal_scale = 0.28 if category == "plaster" or category == "fabric" else 0.45
 	surface_material_cache[key] = material
 	return material
 
-## Reusable noise textures add visible soil, stone, wood and plaster variation.
-func _surface_texture(label: String) -> Texture2D:
-	var key := "soil"
+## Classify by construction material, not by whether it is part of a house.
+static func _surface_category(label: String) -> String:
 	var lower := label.to_lower()
-	if "roof" in lower or "wall" in lower or "house" in lower or "shed" in lower:
-		key = "plaster"
-	elif "crate" in lower or "cart" in lower or "log" in lower or "trunk" in lower:
-		key = "wood"
-	elif "stone" in lower or "ramp" in lower or "step" in lower:
-		key = "stone"
+	if "brick" in lower:
+		return "brick"
+	if "tree crown" in lower or "leaf" in lower:
+		return "foliage"
+	if "woven" in lower or "hay" in lower:
+		return "fabric"
+	if "timber" in lower or "wood" in lower or "crate" in lower or "cart" in lower or "log" in lower or "trunk" in lower or "shelf" in lower or "lintel" in lower or "window" in lower:
+		return "wood"
+	if "ramp" in lower or "stone" in lower or "step" in lower or "masonry" in lower or "threshold" in lower:
+		return "stone"
+	if "pitched roof" in lower or "flat roof" in lower:
+		return "terracotta"
+	if "roof" in lower or "wall" in lower or "house" in lower or "shed" in lower or "front" in lower or "boundary" in lower or "divider" in lower or "pier" in lower:
+		return "plaster"
+	return "soil"
+
+func _surface_texture(label: String) -> Texture2D:
+	var key := _surface_category(label)
 	if material_textures.has(key):
 		return material_textures[key]
 	var noise := FastNoiseLite.new()
-	noise.seed = {"soil": 125, "plaster": 84, "wood": 27, "stone": 39}[key]
-	noise.frequency = 0.045 if key != "wood" else 0.09
+	noise.seed = int({"soil": 125, "plaster": 84, "wood": 27, "stone": 39, "brick": 57, "terracotta": 71, "foliage": 92, "fabric": 103}[key])
+	noise.frequency = 0.075 if key == "wood" or key == "fabric" else 0.042
+	noise.fractal_octaves = 4
+	noise.fractal_gain = 0.52
 	var texture := NoiseTexture2D.new()
 	texture.width = 128
 	texture.height = 128
 	texture.noise = noise
 	texture.seamless = true
 	var gradient := Gradient.new()
-	gradient.set_color(0, Color(0.72, 0.71, 0.69))
+	var dark := 0.63 if key == "wood" or key == "stone" or key == "brick" else 0.78
+	gradient.set_color(0, Color(dark, dark * 0.98, dark * 0.95))
 	gradient.set_color(1, Color(1.0, 0.99, 0.97))
+	gradient.add_point(0.5, Color(0.91, 0.90, 0.88))
 	texture.color_ramp = gradient
 	material_textures[key] = texture
 	return texture

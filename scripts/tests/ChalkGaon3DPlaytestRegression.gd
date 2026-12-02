@@ -56,10 +56,17 @@ func _run() -> void:
 		await physics_frame
 		game.cpu_strike_cooldown = 0.0
 		game.cpu_scan_cooldown = 0.0
+		game.cpu_action_hold = 0.0
 		game._cpu_inspect()
 		_check(not hidden.struck, "CPU cannot strike human chalk hidden behind physical wall")
 		wall.queue_free()
 		await physics_frame
+		game.cpu_scan_cooldown = 0.0
+		game.cpu_strike_cooldown = 0.0
+		game.cpu_action_hold = 0.20
+		game._cpu_inspect()
+		_check(not hidden.struck, "CPU cannot strike during an active physical action")
+		game.cpu_action_hold = 0.0
 		game.cpu_scan_cooldown = 0.0
 		game._cpu_inspect()
 		_check(hidden.struck, "CPU strikes same chalk once physical occlusion is removed")

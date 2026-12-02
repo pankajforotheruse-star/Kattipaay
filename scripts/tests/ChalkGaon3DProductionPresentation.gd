@@ -13,6 +13,9 @@ func _run() -> void:
 	var game := scene.instantiate()
 	root.add_child(game)
 	await process_frame
+	for pair in [["Service pitched roof", "terracotta"], ["Well timber upright", "wood"], ["Masonry well", "stone"], ["House back", "plaster"], ["LooseBrick", "brick"], ["Tree crown", "foliage"], ["Charpai woven platform", "fabric"]]:
+		_check(game._surface_category(pair[0]) == pair[1], "Correct material category: " + pair[0])
+		_check(game.material_textures.has(pair[1]), "Shared texture exists: " + pair[1])
 	var art := game.get_node_or_null("AuthoredVillageDressing") as VillageArt3D
 	_check(art != null, "Original modular village dressing loaded")
 	if art != null:

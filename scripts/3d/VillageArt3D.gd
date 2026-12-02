@@ -140,7 +140,11 @@ func _make_batched_vegetation() -> void:
 			var z := side * rng.randf_range(22.5, 24.0)
 			var position := Vector3(x, -0.02, z)
 			planted_positions.append(position)
-			batch.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), position))
+			var yaw := rng.randf_range(0.0, TAU)
+			var height := rng.randf_range(0.65, 1.5)
+			var width := rng.randf_range(0.75, 1.3)
+			var basis := Basis(Vector3.UP, yaw).scaled(Vector3(width, height, width))
+			batch.set_instance_transform(i, Transform3D(basis, position))
 		var inst := MultiMeshInstance3D.new()
 		inst.name = "PlantedVillageEdge_" + color_key
 		inst.multimesh = batch
