@@ -1,8 +1,7 @@
 # AudioManager.gd — Procedural audio for CHALK GAON: Ghost Lines
 #
-# Generates all sounds at runtime using AudioStreamGenerator — zero asset files.
-# Single AudioStreamPlayer child, ~18 KB steady-state buffer (Android budget,
-# full math in docs/android-optimization.md §Audio).
+# Generates finite PCM sound effects at runtime — zero asset files.
+# One lazily allocated AudioStreamPlayer child; no permanent generator playback.
 #
 # Sounds:
 #   - argument_start:   Rising tension tone (200→600 Hz sweep, 0.5s)
@@ -17,60 +16,33 @@
 # memory of 44.1 kHz. Frames are computed mono and mirrored to both channels.
 # Packaged audio: 0 bytes (all procedural) vs the GDD §11 ≤ 4 MB budget.
 # Peak transient (cow_moo): 0.8 s × 22050 × 8 B ≈ 141 KB.
-# Steady state: generator buffer 0.1 s × 22050 × 8 B ≈ 17.6 KB.
+# Steady state: one finite mono PCM clip, at most ~35 KB for the existing cues.
 
 extends Node
 
 # ── Audio Params ──────────────────────────────────────────────────────────────
 
-## Sample rate for generated streams. 22.05 kHz: the highest generated
-## frequency is 1200 Hz (tick), well under the 11 kHz Nyquist limit, so the
-## drop from 44.1 kHz is inaudible while halving CPU and transient memory.
-## If a future sound needs > 11 kHz content, raise the rate for that sound.
+## Preserve the original waveform generators but allocate only a finite
+## PCM clip on demand. A permanently playing AudioStreamGenerator is not
+## needed by the 3D game and can retain playback at shutdown.
 const SAMPLE_RATE := 22050
-const BUFFER_LENGTH := 0.1  # seconds of buffer
-
 var _player: AudioStreamPlayer = null
-var _generator: AudioStreamGenerator = null
-var _playback: AudioStreamGeneratorPlayback = null
-
-# ── Lifecycle ─────────────────────────────────────────────────────────────────
 
 func _exit_tree() -> void:
-    # The generator playback is not scene-tree-owned; keeping a strong
-    # reference past shutdown leaks AudioStreamGeneratorPlayback in headless CI.
-    if _player:
+    if is_instance_valid(_player):
         _player.stop()
         _player.stream = null
-    _playback = null
-    _generator = null
-
+    _player = null
 
 func _ready() -> void:
-    # Godot's headless test runner has no usable audio output, but the
-    # generator playback persists in AudioServer and leaks at shutdown.
-    # Skip generating audio in headless CI; real desktop/Android sound stays.
     if DisplayServer.get_name() == "headless":
         print("AudioManager: headless — procedural audio disabled")
-        return
-    _setup_audio()
-    print("AudioManager: ready — procedural audio initialized")
 
 func _setup_audio() -> void:
-    # Create AudioStreamGenerator
-    _generator = AudioStreamGenerator.new()
-    _generator.mix_rate = SAMPLE_RATE
-    _generator.buffer_length = BUFFER_LENGTH
-
-    # Create player
     _player = AudioStreamPlayer.new()
     _player.name = "AudioManagerPlayer"
-    _player.stream = _generator
-    _player.volume_db = -6.0  # Slightly reduced to avoid clipping
+    _player.volume_db = -6.0
     add_child(_player)
-
-    _player.play()
-    _playback = _player.get_stream_playback()
 
 # ── Public Sound Methods ──────────────────────────────────────────────────────
 
@@ -334,9 +306,22 @@ func _generate_chime_ascending() -> Array[Vector2]:
 
     return frames
 
-## Push generated frames to the audio playback buffer.
+## Play the complete waveform, rather than overflowing a 100ms buffer.
 func _push_frames(frames: Array[Vector2]) -> void:
-    if not _playback:
+    if DisplayServer.get_name() == "headless" or frames.is_empty():
         return
-    for frame in frames:
-        _playback.push_frame(frame)
+    if not is_instance_valid(_player):
+        _setup_audio()
+    var data := PackedByteArray()
+    data.resize(frames.size() * 2)
+    for i in range(frames.size()):
+        var sample := clampi(roundi((frames[i].x + frames[i].y) * 0.5 * 32767.0), -32768, 32767)
+        data.encode_s16(i * 2, sample)
+    var clip := AudioStreamWAV.new()
+    clip.format = AudioStreamWAV.FORMAT_16_BITS
+    clip.mix_rate = SAMPLE_RATE
+    clip.stereo = false
+    clip.data = data
+    _player.stop()
+    _player.stream = clip
+    _player.play()

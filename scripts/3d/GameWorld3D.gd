@@ -8,6 +8,9 @@ const SEARCH_TIME := ChalkMatchRules.SEARCH_SECONDS
 const BOT_SPEED := 4.2
 const CPU_SEARCH_SPEEDS := [3.0, 3.6, 4.2, 4.7]
 const CPU_STRIKE_DELAYS := [1.3, 0.9, 0.65, 0.45]
+# Initial calibration, seconds per mark: physical cadence never speeds up to
+# catch up to a quota. The owner-approved target ranges remain ceilings.
+const CPU_MIN_MARK_CYCLES := [0.50, 0.38, 0.30, 0.24]
 const HINT_FEEDBACK_SECONDS := 2.5
 const HUMAN_ID := ChalkMatchRules.HUMAN_ID
 const CPU_ID := ChalkMatchRules.CPU_ID
@@ -52,6 +55,7 @@ var cpu_pending_contact: Dictionary = {}
 var cpu_contact_progress := 0.0
 var cpu_contact_duration := 0.14
 var cpu_contact_prepare := 0.0
+var cpu_contact_initial_prepare := 0.0
 var cpu_contact_sneak := false
 var cpu_contact_last_sample := Vector3.ZERO
 var cpu_contact_rest := 0.0
@@ -666,16 +670,21 @@ func _start_cpu_contact_stroke(candidate: Dictionary, sneak: bool = false) -> bo
 	cpu_contact_sneak = sneak
 	cpu_contact_progress = 0.0
 	cpu_contact_last_sample = point
-	var remaining_interval := maxf(0.10, phase_left / float(maxi(1, cpu_target - drawn_cpu_count)))
-	cpu_contact_duration = clampf(minf(cpu_draw_interval, remaining_interval) * 0.48, 0.085, 0.20)
+	# No late-game catch-up acceleration. The contact phase takes a fixed share
+	# of the selected difficulty cadence regardless of remaining quota/time.
+	cpu_contact_duration = clampf(_cpu_mark_cycle() * 0.50, 0.12, 0.25)
 	var rig := _chalk_rig(CPU_ID)
 	var adjacent := is_instance_valid(rig) and rig.writing_state == "hover" and rig.contact_point.distance_to(point) <= CharacterRig3D.NEARBY_GAP
-	cpu_contact_prepare = 0.012 if adjacent else 0.16
+	cpu_contact_prepare = 0.025 if adjacent else 0.16
+	cpu_contact_initial_prepare = cpu_contact_prepare
 	if is_instance_valid(rig):
 		rig.prepare_chalk_contact(point, normal)
 	cpu_body.velocity.x = 0.0
 	cpu_body.velocity.z = 0.0
 	return true
+
+func _cpu_mark_cycle() -> float:
+	return maxf(cpu_draw_interval, float(CPU_MIN_MARK_CYCLES[match_difficulty]))
 
 func _tick_cpu_writing(delta: float) -> void:
 	if is_instance_valid(cpu_pending_stroke):
@@ -748,7 +757,8 @@ func _tick_cpu_contact(delta: float) -> void:
 		if drawn_cpu_count % 6 == 0:
 			_play_cue("play_chalk_draw", start, true)
 	cpu_contact_sneak = false
-	cpu_contact_rest = 0.0
+	# Leave a genuine lift/recovery interval, even when the target is behind.
+	cpu_contact_rest = maxf(0.035, _cpu_mark_cycle() - cpu_contact_duration - cpu_contact_initial_prepare)
 	cpu_consecutive_draw_failures = 0
 	# Leave each completed patch to physically find another location.
 	if phase == "DRAWING" and cpu_contact_patch.is_empty() and drawn_cpu_count < cpu_target:

@@ -79,6 +79,7 @@ func _run() -> void:
 		var scripted_marks := 0
 		var attempted_marks := 0
 		var attempted_strikes := 0
+		var starting_cycle: float = game._cpu_mark_cycle()
 		captured_phases.clear()
 		var profile := match_index % 3
 		var mark_interval: int = int([72, 52, 36][profile]) if not fast_smoke else 24
@@ -151,13 +152,27 @@ func _run() -> void:
 				"profile": profile,
 				"scripted_mark_attempts": attempted_marks,
 				"scripted_marks_accepted": scripted_marks,
-				"scripted_strike_attempts": attempted_strikes
+				"scripted_strike_attempts": attempted_strikes,
+				"cpu_mark_cycle_seconds": starting_cycle
 			})
 		game.queue_free()
+		await process_frame
 		await process_frame
 		if (match_index + 1) % 10 == 0 or match_index + 1 == match_count:
 			print("SCRIPTED_3D_PROGRESS difficulty=%d completed=%d/%d" % [selected_difficulty, match_index + 1, match_count])
 	var summary := MatchAnalytics3D.analyze(match_records, selected_difficulty, "scripted_benchmark")
+	var human_total := 0
+	var cpu_total := 0
+	var attempts := 0
+	var accepted := 0
+	var strikes := 0
+	for record in match_records:
+		human_total += int(record["human_marks"])
+		cpu_total += int(record["cpu_marks"])
+		attempts += int(record["scripted_mark_attempts"])
+		accepted += int(record["scripted_marks_accepted"])
+		strikes += int(record["scripted_strike_attempts"])
+	print("SCRIPTED_3D_THROUGHPUT difficulty=%d human_marks=%d cpu_marks=%d attempted_marks=%d accepted_marks=%d strike_attempts=%d" % [selected_difficulty, human_total, cpu_total, attempts, accepted, strikes])
 	var report := FileAccess.open("user://chalk_gaon_3d_scripted_balance_%d.json" % selected_difficulty, FileAccess.WRITE)
 	if report != null:
 		report.store_string(JSON.stringify({

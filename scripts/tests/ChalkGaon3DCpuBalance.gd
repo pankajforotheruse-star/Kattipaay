@@ -27,6 +27,16 @@ func _run() -> void:
 		# Deliberately test the top of each difficulty range, never a favorable random quota.
 		game.cpu_target = allowed.y
 		game.cpu_draw_interval = ChalkMatchRules.DRAW_SECONDS / float(game.cpu_target)
+		var initial_cycle: float = game._cpu_mark_cycle()
+		var original_left: float = game.phase_left
+		game.phase_left = 0.05
+		if not is_equal_approx(game._cpu_mark_cycle(), initial_cycle):
+			push_error("CPU cadence accelerates when time expires")
+			ok = false
+		game.phase_left = original_left
+		if initial_cycle < float(game.CPU_MIN_MARK_CYCLES[difficulty]):
+			push_error("CPU cadence violates physical difficulty floor")
+			ok = false
 		var start_pos: Vector3 = game.cpu_body.global_position
 		var travelled := 0.0
 		var previous := start_pos
