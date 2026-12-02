@@ -318,7 +318,13 @@ func _physics_process(delta: float) -> void:
 			cpu_body.is_on_wall() or Vector2(moved.x, moved.z).length() < intended_motion.length() * 0.75):
 		cpu_step_attempts += 1
 		if CharacterStep3D.try_step(cpu_body, intended_motion):
-			cpu_step_successes += 1
+			# The step helper moves the body after the ordinary territory check.
+			# Validate the final position too, never allowing a step across a boundary.
+			if Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):
+				cpu_step_successes += 1
+			else:
+				cpu_body.global_position = old_bot_position
+				cpu_body.velocity = Vector3.ZERO
 	if cpu_roof_anchor != Vector3.INF and cpu_body.global_position.distance_to(cpu_roof_anchor) < 1.8 and cpu_body.global_position.y > 3.0:
 		cpu_roof_visits += 1
 		cpu_total_roof_visits += 1
@@ -448,8 +454,7 @@ func _human_stroke_created(stroke: ChalkStroke3D) -> void:
 		stroke.is_sneak = true
 		sneak_uses += 1
 		# A sneak can be noticed only when CPU has unobstructed sight to the action.
-		var eye := cpu_body.global_position + Vector3(0, 1.45, 0)
-		if stroke.visible_to_eye(eye, get_world_3d().direct_space_state, 7.0, cpu_body.get_rid()):
+		if _sneak_visible_to(stroke, CPU_ID):
 			stroke.struck = true
 			stroke.visible = false
 			_penalize_nearby(stroke, saved_human_lines)
@@ -733,8 +738,7 @@ func _tick_cpu_contact(delta: float) -> void:
 	cpu_recent_positions.append(start)
 	if cpu_contact_sneak:
 		cpu_sneak_uses += 1
-		var eye := walker.global_position + Vector3(0, 1.45, 0)
-		if completed.visible_to_eye(eye, get_world_3d().direct_space_state, 7.0, walker.get_rid()):
+		if _sneak_visible_to(completed, HUMAN_ID):
 			completed.struck = true
 			completed.hide()
 			_penalize_nearby(completed, cpu_lines)
@@ -817,33 +821,44 @@ func _plan_cpu_draw_site() -> void:
 		cpu_route_index = 0
 		cpu_draw_site_replans += 1
 
+func _cpu_view_direction() -> Vector3:
+	return Vector3(-sin(cpu_view_yaw), -0.5, -cos(cpu_view_yaw)).normalized()
+
+func _sneak_visible_to(stroke: ChalkStroke3D, viewer: int) -> bool:
+	# Both parties share eye height, distance, field of view and real occlusion.
+	var actor := walker if viewer == HUMAN_ID else cpu_body
+	var view := -camera.global_basis.z if viewer == HUMAN_ID else _cpu_view_direction()
+	var eye := actor.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
+	return stroke.visible_to_eye(eye, get_world_3d().direct_space_state, ChalkMatchRules.DISCOVERY_DISTANCE_METRES, actor.get_rid(), view, ChalkMatchRules.VIEW_MIN_DOT)
+
 func _cpu_inspect() -> void:
 	if phase != "SEARCHING" or searcher != CPU_ID or argument_delay > 0.0:
 		return
-	if cpu_strike_cooldown > 0.0 or cpu_scan_cooldown > 0.0:
+	if cpu_strike_cooldown > 0.0 or cpu_scan_cooldown > 0.0 or cpu_action_hold > 0.0:
 		return
 	cpu_scan_cooldown = 0.15
 	_inspect_nearby_public_cover()
-	# CPU never chooses a waypoint from the player's hidden stroke coordinates.
-	# It only looks for actually visible strokes at its current physical eye.
+	# Opening cover is a distinct physical action, not an instant strike.
+	if cpu_action_hold > 0.0:
+		return
 	var eye := cpu_body.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
-	var view := Vector3(-sin(cpu_view_yaw), -0.5, -cos(cpu_view_yaw)).normalized()
-	for stroke in human_mark_index.nearby(saved_human_lines, eye, cpu_inspection_radius):
-		if is_instance_valid(stroke) and ChalkMatchRules.can_strike(stroke.owner_id, CPU_ID, phase, stroke.struck) and stroke.visible_to_eye(eye, get_world_3d().direct_space_state, cpu_inspection_radius, cpu_body.get_rid(), view):
-			stroke.struck = true
-			stroke.discovered = true
-			stroke.visible = false
-			message = "CPU struck one of your lines"
-			_actor_pose(CPU_ID, "strike")
-			cpu_action_hold = 0.20
-			var robot := _chalk_rig(CPU_ID)
-			if is_instance_valid(robot):
-				robot.focus_on(stroke.to_global(stroke.local_center), 0.35)
-			cpu_inspection_count += 1
-			cpu_total_inspections += 1
-			_play_cue("play_line_strike")
-			cpu_strike_cooldown = cpu_strike_delay
-			break
+	var target := ChalkStroke3D.select_visible_target(human_mark_index.nearby(saved_human_lines, eye, cpu_inspection_radius), CPU_ID, phase, eye, get_world_3d().direct_space_state, _cpu_view_direction(), cpu_body.get_rid(), cpu_inspection_radius)
+	if target.is_empty():
+		return
+	var stroke := target["stroke"] as ChalkStroke3D
+	stroke.struck = true
+	stroke.discovered = true
+	stroke.hide()
+	message = "CPU struck one of your lines"
+	_actor_pose(CPU_ID, "strike")
+	cpu_action_hold = 0.20
+	var robot := _chalk_rig(CPU_ID)
+	if is_instance_valid(robot):
+		robot.focus_on(target["point"], 0.35)
+	cpu_inspection_count += 1
+	cpu_total_inspections += 1
+	_play_cue("play_line_strike")
+	cpu_strike_cooldown = cpu_strike_delay
 
 func _human_strike_visible() -> void:
 	if phase != "SEARCHING" or searcher != HUMAN_ID:
@@ -2066,18 +2081,7 @@ func _make_strike_prompt() -> void:
 
 func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
-	var forward := -camera.global_transform.basis.z
-	var best: Dictionary = {}
-	var best_score := -INF
-	for stroke in lines:
-		if not is_instance_valid(stroke) or not ChalkMatchRules.can_strike(stroke.owner_id, HUMAN_ID, "SEARCHING", stroke.struck):
-			continue
-		var sample := stroke.best_visible_sample(eye, get_world_3d().direct_space_state, forward, walker.get_rid(), ChalkMatchRules.DISCOVERY_DISTANCE_METRES, ChalkMatchRules.VIEW_MIN_DOT, camera)
-		if not sample.is_empty() and float(sample["score"]) > best_score:
-			best_score = float(sample["score"])
-			best = sample
-			best["stroke"] = stroke
-	return best
+	return ChalkStroke3D.select_visible_target(lines, HUMAN_ID, "SEARCHING", eye, get_world_3d().direct_space_state, -camera.global_basis.z, walker.get_rid(), ChalkMatchRules.DISCOVERY_DISTANCE_METRES, camera)
 
 func _desired_horizontal_motion(move: Vector3, speed: float, delta: float) -> Vector3:
 	if phase != "SEARCHING" or searcher != CPU_ID or drawing_mode:

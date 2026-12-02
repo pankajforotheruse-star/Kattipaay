@@ -53,6 +53,30 @@ func _run() -> void:
 	cover.position = Vector3(6, 0.6, 0)
 	await physics_frame
 	_check(under_cover.visible_to_eye(Vector3(3.0, 1.6, 2.0), physics, 8.0), "Moving physical cover exposes hidden chalk")
+	# Target selection must work identically for opposing owners, reject
+	# occluded samples, and not depend on registry order.
+	partial.owner_id = ChalkMatchRules.HUMAN_ID
+	hidden.owner_id = ChalkMatchRules.HUMAN_ID
+	var eye := Vector3(-3.0, 1.5, 0)
+	var forward := Vector3(1.0, -0.8, 0).normalized()
+	var candidates: Array[ChalkStroke3D] = [hidden, partial]
+	var selected := ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.CPU_ID, "SEARCHING", eye, physics, forward, RID())
+	_check(selected.get("stroke") == partial, "CPU selects actual exposed segment, not occluded registry entry")
+	if not selected.is_empty():
+		_check((selected["point"] as Vector3).x < 0.0, "CPU focuses exposed point rather than hidden center")
+	candidates.reverse()
+	var reversed := ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.CPU_ID, "SEARCHING", eye, physics, forward, RID())
+	_check(reversed.get("stroke") == partial, "Target selection does not prefer first registry entry")
+	partial.owner_id = ChalkMatchRules.CPU_ID
+	hidden.owner_id = ChalkMatchRules.CPU_ID
+	var human_selected := ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.HUMAN_ID, "SEARCHING", eye, physics, forward, RID())
+	_check(human_selected.get("stroke") == partial, "Both owners use identical physical targeting rules")
+	_check(ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.HUMAN_ID, "SEARCHING", eye, physics, -forward, RID()).is_empty(), "Marks behind view are not targetable")
+	_check(ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.HUMAN_ID, "DRAWING", eye, physics, forward, RID()).is_empty(), "No strikes in drawing phase")
+	_check(ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.HUMAN_ID, "SEARCHING", Vector3(-8.0, 1.5, 0), physics, forward, RID()).is_empty(), "Shared physical range rejects distant marks")
+	partial.struck = true
+	_check(ChalkStroke3D.select_visible_target(candidates, ChalkMatchRules.HUMAN_ID, "SEARCHING", eye, physics, forward, RID()).is_empty(), "Struck mark cannot be selected twice")
+	partial.struck = false
 	var many: Array[ChalkStroke3D] = []
 	for i in range(300):
 		var stroke := ChalkStroke3D.new()

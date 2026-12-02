@@ -210,3 +210,18 @@ func best_visible_sample(eye: Vector3, physics: PhysicsDirectSpaceState3D, view_
 				best_score = score
 				best = {"point": point, "score": score}
 	return best
+
+## Shared physical targeting. Camera projection is a human input adapter,
+## not a second range or line-of-sight rule. AI ranks only visible samples.
+static func select_visible_target(lines: Array[ChalkStroke3D], viewer: int, phase: String, eye: Vector3, physics: PhysicsDirectSpaceState3D, forward: Vector3, viewer_rid: RID, distance: float = ChalkMatchRules.DISCOVERY_DISTANCE_METRES, aim_camera: Camera3D = null) -> Dictionary:
+	var best: Dictionary = {}
+	var best_score := -INF
+	for stroke in lines:
+		if not is_instance_valid(stroke) or not ChalkMatchRules.can_strike(stroke.owner_id, viewer, phase, stroke.struck):
+			continue
+		var sample := stroke.best_visible_sample(eye, physics, forward, viewer_rid, distance, ChalkMatchRules.VIEW_MIN_DOT, aim_camera)
+		if not sample.is_empty() and float(sample["score"]) > best_score:
+			best_score = float(sample["score"])
+			best = sample
+			best["stroke"] = stroke
+	return best
