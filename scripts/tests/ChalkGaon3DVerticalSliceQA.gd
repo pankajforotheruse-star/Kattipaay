@@ -52,6 +52,11 @@ func _run() -> void:
 			await process_frame
 		_check(game.navigation_ready and game.waiting_for_ready and game.readiness_panel.visible, "Navigation and readiness panel")
 		_check(game.camera.current, "Current 3D camera exists")
+		_check(game.camera.global_transform.is_finite(), "Camera transform is finite")
+		_check(game._camera_should_use_eye(0.9, false), "Near obstruction switches to eye view")
+		_check(game._camera_should_use_eye(1.25, true), "Eye view persists in hysteresis band")
+		_check(not game._camera_should_use_eye(1.25, false), "Third-person view persists in hysteresis band")
+		_check(not game._camera_should_use_eye(1.6, true), "Clearance restores third-person view")
 		var before: float = game.phase_left
 		await create_timer(0.25).timeout
 		_check(is_equal_approx(game.phase_left, before) and game.drawn_cpu_count == 0, "Readiness stops both timer and CPU placement")

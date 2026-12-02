@@ -22,6 +22,9 @@ jobs:
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri
       - name: Import assets
         run: ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import
+      # Virtual display runners have no physical ALSA device. Keep the error gate
+      # strict; use the supported dummy backend for graphics-only QA.
+      # Audio playback remains a separate hardware acceptance requirement.
       - name: Render both published production characters
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -30,7 +33,7 @@ jobs:
           test -s assets/3d/production/human.glb
           test -s assets/3d/production/robot.glb
           for role in Human Robot; do
-            timeout 180s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/ChalkGaon3DProduction${role}QA.gd" --log-file "3d-production-rendered-${role}.log"
+            timeout 180s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/ChalkGaon3DProduction${role}QA.gd" --log-file "3d-production-rendered-${role}.log"
             grep -q "CHALK_GAON_3D_PRODUCTION_${role^^}_QA: PASS" "3d-production-rendered-${role}.log"
             if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' "3d-production-rendered-${role}.log"; then exit 1; fi
           done
@@ -39,7 +42,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
-          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DVerticalSliceQA.gd --log-file 3d-rendered.log
+          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DVerticalSliceQA.gd --log-file 3d-rendered.log
           grep -q 'CHALK_GAON_3D_VERTICAL_SLICE: PASS' 3d-rendered.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-rendered.log; then exit 1; fi
       - name: Render human pen-grip writing, adjacent strokes and robot carry
@@ -47,7 +50,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
-          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file 3d-rendered-writing.log
+          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file 3d-rendered-writing.log
           grep -q 'CHALK_GAON_3D_WRITING_QA: PASS' 3d-rendered-writing.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-rendered-writing.log; then exit 1; fi
       - name: Render physical corner, cover and reticle acceptance
@@ -55,7 +58,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
-          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DRemainingInteractionQA.gd --log-file 3d-rendered-interaction.log
+          timeout 240s xvfb-run -a -s '-screen 0 1280x720x24' ./Godot_v4.4-stable_linux.x86_64 --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DRemainingInteractionQA.gd --log-file 3d-rendered-interaction.log
           grep -q 'CHALK_GAON_3D_REMAINING_INTERACTION_QA: PASS' 3d-rendered-interaction.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-rendered-interaction.log; then exit 1; fi
       - uses: actions/upload-artifact@v4

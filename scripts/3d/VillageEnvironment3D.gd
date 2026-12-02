@@ -6,6 +6,9 @@ const GROUND_COLOR := Color(0.58, 0.45, 0.32)
 var walker: CharacterBody3D
 var camera: Camera3D
 var camera_fallback := false
+var camera_follow_distance := 0.0
+const CAMERA_HIDE_DISTANCE := 1.10
+const CAMERA_SHOW_DISTANCE := 1.45
 var camera_collision_shape := SphereShape3D.new()
 var yaw := 0.0
 var pitch := -0.14
@@ -475,13 +478,18 @@ func _update_player_camera(delta: float, snap: bool = false) -> void:
 	var target := walker.global_position + Vector3.UP * camera_eye_height
 	var forward := Vector3(-sin(camera_yaw), 0.0, -cos(camera_yaw))
 	var offset := -forward * 4.3 * cos(camera_pitch) + Vector3.UP * (1.1 - sin(camera_pitch) * 3.1)
+	# Sweep along the current viewing ray. Interpolating world positions can
+	# cut across corners when yaw changes, or swing through the avatar.
 	var desired := _safe_camera_position(target, target + offset)
-	var candidate := desired
-	# Pull in immediately; smooth the unobstructed recovery outward.
-	if not snap and camera.global_position.distance_to(desired) < 12.0 and camera.global_position.distance_to(target) <= desired.distance_to(target):
-		candidate = camera.global_position.lerp(desired, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
-	candidate = _safe_camera_position(target, candidate)
-	camera_fallback = candidate.distance_to(target) < 0.85
+	var clear_distance := desired.distance_to(target)
+	if snap or clear_distance < camera_follow_distance:
+		camera_follow_distance = clear_distance
+	else:
+		camera_follow_distance = lerpf(camera_follow_distance, clear_distance, 1.0 - exp(-CAMERA_FOLLOW_RATE * delta))
+	var candidate := _safe_camera_position(target, target + offset.normalized() * camera_follow_distance)
+	camera_follow_distance = candidate.distance_to(target)
+	# Hysteresis prevents rapid first/third-person flickering at corners.
+	camera_fallback = _camera_should_use_eye(camera_follow_distance, camera_fallback)
 	var avatar := walker.get_node_or_null("HumanAvatar") as Node3D
 	if avatar != null:
 		avatar.visible = not camera_fallback
@@ -493,6 +501,9 @@ func _update_player_camera(delta: float, snap: bool = false) -> void:
 		camera.global_position = candidate
 		camera.look_at(target + forward * 2.0 + Vector3.UP * sin(camera_pitch) * 2.8)
 
+
+static func _camera_should_use_eye(distance: float, was_eye: bool) -> bool:
+	return distance < (CAMERA_SHOW_DISTANCE if was_eye else CAMERA_HIDE_DISTANCE)
 
 func _safe_camera_position(target: Vector3, desired: Vector3) -> Vector3:
 	var motion := desired - target
