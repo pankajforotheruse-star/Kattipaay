@@ -16,6 +16,8 @@ var carry_anchor := Vector3.ZERO
 var finger_contact_error := INF
 var mesh_count := 0
 var installed := false
+# Preserve animation-owned local rotations separately from procedural overrides.
+var native_rotations: Dictionary = {}
 
 func install() -> bool:
 	var path := _asset_path()
@@ -116,7 +118,11 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 	_play(clip)
 	player.speed_scale = clampf(speed / _native_stride_speed(), 0.65, 1.65) if clip == "walk" else 1.0
 	position.y = base_y + proxy_root.position.y if procedural_legs else base_y
-	# Begin each evaluation from the native pose, not last frame's IK result.
+	# Restore only channels touched by our IK before evaluating the next clip.
+	# Untracked animation channels must not accumulate procedural rotations.
+	for index in native_rotations:
+		skeleton.set_bone_pose_rotation(int(index), native_rotations[index])
+	native_rotations.clear()
 	player.advance(delta)
 	if procedural_legs:
 		_align("spine","head",torso.global_basis.y)
@@ -153,15 +159,51 @@ func _bone(key: String) -> Transform3D:
 	return skeleton.get_bone_global_pose(int(bones[key]))
 
 func _align(key: String, child: String, world_direction: Vector3) -> void:
+	# Solve in the parent's coordinate system, and change rotation ONLY.
+	# Multiplying a global bone basis by a rotation and decomposing it back
+	# into local TRS introduces shear under non-uniform inherited scale.
+	# This applies to both the human and the aliased robot skeleton.
+	if not world_direction.is_finite():
+		push_error("3D pose: non-finite target direction for " + key)
+		return
 	if world_direction.length_squared() < 0.001:
 		return
-	var pose := _bone(key)
-	var from := (_bone(child).origin - pose.origin).normalized()
-	var to := (skeleton.global_basis.inverse() * world_direction).normalized()
-	if from.length_squared() < 0.001 or to.length_squared() < 0.001:
+	var index := int(bones[key])
+	var parent_index := skeleton.get_bone_parent(index)
+	var parent_basis := Basis.IDENTITY
+	if parent_index >= 0:
+		parent_basis = skeleton.get_bone_global_pose(parent_index).basis
+	var world_parent := skeleton.global_basis * parent_basis
+	if not parent_basis.is_finite() or not world_parent.is_finite() or parent_basis.determinant() == 0.0 or world_parent.determinant() == 0.0:
+		push_error("3D pose: singular or non-finite parent basis for " + key)
 		return
-	pose.basis = Basis(Quaternion(from,to)) * pose.basis
-	skeleton.set_bone_global_pose(int(bones[key]),pose)
+	var current_offset := _bone(child).origin - _bone(key).origin
+	var from := parent_basis.inverse() * current_offset
+	var to := world_parent.inverse() * world_direction
+	if not from.is_finite() or not to.is_finite():
+		push_error("3D pose: non-finite local directions for " + key)
+		return
+	if from.length_squared() < 0.00000001 or to.length_squared() < 0.00000001:
+		return
+	from = from.normalized()
+	to = to.normalized()
+	var current := skeleton.get_bone_pose_rotation(index)
+	if not current.is_finite() or not current.is_normalized():
+		push_error("3D pose: invalid native local quaternion for " + key)
+		return
+	var correction := Quaternion(from, to)
+	# Opposite vectors have infinitely many valid rotation axes; choose
+	# a deterministic perpendicular axis instead of relying on the importer.
+	if from.dot(to) < -0.99999:
+		var reference := Vector3.RIGHT if absf(from.x) < 0.8 else Vector3.UP
+		correction = Quaternion(from.cross(reference).normalized(), PI)
+	var result := (correction * current).normalized()
+	if not result.is_finite() or not result.is_normalized():
+		push_error("3D pose: invalid solved local quaternion for " + key)
+		return
+	if not native_rotations.has(index):
+		native_rotations[index] = current
+	skeleton.set_bone_pose_rotation(index, result)
 
 func _solve_grip(wrist: Node3D, proxy_elbow: Node3D) -> void:
 	var shoulder := _bone("rightarm").origin

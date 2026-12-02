@@ -47,6 +47,7 @@ func _run() -> void:
 	rig.set_carrying_chalk(true)
 	for i in range(40):
 		await process_frame
+		_check_finite_pose(human)
 	_check(human.carry_grip_error < 0.005, "Visible chalk is attached to the actual imported carry hand")
 	var hand_world := human.skeleton.to_global(human.skeleton.get_bone_global_pose(int(human.bones["righthand"])).origin)
 	_check(rig.chalk_tool.global_position.distance_to(hand_world) < 0.18, "Carry chalk remains within actual hand length")
@@ -58,6 +59,7 @@ func _run() -> void:
 	rig.set_chalk_contact(Vector3(0.15,1.10,-0.45),Vector3.BACK)
 	for i in range(40):
 		await process_frame
+		_check_finite_pose(human)
 	_check(rig.contact_error < 0.045, "Authoritative chalk tip remains on physical sample")
 	_check(human.grip_error < 0.12, "Actual imported wrist reaches writing grip")
 	print("PRODUCTION_HUMAN_WRITE_WRIST_ERROR_M=",human.grip_error," FINGER_ERROR_M=",human.finger_contact_error)
@@ -68,6 +70,7 @@ func _run() -> void:
 	actor.velocity = Vector3(2,0,0)
 	for i in range(20):
 		await process_frame
+		_check_finite_pose(human)
 	_check(not rig.contact_active and rig.writing_state == "carry","Relocation cancels real writing pose")
 	for issue in problems:
 		push_error("PRODUCTION HUMAN: "+issue)
@@ -77,3 +80,12 @@ func _run() -> void:
 func _check(ok: bool, description: String) -> void:
 	if not ok:
 		problems.append(description)
+
+func _check_finite_pose(model: ProductionHuman3D) -> void:
+	# Check every evaluated frame, including bones not driven by IK.
+	for index in range(model.skeleton.get_bone_count()):
+		var rotation := model.skeleton.get_bone_pose_rotation(index)
+		var transform := model.skeleton.get_bone_global_pose(index)
+		var label := str(model.skeleton.get_bone_name(index))
+		_check(rotation.is_finite() and rotation.is_normalized(), "Invalid local quaternion: " + label)
+		_check(transform.is_finite() and transform.basis.determinant() != 0.0, "Invalid global bone transform: " + label)
