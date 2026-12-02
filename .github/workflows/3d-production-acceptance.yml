@@ -1,0 +1,53 @@
+name: 3D Production Acceptance (strict release gate)
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['scripts/3d/**', 'scripts/tests/ChalkGaon3D*.gd', 'shaders/**', 'assets/3d/**', '.github/workflows/3d-production-acceptance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full-clock-rendered:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Godot and software display
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          unzip -q Godot_v4.4-stable_linux.x86_64.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri
+      - name: Capture unfiltered import diagnostics
+        run: |
+          set -euo pipefail
+          ./Godot_v4.4-stable_linux.x86_64 --headless --path . --import --log-file release-import.log
+      - name: Full-clock rendered Normal match with per-frame skeletal validation
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          timeout 1800s xvfb-run -a -s '-screen 0 960x540x24' ./Godot_v4.4-stable_linux.x86_64 --audio-driver Dummy --rendering-method gl_compatibility --resolution 960x540 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DScriptedMatchBatch.gd --log-file release-full-clock.log -- --rounds=1 --difficulty=1 --rendered-acceptance
+          grep -q 'CHALK_GAON_3D_FULL_CLOCK_RENDERED: PASS' release-full-clock.log
+      - name: Strict diagnostics gate (includes import errors and leaks)
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s release-import.log
+          test -s release-full-clock.log
+          if grep -Ein 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use|RID allocations.*leaked' release-import.log release-full-clock.log; then
+            echo 'Release gate failed: unresolved engine diagnostics'
+            exit 1
+          fi
+      - name: Preserve evidence even when release gate fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 3d-production-full-clock-evidence
+          path: |
+            release-*.log
+            3d-full-clock-frames/
+          if-no-files-found: warn

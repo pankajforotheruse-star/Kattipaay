@@ -46,7 +46,7 @@ jobs:
             --script res://scripts/tests/ChalkGaon3DScriptedMatchBatch.gd \
             --log-file scripted-difficulty-${DIFFICULTY}.log -- --rounds="${ROUNDS}" --difficulty="${DIFFICULTY}"
           grep -q 'CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS' scripted-difficulty-${DIFFICULTY}.log
-          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' scripted-difficulty-${DIFFICULTY}.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' scripted-difficulty-${DIFFICULTY}.log; then exit 1; fi
       - name: Collect local balance JSON
         if: always()
         run: |

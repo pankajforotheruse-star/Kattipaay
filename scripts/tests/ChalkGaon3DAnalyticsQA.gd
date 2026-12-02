@@ -34,6 +34,9 @@ func _run() -> void:
 	_check(float(perf["frame_p50_ms"]) == 12.0, "Median frame time")
 	_check(float(perf["frame_p99_ms"]) == 38.0, "P99 frame time")
 	_check(float(perf["peak_static_mb"]) > 70.0, "Peak memory conversion")
+	qa.add_measurement(650.0, 125.0, 75000000.0)
+	var stalled := qa.summary()
+	_check(int(stalled["frame_over_200ms"]) == 1 and float(stalled["max_frame_ms"]) == 650.0, "Long stalls remain visible beyond histogram cap")
 	_check(qa.export_report(), "Export QA CSV and JSON")
 	if faults.is_empty():
 		print("CHALK_GAON_3D_ANALYTICS_QA: PASS (statistics/percentiles/export; synthetic fixtures)")

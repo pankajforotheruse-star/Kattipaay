@@ -8,6 +8,9 @@ var match_records: Array[Dictionary] = []
 var match_count := 1
 var selected_difficulty := 0
 var fast_smoke := false
+var rendered_acceptance := false
+var checked_frames := 0
+var captured_phases: Dictionary = {}
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -20,6 +23,15 @@ func _run() -> void:
 			selected_difficulty = clampi(int(argument.trim_prefix("--difficulty=")), 0, 3)
 		elif argument == "--fast":
 			fast_smoke = true
+		elif argument == "--rendered-acceptance":
+			rendered_acceptance = true
+	if rendered_acceptance:
+		if DisplayServer.get_name() == "headless" or fast_smoke:
+			push_error("Rendered acceptance requires graphics and full clocks")
+			quit(1)
+			return
+		root.size = Vector2i(960, 540)
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-full-clock-frames"))
 	var draw_seconds := 3.0 if fast_smoke else 40.0
 	var meeting_seconds := 0.4 if fast_smoke else 15.0
 	var search_seconds := 2.0 if fast_smoke else 30.0
@@ -29,7 +41,7 @@ func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/solo_search_phase_seconds", search_seconds)
 	ProjectSettings.set_setting("chalk_gaon/solo_winner_hold_seconds", 0.5)
 	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)
-	ProjectSettings.set_setting("chalk_gaon/3d_benchmark_no_decor", true)
+	ProjectSettings.set_setting("chalk_gaon/3d_benchmark_no_decor", not rendered_acceptance)
 	ProjectSettings.set_setting("chalk_gaon/3d_session_kind", "scripted_benchmark")
 	var state := root.get_node_or_null("GameState")
 	if state == null:
@@ -38,23 +50,36 @@ func _run() -> void:
 		return
 	for match_index in range(match_count):
 		state.set("cpu_difficulty", selected_difficulty)
+		var seed := 290001 + selected_difficulty * 10000 + match_index
+		# Seed before _ready(), including initial CPU target and navigation.
+		ProjectSettings.set_setting("chalk_gaon/3d_match_seed", seed)
 		var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 		var game := scene.instantiate()
 		root.add_child(game)
 		game.result_scene_exit_enabled = false
 		await physics_frame
 		await process_frame
-		var seed := 290001 + selected_difficulty * 10000 + match_index
-		game.rng.seed = seed
-		game.match_seed = seed
-		var range_min: int = [50, 65, 85, 110][selected_difficulty]
-		var range_max: int = [100, 120, 150, 180][selected_difficulty]
-		game.cpu_target = game.rng.randi_range(range_min, range_max)
-		game.cpu_draw_interval = draw_seconds / float(game.cpu_target)
+		if rendered_acceptance:
+			for i in range(120):
+				if game.navigation_ready:
+					break
+				await process_frame
+			if game.waiting_for_ready:
+				game._start_ready_match()
+			if game.waiting_for_ready:
+				push_error("Rendered acceptance could not start match")
+				quit(1)
+				return
+		var allowed := ChalkMatchRules.cpu_target_range(selected_difficulty)
+		if game.match_seed != seed or not (allowed.x <= game.cpu_target and game.cpu_target <= allowed.y):
+			failures.append("Initial match seed or target is invalid")
 		var frame := 0
 		var last_mark_frame := -100
 		var last_strike_frame := -100
 		var scripted_marks := 0
+		var attempted_marks := 0
+		var attempted_strikes := 0
+		captured_phases.clear()
 		var profile := match_index % 3
 		var mark_interval: int = int([72, 52, 36][profile]) if not fast_smoke else 24
 		var frame_limit := int((draw_seconds + meeting_seconds + search_seconds * 2.0 + 5.0) * 60.0)
@@ -66,6 +91,7 @@ func _run() -> void:
 				game.mobile_move = Vector2.ZERO if since_mark >= mark_interval - 20 else _movement(frame, profile)
 				if since_mark >= mark_interval:
 					last_mark_frame = frame
+					attempted_marks += 1
 					if _scripted_surface_mark(game, scripted_marks):
 						scripted_marks += 1
 			elif game.phase == "MEETING":
@@ -77,10 +103,30 @@ func _run() -> void:
 					if frame - last_strike_frame >= 15:
 						game.find_interact_requested = true
 						last_strike_frame = frame
+						attempted_strikes += 1
 				else:
 					game.mobile_move = Vector2.ZERO
 			await process_frame
+			if rendered_acceptance:
+				if not _validate_rendered_frame(game):
+					failures.append("Invalid rendered transform at frame %d phase %s" % [frame, game.phase])
+					break
+				var phase_key := str(game.phase) + ("_%d" % game.search_number if game.phase == "SEARCHING" else "")
+				if not captured_phases.has(phase_key):
+					captured_phases[phase_key] = true
+					await RenderingServer.frame_post_draw
+					var image := root.get_texture().get_image()
+					if image == null or image.is_empty() or image.save_png("res://3d-full-clock-frames/%d_%s.png" % [match_index, phase_key]) != OK:
+						failures.append("Unable to capture " + phase_key)
 		game.mobile_move = Vector2.ZERO
+		if rendered_acceptance:
+			for required in ["DRAWING", "MEETING", "COIN_RESULT", "SEARCHING_1", "SEARCHING_2", "RESULT"]:
+				if not captured_phases.has(required):
+					failures.append("Rendered phase missing: " + required)
+			if game.phase == "RESULT" and (not game.result_panel.visible or game.phase_hud.visible or game.action_panel.visible or game.aiming_reticle.visible):
+				failures.append("Results overlay retains gameplay HUD")
+			if attempted_marks == 0 or scripted_marks == 0:
+				failures.append("Full-clock scenario did not exercise human chalk")
 		if game.phase != "RESULT":
 			failures.append("Difficulty %d match %d timed out in phase %s" % [selected_difficulty, match_index, game.phase])
 		else:
@@ -102,7 +148,10 @@ func _run() -> void:
 				"human_survivors": metrics["human_survivors"],
 				"cpu_survivors": metrics["cpu_survivors"],
 				"seed": seed,
-				"profile": profile
+				"profile": profile,
+				"scripted_mark_attempts": attempted_marks,
+				"scripted_marks_accepted": scripted_marks,
+				"scripted_strike_attempts": attempted_strikes
 			})
 		game.queue_free()
 		await process_frame
@@ -113,7 +162,7 @@ func _run() -> void:
 	if report != null:
 		report.store_string(JSON.stringify({
 			"study": "scripted_physical_3d_matches_not_human_playtests",
-			"full_clock": not fast_smoke, "summary": summary, "matches": match_records
+			"full_clock": not fast_smoke, "rendered_acceptance": rendered_acceptance, "checked_frames": checked_frames, "summary": summary, "matches": match_records
 		}, "  "))
 		report.close()
 	print("SCRIPTED_3D_BALANCE difficulty=%d matches=%d human_wins=%d cpu_wins=%d draws=%d mean_search_cells=%.2f mean_cpu_inspections=%.2f mean_draw_shortfall=%.2f" % [
@@ -121,6 +170,8 @@ func _run() -> void:
 		summary["cpu_wins"], summary["draws"], summary["mean_cpu_search_cells"],
 		summary["mean_cpu_inspections"], summary["mean_cpu_draw_shortfall"]])
 	if failures.is_empty() and int(summary["matches"]) == match_count:
+		if rendered_acceptance:
+			print("CHALK_GAON_3D_FULL_CLOCK_RENDERED: PASS checked_frames=%d" % checked_frames)
 		print("CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS")
 		quit(0)
 	else:
@@ -166,3 +217,21 @@ func _scripted_surface_mark(game: Node3D, mark_index: int) -> bool:
 	stroke.add_surface_point(second_hit["position"], second_hit["normal"])
 	game._human_stroke_created(stroke)
 	return true
+
+func _validate_rendered_frame(game: Node3D) -> bool:
+	checked_frames += 1
+	for actor in [game.walker, game.cpu_body]:
+		if not actor.global_transform.is_finite() or not actor.velocity.is_finite():
+			return false
+		var rig := actor.get_node_or_null("HumanAvatar" if actor == game.walker else "CpuAvatar") as CharacterRig3D
+		if rig == null:
+			return false
+		var model: ProductionHuman3D = rig.production_human if actor == game.walker else rig.production_robot
+		if model == null or not model.installed or not model.global_transform.is_finite():
+			return false
+		for i in range(model.skeleton.get_bone_count()):
+			var pose := model.skeleton.get_bone_global_pose(i)
+			var rotation := model.skeleton.get_bone_pose_rotation(i)
+			if not pose.is_finite() or absf(pose.basis.determinant()) < 0.000000000001 or not rotation.is_finite() or not rotation.is_normalized():
+				return false
+	return game.camera.global_transform.is_finite()

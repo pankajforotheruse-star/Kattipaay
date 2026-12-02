@@ -10,6 +10,8 @@ var samples: Array[Dictionary] = []
 var peak_static_bytes := 0.0
 var frame_histogram := PackedInt32Array()
 var frame_sample_count := 0
+var frame_over_200ms := 0
+var max_frame_ms := 0.0
 var display_label: Label
 
 func _ready() -> void:
@@ -61,6 +63,9 @@ func add_measurement(frame_ms: float, draw_calls: float, memory_bytes: float, ph
 func _record_frame_delta(frame_ms: float) -> void:
 	if frame_histogram.is_empty():
 		frame_histogram.resize(401)
+	max_frame_ms = maxf(max_frame_ms, frame_ms)
+	if frame_ms > 200.0:
+		frame_over_200ms += 1
 	var bucket := clampi(roundi(frame_ms * 2.0), 0, 400)
 	frame_histogram[bucket] += 1
 	frame_sample_count += 1
@@ -94,6 +99,9 @@ func summary() -> Dictionary:
 		"frame_p95_ms": _frame_percentile(0.95),
 		"frame_p99_ms": _frame_percentile(0.99),
 		"frame_sample_count": frame_sample_count,
+		"frame_over_200ms": frame_over_200ms,
+		"max_frame_ms": max_frame_ms,
+		"percentile_upper_bucket_ms": 200.0,
 		"frame_percentile_source": "per_frame_delta_0.5ms_histogram",
 		"mean_draw_calls": draw_sum / float(maxi(count, 1)),
 		"mean_physics_ms": physics_sum / float(maxi(count, 1)),
