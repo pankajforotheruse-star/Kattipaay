@@ -135,6 +135,12 @@ var phase_hud_label: Label
 var phase_progress: ProgressBar
 var aiming_reticle: Label
 var interaction_hint: Label
+var action_panel: Panel
+var hud_context := ""
+var hud_context_left := 0.0
+var hud_last_message := ""
+var hud_message_left := 0.0
+const HUD_CONTEXT_SECONDS := 4.0
 var human_reveal_scan_cooldown := 0.0
 var human_follow_path := PackedVector3Array()
 var human_follow_index := 0
@@ -182,7 +188,6 @@ func _ready() -> void:
 	_make_physical_coin()
 	_make_result_visual()
 	_make_phase_hud()
-	_make_territory_signs()
 	_make_strike_prompt()
 	_make_pause_menu()
 	# Delay ground graph sampling until the physics bodies are registered.
@@ -339,6 +344,7 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	if waiting_for_ready:
+		_update_hud()
 		return
 	if match_paused:
 		draw_controller.enabled = false
@@ -356,11 +362,11 @@ func _process(delta: float) -> void:
 	if practice_active:
 		_tick_guided_practice()
 		hint_feedback_left = maxf(0.0, hint_feedback_left - delta)
-		_update_hud()
+		_update_hud(delta)
 		return
 	if phase == "RESULT":
 		result_hold_left -= delta
-		_update_hud()
+		_update_hud(delta)
 		return
 	if phase_banner_seconds > 0.0:
 		phase_banner_seconds = maxf(0.0, phase_banner_seconds - delta)
@@ -369,13 +375,13 @@ func _process(delta: float) -> void:
 			phase_transition_tint.visible = phase_banner_seconds > 0.0
 		if phase_banner_seconds <= 0.0 and phase_banner != null:
 			phase_banner.hide()
-		_update_hud()
+		_update_hud(delta)
 		return
 	phase_left -= delta
 	if phase == "COIN_RESULT":
 		if phase_left <= 0.0:
 			_advance_phase()
-		_update_hud()
+		_update_hud(delta)
 		return
 	if phase != "MEETING" and phase_left <= 5.0 and not five_second_warned:
 		five_second_warned = true
@@ -418,7 +424,7 @@ func _process(delta: float) -> void:
 		_check_search_completion()
 	if phase_left <= 0.0:
 		_advance_phase()
-	_update_hud()
+	_update_hud(delta)
 
 func _human_stroke_created(stroke: ChalkStroke3D) -> void:
 	if practice_active:
@@ -1007,25 +1013,49 @@ func _finish_match() -> void:
 	if performance_qa != null and performance_qa.enabled:
 		performance_qa.export_report()
 
-func _update_hud() -> void:
+func _update_hud(delta: float = 0.0) -> void:
 	if info == null:
 		return
 	var status := ("PRACTICE — UNTIMED" if practice_active else ("SEARCH %d/2 — %s" % [search_number, "YOU SEARCH" if searcher == HUMAN_ID else "YOU DEFEND"] if phase == "SEARCHING" else phase.replace("_", " "))) + (" • PAUSED" if match_paused else "")
 	var clock := "%02d:%02d" % [floori(maxf(0.0, phase_left) / 60.0), int(maxf(0.0, phase_left)) % 60]
 	if phase_hud_label != null:
-		phase_hud_label.text = "%s  |  %s\nYOU: %s\nCPU: %s" % [status, "NO TIMER" if practice_active else clock, _chalk_stats(saved_human_lines), _chalk_stats(cpu_lines)]
+		phase_hud_label.text = "%s  •  %s\nYOU %d   |   CPU %d" % [status, "NO TIMER" if practice_active else clock, _count_survivors(saved_human_lines), _count_survivors(cpu_lines)]
 	if phase_progress != null:
 		var phase_duration := configured_draw_seconds if phase == "DRAWING" else configured_meeting_seconds if phase == "MEETING" else coin_result_seconds if phase == "COIN_RESULT" else configured_search_seconds
 		phase_progress.value = clampf(phase_left / maxf(phase_duration, 0.01) * 100.0, 0.0, 100.0)
 	if aiming_reticle != null:
 		aiming_reticle.visible = phase == "DRAWING" or phase == "SEARCHING"
 		aiming_reticle.text = "◎" if drawing_mode else "+" 
+	var active := not waiting_for_ready and not match_paused and phase != "RESULT"
+	if phase_hud != null:
+		phase_hud.visible = active
+	if territory_status != null:
+		territory_status.visible = active and phase in ["DRAWING", "SEARCHING"]
+	if aiming_reticle != null:
+		aiming_reticle.visible = aiming_reticle.visible and active and phase_banner_seconds <= 0.0
 	if interaction_hint != null:
+		# One transient notification channel. Essential choices remain available.
+		var context := "%s/%s/%s/%s" % [phase, searcher, drawing_mode, practice_active]
+		var changed := context != hud_context
+		hud_context_left = maxf(0.0, hud_context_left - delta)
+		hud_message_left = maxf(0.0, hud_message_left - delta)
+		if changed:
+			hud_context = context
+			hud_context_left = HUD_CONTEXT_SECONDS
+			hud_message_left = 0.0
+			hint_feedback_left = 0.0
+		if message != hud_last_message:
+			hud_last_message = message
+			if not changed:
+				hud_message_left = HINT_FEEDBACK_SECONDS
 		var rejecting := hint_feedback_left > 0.0 and not hint_feedback.is_empty()
-		interaction_hint.text = hint_feedback if rejecting else _phase_hint()
+		var essential := practice_active or phase == "MEETING" or phase == "COIN_RESULT" or (phase == "SEARCHING" and searcher == HUMAN_ID and is_instance_valid(current_target))
+		interaction_hint.text = hint_feedback if rejecting else (message if hud_message_left > 0.0 and not essential else _phase_hint())
 		interaction_hint.add_theme_color_override("font_color", Color(1.0, 0.72, 0.55) if rejecting else Color(0.96, 0.90, 0.75))
+		action_panel.visible = active and phase_banner_seconds <= 0.0 and not interaction_hint.text.is_empty() and (rejecting or essential or hud_context_left > 0.0 or hud_message_left > 0.0)
 	_update_mobile_buttons()
 	info.text = message
+	info.hide()
 	if territory_status != null:
 		var zone := Territory3D.zone_of(walker.global_position)
 		var territory := "YOUR HALF" if zone == Territory3D.Zone.PLAYER else "CPU HALF" if zone == Territory3D.Zone.CPU else "CENTRAL ALLEY"
@@ -1078,7 +1108,7 @@ func _update_mobile_buttons() -> void:
 		var button: Button = mobile_buttons.get(caption)
 		if button == null or not is_instance_valid(button):
 			continue
-		var live := bool(states[caption]) and not match_paused and not waiting_for_ready
+		var live := bool(states[caption]) and not _actions_blocked()
 		button.disabled = not live
 		button.visible = live
 
@@ -1172,13 +1202,6 @@ func _make_touch_controls() -> void:
 	mobile_buttons["ARGUE"] = _mobile_button(field, "ARGUE", -105, -85, _request_argument)
 	mobile_buttons["HEADS"] = _mobile_button(field, "HEADS", -325, -85, _call_coin.bind(0))
 	mobile_buttons["TAILS"] = _mobile_button(field, "TAILS", -215, -85, _call_coin.bind(1))
-	var hint := Label.new()
-	hint.text = "Touch: drag left side to move, right side to look.\nDRAW: trace chalk. FIND: inspect or strike."
-	hint.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	hint.position = Vector2(15, -104)
-	hint.add_theme_font_size_override("font_size", 14)
-	hint.add_theme_color_override("font_color", Color(0.96, 0.90, 0.75))
-	field.add_child(hint)
 
 func _mobile_button(root: Control, caption: String, right_offset: float, bottom_offset: float, action: Callable) -> Button:
 	var control := Button.new()
@@ -1534,10 +1557,10 @@ func _make_phase_hud() -> void:
 	phase_hud = Panel.new()
 	phase_hud.name = "PhaseBar"
 	phase_hud.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	phase_hud.offset_left = -320.0
-	phase_hud.offset_right = 320.0
+	phase_hud.offset_left = -210.0
+	phase_hud.offset_right = 210.0
 	phase_hud.offset_top = 12.0
-	phase_hud.offset_bottom = 112.0
+	phase_hud.offset_bottom = 80.0
 	phase_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.06, 0.11, 0.13, 0.92)
@@ -1550,7 +1573,7 @@ func _make_phase_hud() -> void:
 	phase_hud_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	phase_hud_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	phase_hud_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	phase_hud_label.add_theme_font_size_override("font_size", 22)
+	phase_hud_label.add_theme_font_size_override("font_size", 18)
 	phase_hud_label.add_theme_color_override("font_color", Color(0.96, 0.94, 0.86))
 	phase_hud_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	phase_hud.add_child(phase_hud_label)
@@ -1575,13 +1598,13 @@ func _make_phase_hud() -> void:
 	aiming_reticle.add_theme_color_override("font_color", Color(1.0, 0.92, 0.68))
 	aiming_reticle.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(aiming_reticle)
-	var action_panel := Panel.new()
+	action_panel = Panel.new()
 	action_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	action_panel.offset_left = -340
 	action_panel.offset_right = 340
 	var touch := _uses_touch_controls()
-	action_panel.offset_top = -400 if touch else -135
-	action_panel.offset_bottom = -280 if touch else -15
+	action_panel.offset_top = -400 if touch else -77
+	action_panel.offset_bottom = -340 if touch else -17
 	action_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	action_panel.add_theme_stylebox_override("panel", style)
 	layer.add_child(action_panel)
@@ -1591,10 +1614,11 @@ func _make_phase_hud() -> void:
 	interaction_hint.offset_left = 12
 	interaction_hint.offset_right = -12
 	interaction_hint.offset_top = 8
-	interaction_hint.offset_bottom = -62
+	interaction_hint.offset_bottom = -8
+	interaction_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	interaction_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	interaction_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	interaction_hint.add_theme_font_size_override("font_size", 21)
+	interaction_hint.add_theme_font_size_override("font_size", 17)
 	interaction_hint.add_theme_color_override("font_color", Color(0.96, 0.90, 0.75))
 	interaction_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	action_panel.add_child(interaction_hint)
@@ -1612,10 +1636,10 @@ func _make_phase_hud() -> void:
 	territory_status.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	territory_status.offset_left = -320
 	territory_status.offset_right = 320
-	territory_status.offset_top = 114
-	territory_status.offset_bottom = 150
+	territory_status.offset_top = 82
+	territory_status.offset_bottom = 108
 	territory_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	territory_status.add_theme_font_size_override("font_size", 19)
+	territory_status.add_theme_font_size_override("font_size", 15)
 	territory_status.add_theme_constant_override("outline_size", 8)
 	territory_status.add_theme_color_override("font_outline_color", Color(0.06, 0.10, 0.12))
 	territory_status.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2007,6 +2031,7 @@ func _start_ready_match() -> void:
 	yaw = 0.0
 	pitch = -0.14
 	_update_player_camera(0.0, true)
+	hud_context = ""
 	readiness_panel.hide()
 	practice_notice.hide()
 	var finish_button := practice_notice.get_meta("finish_button") as Button

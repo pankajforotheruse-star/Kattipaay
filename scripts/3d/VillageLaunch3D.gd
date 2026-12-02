@@ -21,12 +21,12 @@ func _ready() -> void:
 	stack.add_theme_constant_override("separation", 10)
 	margin.add_child(stack)
 	var title := Label.new()
-	title.text = "CHALK GAON | GHOST LINES"
+	title.text = "CHALK GAON: GHOST LINES"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 32)
 	stack.add_child(title)
 	var subtitle := Label.new()
-	subtitle.text = "HUMAN vs ROBOT • 3D VILLAGE"
+	subtitle.text = "SOLO MATCH  •  CHOOSE DIFFICULTY"
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.add_theme_font_size_override("font_size", 21)
 	stack.add_child(subtitle)
@@ -41,26 +41,20 @@ func _ready() -> void:
 	preview.render_target_update_mode = SubViewport.UPDATE_ALWAYS if DisplayServer.get_name() != "headless" else SubViewport.UPDATE_DISABLED
 	preview_box.add_child(preview)
 	_make_preview()
-	var guide := Label.new()
-	guide.text = "Draw and hide chalk for 40 seconds. Call the coin. Search twice for 30 seconds. Most surviving marks wins."
-	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	guide.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	stack.add_child(guide)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 10)
 	stack.add_child(grid)
 	for difficulty in range(4):
-		var limits := ChalkMatchRules.cpu_target_range(difficulty)
 		var button := Button.new()
-		button.text = "%s\nRobot target %d–%d" % [["EASY", "NORMAL", "HARD", "NIGHTMARE"][difficulty], limits.x, limits.y]
+		button.text = ["EASY", "NORMAL", "HARD", "NIGHTMARE"][difficulty]
 		button.custom_minimum_size.y = 62
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.pressed.connect(func() -> void: difficulty_chosen.emit(difficulty))
 		grid.add_child(button)
 	var hint := Label.new()
-	hint.text = "New player? Choose Easy and use the untimed practice lesson."
+	hint.text = "Guided practice is available before every match."
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	stack.add_child(hint)

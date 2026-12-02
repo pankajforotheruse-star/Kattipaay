@@ -69,10 +69,14 @@ func _run() -> void:
 	game._update_hud()
 	_check(game.interaction_hint.text.contains("R: PLAY AGAIN"), "RESULT hint offers replay")
 	_check(not game.interaction_hint.text.contains("DRAW"), "RESULT hint never offers drawing")
+	_check(not game.action_panel.visible and not game.phase_hud.visible and not game.aiming_reticle.visible, "Result hides gameplay HUD")
 	game.phase = "DRAWING"
 	game.drawing_mode = false
 	game._update_hud()
 	_check(game.interaction_hint.text.contains("F: CHALK MODE"), "DRAWING hint offers chalk mode")
+	_check(game.action_panel.visible, "New phase reveals brief context")
+	game._update_hud(game.HUD_CONTEXT_SECONDS + 0.1)
+	_check(not game.action_panel.visible and not game.info.visible, "Ordinary instructions expire without duplicate message")
 	game.drawing_mode = true
 	game._update_hud()
 	_check(game.interaction_hint.text.contains("LEFT DRAG"), "Chalk mode hint explains left-drag drawing")
@@ -107,7 +111,10 @@ func _run() -> void:
 		game.draw_controller._begin_stroke(Vector2(640, 360))
 		_check(reasons.size() == 1 and not reasons[0].is_empty(), "Refused press reports why")
 		game._update_hud()
-		_check(reasons.size() == 1 and game.interaction_hint.text == reasons[0], "HUD shows the rejection instead of a generic hint")
+		_check(reasons.size() == 1 and game.interaction_hint.text == reasons[0] and game.action_panel.visible, "HUD shows the rejection instead of a generic hint")
+		game.hint_feedback_left = 0.0
+		game._update_hud(game.HUD_CONTEXT_SECONDS + 0.1)
+		_check(not game.action_panel.visible, "Rejected action notification expires")
 	if failures.is_empty():
 		print("CHALK_GAON_3D_PRODUCTION_PRESENTATION: PASS (structure/audio synthesis/poses/UI)")
 		quit(0)
