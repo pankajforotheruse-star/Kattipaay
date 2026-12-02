@@ -49,6 +49,7 @@ var production_human: ProductionHuman3D
 var production_robot: ProductionRobot3D
 var was_airborne := false
 var landing_blend := 0.0
+var air_pose_weight := 0.0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
 @export var opponent := false
 
@@ -297,10 +298,11 @@ func _process(delta: float) -> void:
 	animation_blend = lerpf(animation_blend, pace, 1.0 - exp(-8.0 * delta))
 	var cycle_length := lerpf(1.5, 3.0, clampf(gait_speed / 5.0, 0.0, 1.0))
 	stride += gait_speed * delta * TAU / (cycle_length * 3.1)
-	var airborne := not actor.is_on_floor() and absf(actor.velocity.y) > 0.8
+	var airborne := not actor.is_on_floor() and (was_airborne or absf(actor.velocity.y) > 0.8)
 	if was_airborne and actor.is_on_floor():
 		landing_blend = 1.0
 	was_airborne = airborne
+	air_pose_weight = move_toward(air_pose_weight, 1.0 if airborne else 0.0, delta * (9.0 if airborne else 7.0))
 	landing_blend = move_toward(landing_blend, 0.0, delta * 5.0)
 	breathing += delta * 1.65
 	var swing := sin(stride * 3.1) * 0.54 * minf(animation_blend, 1.0)
@@ -322,11 +324,12 @@ func _process(delta: float) -> void:
 	right_leg.rotation.x = lerpf(right_leg.rotation.x, -swing - crouch_angle, 1.0 - exp(-12.0 * delta))
 	var left_target := -swing * 0.78
 	var right_target := swing * 0.78
-	if airborne:
-		left_leg.rotation.x = lerpf(left_leg.rotation.x, -0.28, 1.0 - exp(-12.0 * delta))
-		right_leg.rotation.x = lerpf(right_leg.rotation.x, -0.40, 1.0 - exp(-12.0 * delta))
-		left_target = -0.36
-		right_target = -0.22
+	if air_pose_weight > 0.0:
+		# Keep the jump pose at the apex, with a continuous landing release.
+		left_leg.rotation.x = lerpf(left_leg.rotation.x, -0.28, air_pose_weight * (1.0 - exp(-12.0 * delta)))
+		right_leg.rotation.x = lerpf(right_leg.rotation.x, -0.40, air_pose_weight * (1.0 - exp(-12.0 * delta)))
+		left_target = lerpf(left_target, -0.36, air_pose_weight)
+		right_target = lerpf(right_target, -0.22, air_pose_weight)
 	if activity == "search" and not writing:
 		head.rotation.y = lerpf(head.rotation.y, sin(breathing * 2.4) * 0.32, 1.0 - exp(-10.0 * delta))
 		left_target -= 0.15
@@ -360,6 +363,7 @@ func _process(delta: float) -> void:
 	left_arm.rotation.x = lerpf(left_arm.rotation.x, -0.20 if writing else left_target, 1.0 - exp(-12.0 * delta))
 	for i in range(knees.size()):
 		var knee_target := 2.0 * crouch_angle + maxf(0.0, (-swing if i == 0 else swing)) * 0.9
+		knee_target = lerpf(knee_target, 0.72 if i == 0 else 0.94, air_pose_weight)
 		knees[i].rotation.x = lerpf(knees[i].rotation.x, knee_target, 1.0 - exp(-18.0 * delta))
 		feet[i].rotation.x = lerpf(feet[i].rotation.x, -crouch_angle, 1.0 - exp(-18.0 * delta))
 	_update_grounded_feet(actor, moving and not writing and crouch_amount < 0.1, delta)

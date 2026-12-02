@@ -72,6 +72,38 @@ func _run() -> void:
 		await process_frame
 		_check_finite_pose(human)
 	_check(not rig.contact_active and rig.writing_state == "carry","Relocation cancels real writing pose")
+	# Exercise the real imported pose on both sides of the jump apex and
+	# through crouch recovery. These are deterministic pose transitions;
+	# full physics jumps are covered by the world movement suite.
+	rig.set_carrying_chalk(false)
+	rig.set_process(false)
+	actor.velocity = Vector3(0, 3.0, 0)
+	for i in range(12):
+		rig._process(1.0 / 60.0)
+		_check_finite_pose(human)
+	_check(rig.was_airborne and rig.air_pose_weight > 0.9, "Jump establishes airborne pose")
+	actor.velocity = Vector3.ZERO
+	rig._process(1.0 / 60.0)
+	_check(rig.was_airborne and rig.air_pose_weight > 0.9, "Jump pose survives zero vertical velocity at apex")
+	_check(human.leg_pose_weight > 0.9, "Imported skin follows airborne pose")
+	# Reset the synthetic airborne state before checking standing/crouching.
+	rig.was_airborne = false
+	rig.air_pose_weight = 0.0
+	actor.set_meta("crouched", true)
+	for i in range(18):
+		rig._process(1.0 / 60.0)
+		_check_finite_pose(human)
+	_check(human.leg_pose_weight > 0.99, "Crouched pose reaches full blend")
+	actor.set_meta("crouched", false)
+	rig._process(1.0 / 60.0)
+	_check(human.leg_pose_weight > 0.0 and human.leg_pose_weight < 1.0, "Standing recovery blends rather than snaps")
+	for i in range(18):
+		rig._process(1.0 / 60.0)
+		_check_finite_pose(human)
+	_check(human.leg_pose_weight < 0.01, "Standing recovery completes")
+	_check(human._gait_playback_rate(0.3) < 0.65, "Slow movement reduces clip cadence")
+	_check(is_equal_approx(human._gait_playback_rate(human._native_stride_speed()), 1.0), "Native stride speed plays at normal cadence")
+	rig.set_process(true)
 	for issue in problems:
 		push_error("PRODUCTION HUMAN: "+issue)
 	if problems.is_empty():

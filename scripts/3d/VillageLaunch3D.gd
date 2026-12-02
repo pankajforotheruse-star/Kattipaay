@@ -48,6 +48,7 @@ func _ready() -> void:
 	stack.add_child(grid)
 	for difficulty in range(4):
 		var button := Button.new()
+		button.name = "Difficulty%d" % difficulty
 		button.text = ["EASY", "NORMAL", "HARD", "NIGHTMARE"][difficulty]
 		button.custom_minimum_size.y = 62
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL

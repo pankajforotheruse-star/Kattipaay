@@ -18,6 +18,9 @@ var mesh_count := 0
 var installed := false
 # Preserve animation-owned local rotations separately from procedural overrides.
 var native_rotations: Dictionary = {}
+var leg_pose_weight := 0.0
+var fast_gait := false
+var gait_active := false
 
 func install() -> bool:
 	var path := _asset_path()
@@ -109,27 +112,35 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 	var head := proxy.get("head") as Node3D
 	var carried := bool(proxy.get("carrying_chalk"))
 	var action := str(proxy.get("pose"))
-	var procedural_legs := writing or not _native_legs_at_speed(speed) or bool(actor.get_meta("crouched",false)) or absf(actor.velocity.y) > 0.8
-	var clip := "walk" if moving and not procedural_legs else "idle"
+	# Hysteresis keeps clips stable during acceleration and braking.
+	fast_gait = not _native_legs_at_speed(speed)
+	gait_active = speed > (0.18 if gait_active else 0.32)
+	var air_weight := float(proxy.get("air_pose_weight"))
+	var landing := float(proxy.get("landing_blend"))
+	var procedural_legs := writing or fast_gait or bool(actor.get_meta("crouched",false)) or air_weight > 0.01 or landing > 0.01
+	var target_weight := 1.0 if procedural_legs else 0.0
+	# Chalk contact must remain exact; ordinary locomotion blends in and out.
+	leg_pose_weight = 1.0 if writing else move_toward(leg_pose_weight, target_weight, delta * 7.0)
+	var clip := "walk" if gait_active and not procedural_legs else "idle"
 	if not writing and not moving and action == "argue" and clips.has("argue"):
 		clip = "argue"
 	elif not writing and not moving and action == "win" and clips.has("cheer"):
 		clip = "cheer"
 	_play(clip)
-	player.speed_scale = clampf(speed / _native_stride_speed(), 0.65, 1.65) if clip == "walk" else 1.0
-	position.y = base_y + proxy_root.position.y if procedural_legs else base_y
+	player.speed_scale = _gait_playback_rate(speed) if clip == "walk" else 1.0
+	position.y = base_y + proxy_root.position.y * leg_pose_weight
 	# Restore only channels touched by our IK before evaluating the next clip.
 	# Untracked animation channels must not accumulate procedural rotations.
 	for index in native_rotations:
 		skeleton.set_bone_pose_rotation(int(index), native_rotations[index])
 	native_rotations.clear()
 	player.advance(delta)
-	if procedural_legs:
-		_align("spine","head",torso.global_basis.y)
-		_align("leftupleg","leftleg",_direction(proxy.get("left_leg"),proxy.get("knees")[0]))
-		_align("leftleg","leftfoot",_direction(proxy.get("knees")[0],proxy.get("feet")[0]))
-		_align("rightupleg","rightleg",_direction(proxy.get("right_leg"),proxy.get("knees")[1]))
-		_align("rightleg","rightfoot",_direction(proxy.get("knees")[1],proxy.get("feet")[1]))
+	if leg_pose_weight > 0.0:
+		_align("spine","head",torso.global_basis.y, leg_pose_weight)
+		_align("leftupleg","leftleg",_direction(proxy.get("left_leg"),proxy.get("knees")[0]), leg_pose_weight)
+		_align("leftleg","leftfoot",_direction(proxy.get("knees")[0],proxy.get("feet")[0]), leg_pose_weight)
+		_align("rightupleg","rightleg",_direction(proxy.get("right_leg"),proxy.get("knees")[1]), leg_pose_weight)
+		_align("rightleg","rightfoot",_direction(proxy.get("knees")[1],proxy.get("feet")[1]), leg_pose_weight)
 	if writing or action in ["inspect","strike","coin"]:
 		_align("leftarm","leftforearm",_direction(proxy.get("left_arm"),proxy.get("elbows")[0]))
 		var left_elbow := proxy.get("elbows")[0] as Node3D
@@ -158,7 +169,7 @@ func _direction(a: Node3D, b: Node3D) -> Vector3:
 func _bone(key: String) -> Transform3D:
 	return skeleton.get_bone_global_pose(int(bones[key]))
 
-func _align(key: String, child: String, world_direction: Vector3) -> void:
+func _align(key: String, child: String, world_direction: Vector3, weight: float = 1.0) -> void:
 	# Solve in the parent's coordinate system, and change rotation ONLY.
 	# Multiplying a global bone basis by a rotation and decomposing it back
 	# into local TRS introduces shear under non-uniform inherited scale.
@@ -203,7 +214,7 @@ func _align(key: String, child: String, world_direction: Vector3) -> void:
 		return
 	if not native_rotations.has(index):
 		native_rotations[index] = current
-	skeleton.set_bone_pose_rotation(index, result)
+	skeleton.set_bone_pose_rotation(index, current.slerp(result, clampf(weight, 0.0, 1.0)).normalized())
 
 func _solve_grip(wrist: Node3D, proxy_elbow: Node3D) -> void:
 	var shoulder := _bone("rightarm").origin
@@ -275,7 +286,11 @@ func _clip_aliases() -> Dictionary:
 	return {}
 
 func _native_legs_at_speed(speed: float) -> bool:
-	return speed <= 2.8
+	return speed <= (2.55 if fast_gait else 3.05)
 
 func _native_stride_speed() -> float:
 	return 1.5
+
+func _gait_playback_rate(speed: float) -> float:
+	# Match clip cadence to real displacement, including slow starts/stops.
+	return clampf(speed / _native_stride_speed(), 0.05, 2.0)

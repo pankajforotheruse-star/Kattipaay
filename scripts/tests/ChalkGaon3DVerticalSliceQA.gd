@@ -39,8 +39,8 @@ func _run() -> void:
 				return
 			if round_index == 0:
 				await _capture("01b_3d_mode_selector")
-			var normal := _find_button(picker, "NORMAL\nRobot target 65–120")
-			if normal == null:
+			var normal := picker.find_child("Difficulty1", true, false) as Button
+			if normal == null or normal.text != "NORMAL" or normal.disabled:
 				_fail("Normal difficulty action missing")
 				return
 			normal.pressed.emit()
@@ -48,6 +48,7 @@ func _run() -> void:
 			_fail("Round %d did not enter 3D world" % round_index)
 			return
 		var game := current_scene
+		_check(game.match_difficulty == 1, "Normal button selects Normal match difficulty")
 		for i in range(6):
 			await process_frame
 		_check(game.navigation_ready and game.waiting_for_ready and game.readiness_panel.visible, "Navigation and readiness panel")
