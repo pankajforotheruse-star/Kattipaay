@@ -49,6 +49,14 @@ func _run() -> void:
 		_check(wind.data.size() == VillageSoundscape3D.RATE * 2, "Original wind PCM generated")
 		_check(wind.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Ambient loop is seamless at stream level")
 		_check(bird.data.size() > 1000 and steps.data.size() > 1000, "Bird and footstep samples generated")
+		for kind in ["chalk", "strike", "cover_lift", "cover_drop", "coin_flip", "coin_clink", "warning", "argument"]:
+			var duration := VillageSoundscape3D.cue_duration(kind)
+			var clip := sound._wave(kind, duration, false)
+			_check(clip.data.size() == int(VillageSoundscape3D.RATE * duration) * 2, "Complete cached cue: " + kind)
+			_check(clip.data.decode_s16(0) == 0 and clip.data.decode_s16(clip.data.size() - 2) == 0, "Cue has click-free endpoints: " + kind)
+		_check(wind.data.decode_s16(0) == wind.data.decode_s16(wind.data.size() - 2), "Loop seam has matched samples")
+		_check(VillageSoundscape3D.stride_metres(8.0, false) > VillageSoundscape3D.stride_metres(2.0, false), "Running stride longer than slow walk")
+		_check(VillageSoundscape3D.stride_metres(2.0, true) < VillageSoundscape3D.stride_metres(2.0, false), "Crouched stride shorter")
 	var avatar := game.cpu_body.get_node_or_null("CpuAvatar") as CharacterRig3D
 	_check(avatar != null, "CPU has animated articulated rig")
 	if avatar != null:
@@ -65,8 +73,10 @@ func _run() -> void:
 	_check(game.pause_menu is PanelContainer, "Accessible pause and audio settings overlay exists")
 	game._set_match_paused(true)
 	_check(game.match_paused and game.pause_menu.visible, "Pause shows usable settings overlay")
+	_check(sound != null and sound.paused, "Pause suspends 3D soundscape")
 	game._set_match_paused(false)
 	_check(not game.match_paused and not game.pause_menu.visible, "Resume hides settings and returns control")
+	_check(sound != null and not sound.paused, "Resume restores 3D soundscape")
 	# Discoverability: the on-screen hint must name the verb that works in this phase.
 	game.phase = "RESULT"
 	game._update_hud()

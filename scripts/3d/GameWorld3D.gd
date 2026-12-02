@@ -310,8 +310,6 @@ func _physics_process(delta: float) -> void:
 	if phase == "SEARCHING" and searcher == CPU_ID:
 		var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
 		cpu_search_cells[grid_cell] = true
-	if soundscape != null and cpu_body.is_on_floor():
-		soundscape.cpu_footstep(cpu_body.global_position, Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length(), cpu_body.global_position.y > 2.4)
 	var moved := cpu_body.global_position - old_bot_position
 	var intended_motion := commanded_velocity * delta
 	if bot_grounded and intended_motion.length() > 0.001 and (
@@ -325,6 +323,8 @@ func _physics_process(delta: float) -> void:
 			else:
 				cpu_body.global_position = old_bot_position
 				cpu_body.velocity = Vector3.ZERO
+	if soundscape != null:
+		soundscape.movement_step(cpu_body, old_bot_position, bot_grounded, delta, true)
 	if cpu_roof_anchor != Vector3.INF and cpu_body.global_position.distance_to(cpu_roof_anchor) < 1.8 and cpu_body.global_position.y > 3.0:
 		cpu_roof_visits += 1
 		cpu_total_roof_visits += 1
@@ -746,7 +746,7 @@ func _tick_cpu_contact(delta: float) -> void:
 	else:
 		drawn_cpu_count += 1
 		if drawn_cpu_count % 6 == 0:
-			_play_cue("play_chalk_draw")
+			_play_cue("play_chalk_draw", start, true)
 	cpu_contact_sneak = false
 	cpu_contact_rest = 0.0
 	cpu_consecutive_draw_failures = 0
@@ -857,7 +857,7 @@ func _cpu_inspect() -> void:
 		robot.focus_on(target["point"], 0.35)
 	cpu_inspection_count += 1
 	cpu_total_inspections += 1
-	_play_cue("play_line_strike")
+	_play_cue("play_line_strike", target["point"], true)
 	cpu_strike_cooldown = cpu_strike_delay
 
 func _human_strike_visible() -> void:
@@ -882,7 +882,7 @@ func _human_strike_visible() -> void:
 	var human := _chalk_rig(HUMAN_ID)
 	if is_instance_valid(human):
 		human.focus_on(target["point"], 0.35)
-	_play_cue("play_line_strike")
+	_play_cue("play_line_strike", target["point"], true)
 
 func _advance_phase() -> void:
 	if phase == "RESULT" or practice_active or waiting_for_ready:
@@ -1342,15 +1342,13 @@ func _assign_physical_roof_route(nav: GroundNavigation3D) -> bool:
 	message = "CPU is searching the rooftops"
 	return true
 
-## Reuse the shared procedural sounds. AudioManager skips playback headlessly.
-func _play_cue(method: String, argument: Variant = null) -> void:
-	var audio := get_node_or_null("/root/AudioManager")
-	if audio == null or not audio.has_method(method):
+## Use complete cached 3D clips instead of overflowing the shared generator.
+func _play_cue(method: String, at: Vector3 = Vector3.ZERO, positional: bool = false) -> void:
+	if soundscape == null:
 		return
-	if method == "play_argument_result":
-		audio.call(method, bool(argument))
-	else:
-		audio.call(method)
+	var kind := str({"play_chalk_draw": "chalk", "play_line_strike": "strike", "play_cover_lift": "cover_lift", "play_cover_drop": "cover_drop", "play_coin_flip": "coin_flip", "play_coin_clink": "coin_clink", "play_draw_warning": "warning", "play_argument_start": "argument"}.get(method, ""))
+	if not kind.is_empty():
+		soundscape.play_cue(kind, at, positional)
 
 ## Result persistence, not save/resume: the original SaveManager remains
 ## the owner of local storage and never overwrites legacy match saves.
@@ -1761,9 +1759,10 @@ func _make_pause_menu() -> void:
 	volume.min_value = 0.0
 	volume.max_value = 1.0
 	volume.step = 0.05
-	volume.value = 0.75
+	volume.value = 0.0 if AudioServer.is_bus_mute(0) else clampf(db_to_linear(AudioServer.get_bus_volume_db(0)), 0.0, 1.0)
 	volume.custom_minimum_size.y = 44.0
 	volume.value_changed.connect(func(level: float) -> void:
+		AudioServer.set_bus_mute(0, level <= 0.0)
 		AudioServer.set_bus_volume_db(0, linear_to_db(maxf(level, 0.001))))
 	stack.add_child(volume)
 	var exit := Button.new()
@@ -1782,6 +1781,8 @@ func _set_match_paused(paused: bool) -> void:
 	if waiting_for_ready or phase == "RESULT":
 		return
 	match_paused = paused
+	if soundscape != null:
+		soundscape.set_match_paused(paused)
 	message = "PAUSED" if paused else "RESUMED"
 	if pause_menu != null:
 		pause_menu.visible = paused

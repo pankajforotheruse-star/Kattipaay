@@ -403,8 +403,8 @@ func _physics_process(delta: float) -> void:
 	if not _player_position_allowed(walker.global_position):
 		walker.global_position = before_move
 		walker.velocity = Vector3.ZERO
-	if soundscape != null and walker.is_on_floor():
-		soundscape.footstep(walker.global_position, Vector2(walker.velocity.x, walker.velocity.z).length(), walker.global_position.y > 2.4)
+	if soundscape != null:
+		soundscape.movement_step(walker, before_move, walker_grounded, delta)
 	walker.set_meta("view_yaw", yaw)
 
 func _toggle_crouch() -> void:
