@@ -1,0 +1,81 @@
+name: Blender asset pipeline - qualification
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-blender-asset-pipeline.yml'
+      - 'tools/asset_pipeline/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Blender 5.3.0 and Godot 4.4 Stable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asset-probe" "$RUNNER_TEMP/asset-probe-project" "$RUNNER_TEMP/asset-tools"
+          echo "ASSET_PROBE_DIR=$RUNNER_TEMP/asset-probe" >> "$GITHUB_ENV"
+          echo "ASSET_PROBE_PROJECT=$RUNNER_TEMP/asset-probe-project" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP/asset-tools"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1
+          release=https://download.blender.org/release/Blender5.3
+          archive=blender-5.3.0-linux-x64.tar.xz
+          curl --fail --location --retry 3 "$release/$archive" -o "$archive"
+          curl --fail --location --retry 3 "$release/blender-5.3.0.sha256" -o checksums.txt
+          grep -E "[[:space:]]+\*?$archive$" checksums.txt > linux.sha256
+          sha256sum --check linux.sha256
+          tar -xf "$archive"
+          echo "BLENDER_BIN=$PWD/blender-5.3.0-linux-x64/blender" >> "$GITHUB_ENV"
+          curl --fail --location --retry 3 https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip -o godot.zip
+          unzip -q godot.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          echo "GODOT_BIN=$PWD/Godot_v4.4-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Verify missing asset is rejected (negative control)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLENDER_BIN" --version | tee "$ASSET_PROBE_DIR/blender-version.txt"
+          "$GODOT_BIN" --version | tee "$ASSET_PROBE_DIR/godot-version.txt"
+          printf '%s\n' 'config_version=5' '[application]' 'config/name="Asset qualification"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$ASSET_PROBE_PROJECT/project.godot"
+          cp tools/asset_pipeline/check_glb.gd.txt "$ASSET_PROBE_PROJECT/check_glb.gd"
+          set +e
+          ASSET_PROBE_FILE="$ASSET_PROBE_DIR/not-created.glb" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_glb.gd > "$ASSET_PROBE_DIR/negative-control.log" 2>&1
+          code=$?
+          set -e
+          cat "$ASSET_PROBE_DIR/negative-control.log"
+          test "$code" -eq 1
+          grep -Fq 'ASSET_PROBE_REJECT: missing GLB' "$ASSET_PROBE_DIR/negative-control.log"
+      - name: Create editable Blender fixture and export binary glTF
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/create_probe.py -- "$ASSET_PROBE_DIR" 2>&1 | tee "$ASSET_PROBE_DIR/blender.log"
+          test -s "$ASSET_PROBE_DIR/pipeline-probe.blend"
+          test -s "$ASSET_PROBE_DIR/pipeline-probe.glb"
+          test -s "$ASSET_PROBE_DIR/preview.png"
+          grep -Fq 'BLENDER_ASSET_PROBE: PASS' "$ASSET_PROBE_DIR/blender.log"
+      - name: Verify real Godot 4.4 glTF import and mesh
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET_PROBE_FILE="$ASSET_PROBE_DIR/pipeline-probe.glb" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_glb.gd 2>&1 | tee "$ASSET_PROBE_DIR/godot.log"
+          grep -Fq 'GODOT_ASSET_PROBE: PASS' "$ASSET_PROBE_DIR/godot.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/blender.log" "$ASSET_PROBE_DIR/godot.log"; then
+            exit 1
+          fi
+          printf '%s\n' "$GITHUB_SHA" > "$ASSET_PROBE_DIR/revision.txt"
+      - name: Preserve qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-godot-qualification
+          path: ${{ runner.temp }}/asset-probe/
+          if-no-files-found: warn
+          retention-days: 7

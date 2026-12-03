@@ -1,0 +1,46 @@
+extends SceneTree
+# Diagnostic, not a production game scene. Run in an isolated temporary project.
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _reject(reason: String) -> void:
+	print("ASSET_PROBE_REJECT: " + reason)
+	quit(1)
+
+func _meshes(node: Node, result: Array[MeshInstance3D]) -> void:
+	if node is MeshInstance3D:
+		result.append(node as MeshInstance3D)
+	for child in node.get_children():
+		_meshes(child, result)
+
+func _run() -> void:
+	var path := OS.get_environment("ASSET_PROBE_FILE")
+	if not FileAccess.file_exists(path):
+		_reject("missing GLB")
+		return
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	var error := document.append_from_file(path, state)
+	if error != OK:
+		_reject("glTF import error %d" % error)
+		return
+	var scene := document.generate_scene(state)
+	if scene == null:
+		_reject("no scene")
+		return
+	var meshes: Array[MeshInstance3D] = []
+	_meshes(scene, meshes)
+	var valid := meshes.size() == 1
+	if valid:
+		var mesh := meshes[0].mesh
+		valid = mesh != null
+		if valid:
+			valid = mesh.get_surface_count() == 1 and mesh.get_aabb().size.is_equal_approx(Vector3.ONE)
+			if valid:
+				valid = mesh.surface_get_material(0) != null
+	scene.free()
+	if not valid:
+		_reject("expected one 1m cube with material")
+		return
+	print("GODOT_ASSET_PROBE: PASS one metre mesh and material")
+	quit(0)
