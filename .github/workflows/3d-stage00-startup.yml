@@ -28,13 +28,14 @@ jobs:
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
       STAGE00_EXPECTED_RENDERER: ${{ matrix.renderer }}
-      STAGE00_EVIDENCE: ${{ runner.temp }}/stage00-evidence
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned engine and both software rendering backends
         run: |
           set -euo pipefail
+          export STAGE00_EVIDENCE="$RUNNER_TEMP/stage00-evidence"
           mkdir -p "$STAGE00_EVIDENCE"
+          echo "STAGE00_EVIDENCE=$STAGE00_EVIDENCE" >> "$GITHUB_ENV"
           echo "$GITHUB_SHA" > "$STAGE00_EVIDENCE/revision.txt"
           version='${{ matrix.version }}'
           binary="Godot_v${version}-stable_linux.x86_64"
@@ -92,5 +93,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: stage00-${{ matrix.version }}-${{ matrix.renderer }}
-          path: ${{ env.STAGE00_EVIDENCE }}
+          path: ${{ runner.temp }}/stage00-evidence
           if-no-files-found: error
