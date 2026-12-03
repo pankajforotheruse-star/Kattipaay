@@ -1,0 +1,113 @@
+extends SceneTree
+# Diagnostic only. Runs against a temporary project and CC0 source mannequin.
+const CATEGORIES := {
+	"idle": ["idle_loop", "idle"],
+	"walk": ["walk_loop", "walk_fwd_loop", "walk_fwd", "walk"],
+	"run": ["jog_fwd_loop", "jog_loop", "run_loop", "sprint_loop", "sprint", "jog_fwd"],
+	"backward": ["walk_bwd_loop", "walk_bwd", "walk_backward_loop", "walk_backwards_loop", "jog_bwd_loop"],
+	"left": ["walk_l_loop", "walk_left_loop", "walk_l", "jog_l_loop", "walk_left"],
+	"right": ["walk_r_loop", "walk_right_loop", "walk_r", "jog_r_loop", "walk_right"],
+	"crouch_idle": ["crouch_idle_loop", "crouch_idle"],
+	"crouch_walk": ["crouch_walk_loop", "crouch_fwd_loop", "crouch_fwd", "crouch_walk"],
+	"jump_start": ["jump_start", "jump"],
+	"jump_air": ["jump_loop", "jump_air"],
+	"land": ["jump_land", "land", "jump_end"]
+}
+var failure := ""
+var checks := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _canonical(value: String) -> String:
+	return value.get_slice("/", value.get_slice_count("/") - 1).get_slice("|", value.get_slice_count("|") - 1).to_lower()
+
+func _validate_clip(player: AnimationPlayer, name: String, skeletons: Array[Node], require_motion: bool) -> bool:
+	var anim := player.get_animation(name)
+	if anim == null or not is_finite(anim.length) or anim.length <= 0.01 or anim.get_track_count() == 0:
+		failure = "invalid animation: " + name
+		return false
+	var first: Array[Quaternion] = []
+	var moved := false
+	player.play(name)
+	for frame in range(25):
+		player.seek(anim.length * float(frame) / 25.0, true)
+		player.advance(0.0)
+		var cursor := 0
+		for node in skeletons:
+			var skel := node as Skeleton3D
+			skel.force_update_all_bone_transforms()
+			for bone in range(skel.get_bone_count()):
+				var q := skel.get_bone_pose_rotation(bone)
+				var pose := skel.get_bone_global_pose(bone)
+				if not q.is_finite() or absf(q.length() - 1.0) > 0.002 or not pose.is_finite() or absf(pose.basis.determinant()) < 0.000000000001:
+					failure = "invalid bone pose: " + name + " / " + skel.get_bone_name(bone)
+					return false
+				if frame == 0:
+					first.append(q)
+				elif first[cursor].angle_to(q) > 0.01:
+					moved = true
+				cursor += 1
+				checks += 1
+	player.stop()
+	if require_motion and not moved:
+		failure = "static locomotion clip: " + name
+		return false
+	return true
+
+func _run() -> void:
+	var path := OS.get_environment("UAL_GLB")
+	var destination := OS.get_environment("UAL_REPORT")
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	if not FileAccess.file_exists(path) or document.append_from_file(path, state) != OK:
+		push_error("UAL_REJECT: cannot load GLB")
+		quit(1)
+		return
+	var scene := document.generate_scene(state, 30)
+	if scene == null:
+		push_error("UAL_REJECT: no scene")
+		quit(1)
+		return
+	root.add_child(scene)
+	var skeletons := scene.find_children("*", "Skeleton3D", true, false)
+	var players := scene.find_children("*", "AnimationPlayer", true, false)
+	var coverage := {}
+	var clips := {}
+	if skeletons.is_empty() or players.is_empty():
+		failure = "no skeleton or AnimationPlayer"
+	else:
+		for node in players:
+			var player := node as AnimationPlayer
+			for animation_name in player.get_animation_list():
+				var name := String(animation_name)
+				var key := _canonical(name)
+				clips[name] = player.get_animation(name).length
+				for category in CATEGORIES:
+					if key in CATEGORIES[category] and not coverage.has(category):
+						if not _validate_clip(player, name, skeletons, category != "idle" and category != "crouch_idle" and category != "jump_air"):
+							break
+						coverage[category] = name
+				if not failure.is_empty():
+					break
+			if not failure.is_empty():
+				break
+		for category in ["idle", "walk", "run"]:
+			if not coverage.has(category) and failure.is_empty():
+				failure = "missing core motion: " + category
+	var result := {"coverage": coverage, "clips": clips, "bone_samples": checks, "failure": failure}
+	var file := FileAccess.open(destination, FileAccess.WRITE)
+	if file == null:
+		failure = "report could not be saved"
+	else:
+		file.store_string(JSON.stringify(result, "\t"))
+		file.close()
+	scene.queue_free()
+	await process_frame
+	await process_frame
+	if not failure.is_empty():
+		push_error("UAL_REJECT: " + failure)
+		quit(1)
+		return
+	print("UAL_GODOT: PASS clips=%d categories=%d bone_samples=%d" % [clips.size(), coverage.size(), checks])
+	quit(0)

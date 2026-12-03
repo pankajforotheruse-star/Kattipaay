@@ -12,7 +12,7 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Blender 5.3.0 and Godot 4.4 Stable
@@ -71,6 +71,46 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$GITHUB_SHA" > "$ASSET_PROBE_DIR/revision.txt"
+      - name: Test asset selection and obtain pinned CC0 Standard library
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/asset_pipeline/animations -p 'test_*.py' -v
+          archive="$RUNNER_TEMP/ual-standard.zip"
+          curl --fail --location --retry 3 'https://media.githubusercontent.com/media/MightyBubble/Ludots-Assets/fab331eff1cb9c552c60399ea10186ef675cd460/animations/Quaternius-Universal-Animation-Library-Standard.zip' -o "$archive"
+          python3 tools/asset_pipeline/animations/acquire_library.py "$archive" "$ASSET_PROBE_DIR/ual" 2>&1 | tee "$ASSET_PROBE_DIR/ual-source.log"
+      - name: Verify source library in Godot 4.4 and reject non-animated fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp tools/asset_pipeline/animations/check_animations.gd.txt "$ASSET_PROBE_PROJECT/check_animations.gd"
+          set +e
+          UAL_GLB="$ASSET_PROBE_DIR/pipeline-probe.glb" UAL_REPORT="$ASSET_PROBE_DIR/ual/negative.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_animations.gd > "$ASSET_PROBE_DIR/ual/negative.log" 2>&1
+          code=$?
+          set -e
+          cat "$ASSET_PROBE_DIR/ual/negative.log"
+          test "$code" -eq 1
+          grep -Fq 'UAL_REJECT: no skeleton or AnimationPlayer' "$ASSET_PROBE_DIR/ual/negative.log"
+          UAL_GLB="$ASSET_PROBE_DIR/ual/source-in-place.glb" UAL_REPORT="$ASSET_PROBE_DIR/ual/source-godot.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_animations.gd 2>&1 | tee "$ASSET_PROBE_DIR/ual/source-godot.log"
+          grep -Fq 'UAL_GODOT: PASS' "$ASSET_PROBE_DIR/ual/source-godot.log"
+      - name: Blender import and round-trip skeletal animations
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/qualify_library.py -- "$ASSET_PROBE_DIR/ual" 2>&1 | tee "$ASSET_PROBE_DIR/ual/blender.log"
+          test -s "$ASSET_PROBE_DIR/ual/ual-source.blend"
+          test -s "$ASSET_PROBE_DIR/ual/ual-roundtrip.glb"
+          grep -Fq 'UAL_BLENDER: PASS' "$ASSET_PROBE_DIR/ual/blender.log"
+      - name: Verify exported clip playback and preservation
+        shell: bash
+        run: |
+          set -euo pipefail
+          UAL_GLB="$ASSET_PROBE_DIR/ual/ual-roundtrip.glb" UAL_REPORT="$ASSET_PROBE_DIR/ual/roundtrip-godot.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_animations.gd 2>&1 | tee "$ASSET_PROBE_DIR/ual/roundtrip-godot.log"
+          grep -Fq 'UAL_GODOT: PASS' "$ASSET_PROBE_DIR/ual/roundtrip-godot.log"
+          python3 tools/asset_pipeline/animations/compare_reports.py "$ASSET_PROBE_DIR/ual" | tee "$ASSET_PROBE_DIR/ual/roundtrip-report.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/ual/source-godot.log" "$ASSET_PROBE_DIR/ual/blender.log" "$ASSET_PROBE_DIR/ual/roundtrip-godot.log"; then
+            exit 1
+          fi
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
