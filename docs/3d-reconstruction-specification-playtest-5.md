@@ -77,3 +77,29 @@ Stage 6 — Release candidate qualification (all IDs): no unresolved P0/P1, all 
 - Every release report contains exact SHA, test run links, error counts, comparison renders/recording, open issues and actual user acceptance. Unavailable evidence = pending, never completed.
 
 No source/gameplay modifications in this planning document. Decisions requiring owner review: final camera composition, visual identity of CPU, meeting timeout policy vs explicit call, optional defender auto-follow, difficulty quota changes if necessary, art asset licensing/budget and reference device targets. No automatic merger. No production-ready claim.
+
+
+## Owner-approved design directions and cover extension — 2026-12-03
+
+Owner explicitly approved the proposed landing-page direction and drawing experience from the Play 5 review. This approves the design direction, not a finished implementation, rendered art, or final camera choice. All implementation and acceptance gates remain open.
+
+### Landing page (U02–U07)
+- Cinematic, cohesive 3D village background, branded title, consistent menu hierarchy and four exact primary options: Play against CPU - 3D; Play against CPU - 2D; Learning Tutorial; Exit.
+- Preserve the approved composition direction (clear menu separated from background, readable text, restrained styling, immutable build identifier). Final art must use the reconstructed village, not primitive placeholders or a mockup masquerading as gameplay.
+
+### Drawing experience (U11a–U11b)
+- Approved close-range drawing experience: visible chalk tip and target, clear valid contact preview, comfortable floor/wall writing posture, compact edge indicator; movement ends the current stroke safely and automatically restores drawing readiness after stopping. No repeated mandatory F press between adjacent strokes.
+- No relaxation of physical reach, visibility, ownership, or scoring rules merely to make drawing easier. Final camera composition remains subject to real rendered acceptance.
+
+### Cover transaction extension (U11c, new U11d)
+Owner requirement: if a lifted object is left for some time, it automatically returns to its original place. Players may draw on both the exposed floor and the underside of the lifted object.
+
+Proposed implementation (details not yet owner-approved):
+- Capture the original position and orientation once per lift transaction, with a stable object identity. Keep the floor marks anchored to their floor surface; underside marks attach to the object's local coordinates and normals, moving with the object as it returns. Preserve mark identity, ownership, counts and struck status; no cloning or duplicate score on movement.
+- Lifted object has a visible return countdown after inactivity/abandonment. Proposed initial tuning: 5 seconds after last valid interaction with the cover or its exposed drawing surfaces; active valid drawing keeps the cover open. Tune after playtest; exact timeout not specified by owner. Prevent indefinitely holding the cover through unrelated actions. Manual replace remains available.
+- On timeout restore via a collision-safe animated motion to the captured transform, not teleport through actors. If player/CPU or another obstacle blocks safe return, defer, show concise feedback, retry when clear; never crush, clip, delete or move an actor forcibly. On pause freeze countdown; on match reset/exit clear transactions; on phase transition restore safely without erasing marks.
+- Both human and CPU use the same physical access/visibility and ownership rules. Bottom-side chalk is discoverable only if actually exposed and visible after lifting/appropriate viewing; no through-object strikes or x-ray. Reuse shared mark validation and cover transaction rather than special score shortcuts.
+- Test actual input: lift, draw floor mark, draw underside mark, manually replace, re-lift and verify both marks; abandon and observe timed return to same position AND orientation; verify moving cover carries underside mark but never floor mark; active drawing postpones return; blocked return waits then resumes; pause/replay/phase transitions clear safely; both marks remain counted exactly once and only valid exposed targets can be struck by either side.
+- Visual acceptance: believable lift and return motion, reachable underside with stable camera and natural stance, no floating cover left indefinitely, no clipping or hidden chalk accidentally exposed by renderer. Test multiple cover shapes and ownership boundaries.
+
+These approvals do not close any defect. Add the above scenarios to Stage 2 interaction reconstruction, Stage 3 CPU fairness and Stage 6 release qualification. No gameplay changes in this documentation revision.
