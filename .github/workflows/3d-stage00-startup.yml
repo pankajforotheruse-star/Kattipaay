@@ -1,0 +1,96 @@
+name: Stage 00 - startup qualification (Godot 4.4)
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-stage00-startup.yml'
+      - 'scripts/tools/stage00_startup_probe.gd'
+      - 'project.godot'
+      - 'assets/3d/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  startup:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '4.4'
+            renderer: gl_compatibility
+          - version: '4.4'
+            renderer: mobile
+          - version: '4.4.1'
+            renderer: gl_compatibility
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      STAGE00_EXPECTED_RENDERER: ${{ matrix.renderer }}
+      STAGE00_EVIDENCE: ${{ runner.temp }}/stage00-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned engine and both software rendering backends
+        run: |
+          set -euo pipefail
+          mkdir -p "$STAGE00_EVIDENCE"
+          echo "$GITHUB_SHA" > "$STAGE00_EVIDENCE/revision.txt"
+          version='${{ matrix.version }}'
+          binary="Godot_v${version}-stable_linux.x86_64"
+          wget -q "https://github.com/godotengine/godot/releases/download/${version}-stable/${binary}.zip"
+          unzip -q "${binary}.zip"
+          chmod +x "$binary"
+          echo "GODOT_BIN=$PWD/$binary" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers vulkan-tools
+          icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          test -s "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          runtime="$RUNNER_TEMP/stage00-xdg"
+          mkdir -p "$runtime"
+          chmod 700 "$runtime"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+      - name: Capture actual driver availability
+        run: |
+          set -euo pipefail
+          "$GODOT_BIN" --version | tee "$STAGE00_EVIDENCE/engine-version.txt"
+          xvfb-run -a -s '-screen 0 1280x720x24' vulkaninfo --summary 2>&1 | tee "$STAGE00_EVIDENCE/vulkan-summary.txt"
+          xvfb-run -a -s '-screen 0 1280x720x24' vulkaninfo > "$STAGE00_EVIDENCE/vulkan-full.txt" 2>&1
+          grep -q 'VK_KHR_surface' "$STAGE00_EVIDENCE/vulkan-full.txt"
+      - name: Cold and warm graphical imports and configured boot probes
+        run: |
+          set -uo pipefail
+          status=0
+          test ! -d .godot || { echo 'Expected clean checkout without import cache'; exit 1; }
+          for mode in cold warm; do
+            timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_BIN" --verbose --audio-driver Dummy --rendering-method "$STAGE00_EXPECTED_RENDERER" --path . --import --log-file "$STAGE00_EVIDENCE/$mode-import.engine.log" 2>&1 | tee "$STAGE00_EVIDENCE/$mode-import.log" || status=1
+            STAGE00_PROBE_MODE="$mode" timeout 150s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_BIN" --verbose --audio-driver Dummy --rendering-method "$STAGE00_EXPECTED_RENDERER" --path . --resolution 1280x720 --script res://scripts/tools/stage00_startup_probe.gd --log-file "$STAGE00_EVIDENCE/$mode-boot.engine.log" 2>&1 | tee "$STAGE00_EVIDENCE/$mode-boot.log" || status=1
+          done
+          exit "$status"
+      - name: Strict startup diagnostics gate
+        if: always()
+        run: |
+          set -euo pipefail
+          for mode in cold warm; do
+            test -s "$STAGE00_EVIDENCE/$mode-import.log"
+            test -s "$STAGE00_EVIDENCE/$mode-boot.log"
+            test -s "$STAGE00_EVIDENCE/$mode-home.png"
+            grep -q "STAGE00_STARTUP: PASS" "$STAGE00_EVIDENCE/$mode-boot.log"
+            if [[ "$STAGE00_EXPECTED_RENDERER" == "mobile" ]]; then
+              grep -Eiq 'Vulkan .*Mobile' "$STAGE00_EVIDENCE/$mode-import.log"
+            else
+              grep -Eiq 'OpenGL API .*Compatibility' "$STAGE00_EVIDENCE/$mode-import.log"
+            fi
+          done
+          if grep -Ein 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|Leaked instance:|resources still in use|RID allocations.*leaked' "$STAGE00_EVIDENCE/"*.log; then
+            echo 'Unresolved startup diagnostics: qualification failed'
+            exit 1
+          fi
+      - name: Preserve raw logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage00-${{ matrix.version }}-${{ matrix.renderer }}
+          path: ${{ env.STAGE00_EVIDENCE }}
+          if-no-files-found: error
