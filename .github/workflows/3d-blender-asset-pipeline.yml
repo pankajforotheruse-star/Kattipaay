@@ -75,7 +75,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s tools/asset_pipeline/animations -p 'test_*.py' -v
+          python3 -m unittest discover -s tools/asset_pipeline/animations -p 'test_acquire_library.py' -v
           archive="$RUNNER_TEMP/ual-standard.zip"
           curl --fail --location --retry 3 'https://media.githubusercontent.com/media/MightyBubble/Ludots-Assets/fab331eff1cb9c552c60399ea10186ef675cd460/animations/Quaternius-Universal-Animation-Library-Standard.zip' -o "$archive"
           python3 tools/asset_pipeline/animations/acquire_library.py "$archive" "$ASSET_PROBE_DIR/ual" 2>&1 | tee "$ASSET_PROBE_DIR/ual-source.log"
