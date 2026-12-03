@@ -12,7 +12,7 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Blender 5.3.0 and Godot 4.4 Stable
@@ -109,6 +109,25 @@ jobs:
           grep -Fq 'UAL_GODOT: PASS' "$ASSET_PROBE_DIR/ual/roundtrip-godot.log"
           python3 tools/asset_pipeline/animations/compare_reports.py "$ASSET_PROBE_DIR/ual" | tee "$ASSET_PROBE_DIR/ual/roundtrip-report.log"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/ual/source-godot.log" "$ASSET_PROBE_DIR/ual/blender.log" "$ASSET_PROBE_DIR/ual/roundtrip-godot.log"; then
+            exit 1
+          fi
+      - name: Retarget math regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/test_retarget_math.py -- 2>&1 | tee "$ASSET_PROBE_DIR/ual/retarget-math.log"
+      - name: Bake eight motions to the licensed existing human candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$ASSET_PROBE_DIR/retarget"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/bake_retarget.py -- "$ASSET_PROBE_DIR/ual/source-in-place.glb" "$PWD/assets/3d/production/human.glb" "$ASSET_PROBE_DIR/retarget" 2>&1 | tee "$ASSET_PROBE_DIR/retarget/bake.log"
+          grep -Fq 'RETARGET_BAKE: PASS' "$ASSET_PROBE_DIR/retarget/bake.log"
+          cp assets/3d/production/THIRD_PARTY_NOTICES.md "$ASSET_PROBE_DIR/retarget/LICENSE-NOTICES.md"
+          cp tools/asset_pipeline/animations/check_retarget.gd.txt "$ASSET_PROBE_PROJECT/check_retarget.gd"
+          UAL_GLB="$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" UAL_REPORT="$ASSET_PROBE_DIR/retarget/godot-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_retarget.gd 2>&1 | tee "$ASSET_PROBE_DIR/retarget/godot.log"
+          grep -Fq 'UAL_GODOT: PASS' "$ASSET_PROBE_DIR/retarget/godot.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/retarget/"*.log; then
             exit 1
           fi
       - name: Preserve qualification evidence
