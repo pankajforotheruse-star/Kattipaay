@@ -31,3 +31,8 @@ Separate unit math, physics integration, actual GUI/input injection, scenario st
 
 ## Stage 00 status
 Audit/disposition and architecture documented; startup failure localized to Vulkan initialization in observed CI; runner hypothesis qualification workflow added, not yet validated at time of writing. User startup log and physical hardware/asset production verification outstanding. No game code changed. Stage 00 not fully accepted; Stage 01 may only be called a prototype until quality gate reviewed.
+
+## Additional quality gates (owner feedback)
+- Q22 Discipline review: record at least two alternatives and adversarial review per relevant discipline, evidence/tradeoffs and selected rationale. Actual independent agents only when available; label sequential reviews accurately. All previous gates retain veto.
+- Q23 Modularity: each component owns coherent state, documented command/event boundaries and tests; no duplicate source of truth. Regression across extracted modules before replacing legacy behavior.
+- Q24 Art selection: compare at least three environment and humanoid character concepts with identical scale and representative rendered interaction poses. Owner-approved default, selectable alternatives only after equivalent physical and performance qualification. No broken old robot as final, no cosmetic competitive advantage.
