@@ -33,6 +33,12 @@ class RetargetMathTests(unittest.TestCase):
         self.assertEqual(set(mapping),set(CORE)); self.assertNotIn('Backpack',mapping.values())
         with self.assertRaises(ValueError): resolve_bones(names+['mixamorig:Hips'],'target')
         with self.assertRaises(ValueError): resolve_bones(names[1:],'target')
+    def test_exact_clip_identity_rejects_idle_variants_and_duplicates(self):
+        from retarget_math import select_clip_name
+        names=['Crouch_Idle_Loop','Idle_Loop','Pistol_Idle_Loop','Swim_Idle_Loop']
+        self.assertEqual(select_clip_name(names,'Idle_Loop'),'Idle_Loop')
+        with self.assertRaises(ValueError): select_clip_name(['Crouch_Idle_Loop'],'Idle_Loop')
+        with self.assertRaises(ValueError): select_clip_name(['Idle_Loop','Idle_Loop.001'],'Idle_Loop')
     def test_invalid_matrices_rejected(self):
         with self.assertRaises(ValueError): transfer_orientation(np.zeros((3,3)),np.eye(3),np.eye(3),np.eye(3))
         with self.assertRaises(ValueError): rotation_between([float('nan'),0,0],[1,0,0])

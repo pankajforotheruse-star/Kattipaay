@@ -9,7 +9,7 @@ import numpy as np
 from mathutils import Matrix
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from retarget_math import CORE, NEXT, body_frame, proper, transfer_orientation, local_rotation, hip_displacement, resolve_bones, unit
+from retarget_math import CORE, NEXT, body_frame, proper, transfer_orientation, local_rotation, hip_displacement, resolve_bones, unit, select_clip_name
 
 CLIPS = ("Idle_Loop", "Walk_Loop", "Jog_Fwd_Loop", "Crouch_Idle_Loop",
          "Crouch_Fwd_Loop", "Jump_Start", "Jump_Loop", "Jump_Land")
@@ -37,10 +37,8 @@ def rig_import(path):
     return rigs[0], objects, list(set(bpy.data.actions)-before_actions)
 
 def choose_action(actions, clip):
-    candidates=[a for a in actions if a.name.lower().split("|")[-1].split(".")[0] == clip.lower()
-                or a.name.lower().split("|")[-1].split(".")[0].endswith("_"+clip.lower())]
-    require(len(candidates)==1, f"Ambiguous/missing {clip}: {[a.name for a in actions]}")
-    return candidates[0]
+    name=select_clip_name([action.name for action in actions],clip)
+    return next(action for action in actions if action.name==name)
 
 def attach(rig, action):
     rig.animation_data_create()
@@ -141,8 +139,8 @@ def main():
                     pb.location=tuple(base.T@shift)
                     max_horizontal=max(max_horizontal,float(np.linalg.norm(shift-tf[:,1]*(shift@tf[:,1]))))
                 if key:
-                    pb.keyframe_insert(data_path="rotation_quaternion",frame=frame+1,group=b.name)
-                    if key=="hips": pb.keyframe_insert(data_path="location",frame=frame+1,group=b.name)
+                    pb.keyframe_insert(data_path="rotation_quaternion",frame=at,group=b.name)
+                    if key=="hips": pb.keyframe_insert(data_path="location",frame=at,group=b.name)
             bpy.context.view_layer.update()
             # Verify evaluated target, not merely our intermediate matrix.
             for k in mapped:

@@ -77,3 +77,10 @@ def hip_displacement(delta,source_up,target_up,ratio):
     delta=np.asarray(delta,dtype=float)
     if not np.isfinite(delta).all() or not np.isfinite(ratio) or ratio<=0: raise ValueError('invalid hip displacement or scale')
     return unit(target_up)*float(delta@unit(source_up))*ratio
+
+
+def select_clip_name(names, clip):
+    import re
+    matches=[n for n in names if re.sub(r'\.\d{3}$','',n.rsplit('|',1)[-1]).casefold()==clip.casefold()]
+    if len(matches)!=1: raise ValueError(f'expected exactly one {clip}: {matches}')
+    return matches[0]
