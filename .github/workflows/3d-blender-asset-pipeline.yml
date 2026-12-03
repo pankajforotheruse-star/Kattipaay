@@ -130,6 +130,14 @@ jobs:
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/retarget/"*.log; then
             exit 1
           fi
+      - name: Render actual retargeted character for visual inspection
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$ASSET_PROBE_DIR/retarget" 2>&1 | tee "$ASSET_PROBE_DIR/retarget/render.log"
+          grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 9 poses' "$ASSET_PROBE_DIR/retarget/render.log"
+          test "$(find "$ASSET_PROBE_DIR/retarget" -maxdepth 1 -name 'review-*.jpg' -size +0c | wc -l)" -eq 9
+          if grep -Ei 'Error:|Traceback' "$ASSET_PROBE_DIR/retarget/render.log"; then exit 1; fi
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
