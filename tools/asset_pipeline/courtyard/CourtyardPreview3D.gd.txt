@@ -24,6 +24,10 @@ var status: Label
 var screenshot_count := 0
 var keys := {}
 var contact_invalid := 0
+var framing_head := -1
+var framing_counts := {}
+var settled_aim_checks := 0
+var settled_aim_framed := 0
 
 func _ready() -> void:
 	qa = "--courtyard-qa" in OS.get_cmdline_user_args()
@@ -48,6 +52,11 @@ func _ready() -> void:
 	if not avatar.install(actor, collider, ProjectSettings.globalize_path("res://character.glb")):
 		_fail("Candidate rig, wardrobe or clip qualification rejected")
 		return
+	framing_head = avatar._bone("head")
+	if framing_head < 0:
+		_fail("Camera framing landmark missing")
+		return
+	shoulder.framing_v2 = true
 	view = Camera3D.new()
 	add_child(view)
 	view.current = true
@@ -230,6 +239,7 @@ func _physics_process(delta: float) -> void:
 		return
 	status.text = "Exploration candidate   |   "+avatar.driver.state.replace("_"," ").capitalize()
 	if qa:
+		_record_framing(target)
 		peak_speed = maxf(peak_speed,actual_speed)
 		if tick>=310 and tick<335 and actor.position.x>6.7 and actual_speed<.2:
 			reached_wall = true
@@ -245,11 +255,52 @@ func _physics_process(delta: float) -> void:
 		if tick%5==0 and DisplayServer.get_name()!="headless":
 			_capture(tick/5-1)
 		if tick==600:
+			var report := {"profile":"wide_aim_alternate_shoulder","modes":framing_counts,
+				"settled_aim_checks":settled_aim_checks,"settled_aim_framed":settled_aim_framed}
+			var file := FileAccess.open(evidence.path_join("framing-report.json"),FileAccess.WRITE)
+			if file == null:
+				_fail("Unable to preserve camera framing metrics")
+				return
+			file.store_string(JSON.stringify(report,"  "))
+			file.close()
+			print("COURTYARD_FRAMING: ",JSON.stringify(report))
+			if settled_aim_checks != 30 or settled_aim_framed < 24:
+				_fail("Clear-route settled crouch aim crops character landmarks")
+				return
 			if not reached_wall or peak_speed<2.7 or actor.position.distance_to(start_position)<1.0:
 				_fail("Physical courtyard route did not exercise wall and movement")
 				return
 			print("COURTYARD_PREVIEW: PASS ticks=",tick," bone_checks=",checks," wall=",reached_wall," peak=",peak_speed)
 			call_deferred("_finish")
+
+## Measure actual animated skeleton landmarks in screen space, not merely
+## avatar.visible. This does not certify mesh occlusion or final art.
+func _record_framing(target: Vector3) -> void:
+	var mode := "aim_crouched" if aiming and avatar.crouched else ("aim_standing" if aiming else ("crouched" if avatar.crouched else "explore"))
+	if not framing_counts.has(mode):
+		framing_counts[mode] = {"ticks":0,"all_landmarks_inside":0,"short_boom":0,"physical_target_ticks":0,"aligned_target_ticks":0}
+	var counts: Dictionary = framing_counts[mode]
+	counts["ticks"] += 1
+	var safe_rect := view.get_viewport().get_visible_rect().grow(-12.0)
+	var framed := true
+	var landmarks: Array[int] = avatar.foot_indices.duplicate()
+	landmarks.append(framing_head)
+	for index in landmarks:
+		var point := avatar.skeleton.to_global(avatar.skeleton.get_bone_global_pose(index).origin)
+		if view.is_position_behind(point) or not safe_rect.has_point(view.unproject_position(point)):
+			framed = false
+	if framed:
+		counts["all_landmarks_inside"] += 1
+	if shoulder.boom_distance < 1.5:
+		counts["short_boom"] += 1
+	if aiming and target.is_finite():
+		counts["physical_target_ticks"] += 1
+		if (-view.global_basis.z).dot((target-view.global_position).normalized()) > 0.999:
+			counts["aligned_target_ticks"] += 1
+	if tick >= 475 and tick < 505:
+		settled_aim_checks += 1
+		if framed and aiming and avatar.crouched:
+			settled_aim_framed += 1
 
 func _capture(frame: int) -> void:
 	await RenderingServer.frame_post_draw

@@ -77,6 +77,25 @@ func _run() -> void:
 	_update(0.0,true,true,true,target)
 	_check(rig.boom_distance < 2.0 and rig.boom_distance > 1.5, "Close shoulder drawing mode")
 	_check((-view.global_basis.z).dot((target-view.global_position).normalized()) > 0.999, "Aim aligned to physical contact")
+	# Comparison profile retains physical aim and chooses a safer shoulder.
+	rig.framing_v2 = true
+	_update(0.0,true,true,true,target)
+	_check(rig.boom_distance > 2.5 and view.fov >= 63.0, "Wide crouch aim composition")
+	_check((-view.global_basis.z).dot((target-view.global_position).normalized()) > 0.999, "Wide aim still aligned to contact")
+	var near_side := _wall(Vector3(0.52,1.3,0),Vector3(0.20,2.6,8))
+	await physics_frame
+	await physics_frame
+	_update(0.0,false,false,true)
+	_check(rig.shoulder_side < 0.0 and rig.shoulder < 0.0, "Side-wall clearance switches shoulder")
+	_check(rig.boom_distance > 3.5, "Opposite shoulder restores clear exploration boom")
+	near_side.queue_free()
+	await process_frame
+	await physics_frame
+	await physics_frame
+	_update(0.0,false,false,true)
+	_check(rig.shoulder_side < 0.0, "No gratuitous shoulder flip in open space")
+	rig.framing_v2 = false
+	_update(0.0,false,false,true)
 	# Corner camera orbit: never interpolate a world-space camera through walls.
 	var side := _wall(Vector3(1.0,1.3,0),Vector3(0.2,2.6,5))
 	var back := _wall(Vector3(0,1.3,1.0),Vector3(5,2.6,0.2))

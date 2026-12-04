@@ -9,6 +9,9 @@ const MIN_VIEW_DISTANCE := 0.68
 const RESTORE_RATE := 9.0
 const AIM_DISTANCE := 1.65
 const EXPLORE_DISTANCE := 3.65
+const WIDE_AIM_DISTANCE := 2.25
+const WIDE_CROUCH_AIM_DISTANCE := 2.65
+const SHOULDER_SWITCH_GAIN := 0.45
 var sphere := SphereShape3D.new()
 var view_yaw := 0.0
 var view_pitch := -0.14
@@ -17,6 +20,9 @@ var boom_distance := 0.0
 var shoulder := 0.45
 var obstructed := false
 var initialized := false
+## Opt-in comparison profile. Existing game/camera tests keep original framing.
+var framing_v2 := false
+var shoulder_side := 1.0
 
 func _init() -> void:
 	sphere.radius = RADIUS
@@ -57,12 +63,25 @@ func update_view(actor: CharacterBody3D, camera: Camera3D, yaw: float, pitch: fl
 	view_yaw = lerp_angle(view_yaw, yaw, blend)
 	view_pitch = lerpf(view_pitch, clampf(pitch, -1.10, 0.70), blend)
 	eye_height = lerpf(eye_height, 0.27 if crouched else 0.60, blend)
-	shoulder = lerpf(shoulder, 0.55 if aiming else 0.32, blend)
 	var pivot := actor.global_position + Vector3.UP * eye_height
 	var forward := Vector3(-sin(view_yaw), 0.0, -cos(view_yaw))
 	var right := Vector3(cos(view_yaw), 0.0, -sin(view_yaw))
 	var length := AIM_DISTANCE if aiming else EXPLORE_DISTANCE
-	var offset := -forward * length * cos(view_pitch) + Vector3.UP * (0.25 - length * sin(view_pitch)) + right * shoulder
+	if framing_v2 and aiming:
+		length = WIDE_CROUCH_AIM_DISTANCE if crouched else WIDE_AIM_DISTANCE
+	var lateral := 0.55 if aiming else 0.32
+	var rear := -forward * length * cos(view_pitch) + Vector3.UP * (0.25 - length * sin(view_pitch))
+	if framing_v2:
+		# Side-wall contact can shorten an otherwise clear rear boom. Compare
+		# both shoulders using the same physical sweep; retain current side
+		# unless the opposite gives meaningfully better clearance.
+		var current_clear := _clear_distance(actor, pivot, rear + right * lateral * shoulder_side)
+		var alternate_clear := _clear_distance(actor, pivot, rear - right * lateral * shoulder_side)
+		if alternate_clear >= 0.0 and alternate_clear > current_clear + SHOULDER_SWITCH_GAIN:
+			shoulder_side = -shoulder_side
+	var desired_shoulder := lateral * shoulder_side if framing_v2 else lateral
+	shoulder = lerpf(shoulder, desired_shoulder, blend)
+	var offset := rear + right * shoulder
 	var clear := _clear_distance(actor, pivot, offset)
 	if clear < 0.0:
 		# Never pretend an already-overlapping pivot has a safe sweep.
@@ -87,7 +106,10 @@ func update_view(actor: CharacterBody3D, camera: Camera3D, yaw: float, pitch: fl
 	camera.global_position = position
 	camera.look_at(focus, Vector3.UP)
 	camera.near = 0.055
-	camera.fov = lerpf(camera.fov, 52.0 if aiming else 63.0, blend)
+	var desired_fov := 52.0 if aiming else 63.0
+	if framing_v2 and aiming:
+		desired_fov = 64.0 if crouched else 60.0
+	camera.fov = lerpf(camera.fov, desired_fov, blend)
 	initialized = true
 	obstructed = boom_distance < MIN_VIEW_DISTANCE
 	return not obstructed
