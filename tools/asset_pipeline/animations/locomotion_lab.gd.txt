@@ -2,6 +2,8 @@ extends SceneTree
 ## Isolated real-physics animation lab. No existing game scenes or rules altered.
 const Motion := preload("res://NativeLocomotion3D.gd")
 const Motor := preload("res://VillageLocomotion3D.gd")
+const Contact := preload("res://NativeFootContact3D.gd")
+const Shoulder := preload("res://VillageShoulderCamera3D.gd")
 const STEP := 1.0 / 60.0
 var failures: Array[String] = []
 var state_frames: Dictionary = {}
@@ -23,6 +25,15 @@ var max_speed := 0.0
 var max_height := 0.0
 var min_blocked_speed := INF
 var ground_height := 0.0
+var contact := Contact.new()
+var shoulder := Shoulder.new()
+var base_visual_y := 0.0
+var raw_penetration := 0.0
+var residual_penetration := 0.0
+var contact_frames := 0
+var shoulder_frames := 0
+var shoulder_short_frames := 0
+var shoulder_review := false
 var active_mesh_names: Array[String] = []
 var label: Label
 
@@ -121,6 +132,9 @@ func _load_model(path: String) -> bool:
 	visual.scale = Vector3.ONE * ratio
 	visual.position.y = -0.85 - bounds.position.y * ratio
 	print("NATIVE_MODEL_SCALE ratio=", ratio, " forward_yaw=", visual.rotation.y, " bounds=", bounds)
+	base_visual_y = visual.position.y
+	if not contact.install(skeleton, imported.find_children("*", "MeshInstance3D", true, false), foot_indices, actor.position.y - 0.85):
+		return false
 	return driver.install(players[0] as AnimationPlayer)
 
 func _setup() -> void:
@@ -230,6 +244,13 @@ func _tick(tick: int) -> void:
 	if tick >= 535 and tick < 560:
 		min_blocked_speed = minf(min_blocked_speed, actual_speed)
 	skeleton.force_update_all_bone_transforms()
+	var contact_result := contact.apply(visual, base_visual_y, ground_height, actor.is_on_floor(), STEP)
+	if not is_finite(float(contact_result["raw"])) or not is_finite(float(contact_result["corrected"])):
+		failures.append("Non-finite sole sample")
+	elif actor.is_on_floor():
+		contact_frames += 1
+		raw_penetration = maxf(raw_penetration, ground_height - float(contact_result["raw"]))
+		residual_penetration = maxf(residual_penetration, ground_height - float(contact_result["corrected"]))
 	for i in range(skeleton.get_bone_count()):
 		var q := skeleton.get_bone_pose_rotation(i)
 		var pose := skeleton.get_bone_global_pose(i)
@@ -243,11 +264,25 @@ func _tick(tick: int) -> void:
 			var p := skeleton.global_transform * skeleton.get_bone_global_pose(i).origin
 			feet.append([p.x, p.y, p.z])
 		foot_samples.append({"tick": tick, "state": driver.state, "speed": actual_speed, "feet": feet, "grounded": actor.is_on_floor()})
-	camera.global_position = actor.global_position + Vector3(-3.3, 1.5, -3.2)
-	camera.look_at(actor.global_position + Vector3.UP * 0.12)
+	if shoulder_review:
+		var aiming := tick >= 345 and tick < 370
+		var direction := -actor.global_basis.z
+		var target := actor.global_position + direction * 0.85 - Vector3.UP * 0.80 if aiming else Vector3.INF
+		var safe := shoulder.update_view(actor, camera, actor.rotation.y, -0.36 if aiming else -0.14, crouched, aiming, STEP, tick == 0, target)
+		if not shoulder.position_clear(actor, camera.global_position):
+			failures.append("Shoulder camera intersects environment")
+		if not camera.global_transform.is_finite() or not visual.visible:
+			failures.append("Shoulder camera invalid or avatar hidden")
+		shoulder_frames += 1
+		if not safe:
+			shoulder_short_frames += 1
+	else:
+		camera.global_position = actor.global_position + Vector3(-3.3, 1.5, -3.2)
+		camera.look_at(actor.global_position + Vector3.UP * 0.12)
 	label.text = "LOCOMOTION LAB   |   %s   |   %.2f m/s" % [driver.state.to_upper(), actual_speed]
 
 func _run() -> void:
+	shoulder_review = OS.get_environment("MOTION_LAB_CAMERA") == "shoulder"
 	_setup()
 	var path := OS.get_environment("UAL_GLB")
 	var output := OS.get_environment("MOTION_LAB_OUT")
@@ -281,7 +316,12 @@ func _run() -> void:
 	_require(max_height > 1.25, "Jump did not leave floor")
 	_require(actor.position.x < 4.0 and min_blocked_speed < 0.15, "Wall did not block actor")
 	_require(not capture or recorded == 120, "Missing rendered sequence frames")
-	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "failures": failures}
+	_require(contact_frames > 400, "Insufficient grounded sole sampling")
+	_require(raw_penetration > 0.02, "Baseline penetration not reproduced")
+	_require(residual_penetration < 0.012, "Residual floor penetration exceeds 12mm")
+	_require(not shoulder_review or shoulder_frames == 600, "Shoulder review incomplete")
+	print("NATIVE_CONTACT raw_m=", raw_penetration, " residual_m=", residual_penetration, " grounded_frames=", contact_frames, " shoulder_frames=", shoulder_frames, " short=", shoulder_short_frames)
+	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
 	if file == null:
 		failures.append("Unable to write lab report")
@@ -289,6 +329,8 @@ func _run() -> void:
 		file.store_string(JSON.stringify(report, "\t"))
 		file.close()
 	driver.player = null
+	contact.samples.clear()
+	contact.skeleton = null
 	world.queue_free()
 	await process_frame
 	await process_frame
