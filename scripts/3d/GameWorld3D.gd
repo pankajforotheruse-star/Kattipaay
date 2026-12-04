@@ -273,13 +273,21 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	super._unhandled_input(event)
 
+func _clear_accepted_motion() -> void:
+	for body in [walker, cpu_body]:
+		if is_instance_valid(body):
+			body.set_meta("actual_planar_velocity", Vector3.ZERO)
+
 func _physics_process(delta: float) -> void:
 	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0:
+		_clear_accepted_motion()
 		return
 	# Existing graybox controller moves one controllable human.
 	# Disable original debug territory switch; enforce phase gates here.
 	super._physics_process(delta)
 	if practice_active:
+		if is_instance_valid(cpu_body):
+			cpu_body.set_meta("actual_planar_velocity", Vector3.ZERO)
 		return
 	var human_moving := Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_D) or mobile_move.length_squared() > 0.05
 	if human_moving or (draw_controller != null and draw_controller.current != null):
@@ -1815,6 +1823,7 @@ func _set_match_paused(paused: bool) -> void:
 		_set_game_cursor()
 
 func _reset_match_input() -> void:
+	_clear_accepted_motion()
 	current_target = null
 	if strike_prompt != null:
 		strike_prompt.hide()

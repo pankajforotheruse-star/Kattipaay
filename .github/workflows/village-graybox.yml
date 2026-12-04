@@ -102,6 +102,13 @@ jobs:
           timeout 90s ./Godot_v4.4-stable_linux.x86_64 --headless --path . --script res://scripts/tests/ChalkGaon3DParityHardening.gd --log-file 3d-parity-hardening.log
           grep -q 'CHALK_GAON_3D_PARITY_HARDENING: PASS' 3d-parity-hardening.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-parity-hardening.log
+      - name: Candidate shoulder camera physical obstruction and aim alignment
+        if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+        run: |
+          set -euo pipefail
+          timeout 90s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DShoulderCameraQA.gd --log-file 3d-shoulder-camera.log
+          grep -q 'CHALK_GAON_3D_SHOULDER_CAMERA: PASS' 3d-shoulder-camera.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked' 3d-shoulder-camera.log; then exit 1; fi
       - name: Planned village connectivity and fixed-tick locomotion
         run: |
           set -euo pipefail
@@ -216,5 +223,6 @@ jobs:
             3d-writing-qa.log
             3d-remaining-interaction.log
             3d-village-plan.log
+            3d-shoulder-camera.log
             3d-production-*.log
           if-no-files-found: ignore

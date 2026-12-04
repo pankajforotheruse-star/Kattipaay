@@ -52,6 +52,10 @@ func _run() -> void:
 		for i in range(6):
 			await process_frame
 		_check(game.navigation_ready and game.waiting_for_ready and game.readiness_panel.visible, "Navigation and readiness panel")
+		game.walker.set_meta("actual_planar_velocity", Vector3(3,0,0))
+		game.cpu_body.set_meta("actual_planar_velocity", Vector3(3,0,0))
+		game._physics_process(1.0 / 60.0)
+		_check(game.walker.get_meta("actual_planar_velocity") == Vector3.ZERO and game.cpu_body.get_meta("actual_planar_velocity") == Vector3.ZERO, "Readiness clears stale accepted motion")
 		_check(game.camera.current, "Current 3D camera exists")
 		_check(game.camera.global_transform.is_finite(), "Camera transform is finite")
 		_check(game.camera_rig is VillageCamera3D, "Independent camera controller installed")
