@@ -416,6 +416,10 @@ func _physics_process(delta: float) -> void:
 	if not _player_position_allowed(walker.global_position):
 		walker.global_position = before_move
 		walker.velocity = Vector3.ZERO
+	# The accepted displacement includes step resolution and territory rollback.
+	# Presentation must never animate a rejected or obstructed movement command.
+	var accepted_motion := (walker.global_position - before_move) / maxf(delta, 0.000001)
+	walker.set_meta("actual_planar_velocity", Vector3(accepted_motion.x, 0, accepted_motion.z))
 	if soundscape != null:
 		soundscape.movement_step(walker, before_move, walker_grounded, delta)
 	walker.set_meta("view_yaw", yaw)

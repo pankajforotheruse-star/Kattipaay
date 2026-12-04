@@ -266,13 +266,23 @@ func focus_on(point: Vector3, seconds: float) -> void:
 	focus_point = point
 	focus_left = maxf(seconds, 0.0)
 
+## A forward gait must face accepted travel. View/inspection targets may
+## control the stationary pose, but cannot override a moving body heading.
+static func travel_facing(actual_velocity: Vector3, stationary_facing: Vector3) -> Vector3:
+	var planar := Vector3(actual_velocity.x, 0, actual_velocity.z)
+	if planar.is_finite() and planar.length_squared() > MOVING_SPEED * MOVING_SPEED:
+		return planar
+	return Vector3(stationary_facing.x, 0, stationary_facing.z) if stationary_facing.is_finite() else Vector3.ZERO
+
 func _process(delta: float) -> void:
 	var actor := get_parent() as CharacterBody3D
 	if actor == null:
 		return
 	var horizontal := Vector3(actor.velocity.x, 0, actor.velocity.z)
+	var actual_velocity: Vector3 = actor.get_meta("actual_planar_velocity", actor.get_real_velocity())
 	var speed := horizontal.length()
-	var moving := speed > MOVING_SPEED or absf(actor.velocity.y) > 0.8
+	# Intent still cancels writing; authored gait is driven by actual travel.
+	var moving := speed > MOVING_SPEED or Vector2(actual_velocity.x, actual_velocity.z).length() > MOVING_SPEED or absf(actor.velocity.y) > 0.8
 	if moving or not carrying_chalk or (contact_active and not can_reach_contact(actor.global_position, contact_point)):
 		cancel_writing()
 	elif not contact_active and hover_left > 0.0:
@@ -280,20 +290,20 @@ func _process(delta: float) -> void:
 		writing_state = "hover" if hover_left > 0.0 else "carry"
 	var writing := carrying_chalk and (contact_active or hover_left > 0.0) and not moving
 	focus_left = maxf(0.0, focus_left - delta)
-	var facing := (contact_point - actor.global_position) if writing else horizontal
-	if not writing and not moving and focus_left > 0.0:
-		facing = focus_point - actor.global_position
-	elif not writing and actor.has_meta("view_yaw") and (not moving or opponent):
+	var stationary_facing := Vector3.ZERO
+	if focus_left > 0.0:
+		stationary_facing = focus_point - actor.global_position
+	elif actor.has_meta("view_yaw"):
 		var aim_yaw := float(actor.get_meta("view_yaw"))
-		facing = Vector3(-sin(aim_yaw), 0, -cos(aim_yaw))
+		stationary_facing = Vector3(-sin(aim_yaw), 0, -cos(aim_yaw))
+	var facing := (contact_point - actor.global_position) if writing else travel_facing(actual_velocity, stationary_facing)
 	facing.y = 0
 	if facing.length_squared() > 0.001:
 		var desired := atan2(-facing.x, -facing.z)
 		rotation.y = lerp_angle(rotation.y, desired, 1.0 - exp(- (24.0 if writing else 10.0) * delta))
 	# Cadence derives from actual displacement speed, not a rapid timed arm
 	# swing. A two-step cycle covers roughly 1.5m walking / 3m running.
-	var real_velocity := actor.get_real_velocity()
-	var gait_speed := Vector2(real_velocity.x, real_velocity.z).length() if moving else 0.0
+	var gait_speed := Vector2(actual_velocity.x, actual_velocity.z).length() if moving else 0.0
 	var pace := clampf(gait_speed / 5.0, 0.0, 1.5)
 	animation_blend = lerpf(animation_blend, pace, 1.0 - exp(-8.0 * delta))
 	var cycle_length := lerpf(1.5, 3.0, clampf(gait_speed / 5.0, 0.0, 1.0))

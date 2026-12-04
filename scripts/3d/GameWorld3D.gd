@@ -296,12 +296,6 @@ func _physics_process(delta: float) -> void:
 		cpu_body.velocity.z = 0.0
 	else:
 		_advance_bot()
-	var flat_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
-	if flat_velocity.length_squared() > 0.08:
-		cpu_view_yaw = lerp_angle(cpu_view_yaw, atan2(-flat_velocity.x, -flat_velocity.z), minf(1.0, delta * 8.0))
-	elif phase == "SEARCHING" and searcher == CPU_ID and argument_delay <= 0.0:
-		cpu_view_yaw += delta * 1.8
-	cpu_body.set_meta("view_yaw", cpu_view_yaw)
 	var old_bot_position := cpu_body.global_position
 	var bot_grounded := cpu_body.is_on_floor()
 	# move_and_slide modifies velocity on wall impact. Capture the command
@@ -327,6 +321,16 @@ func _physics_process(delta: float) -> void:
 			else:
 				cpu_body.global_position = old_bot_position
 				cpu_body.velocity = Vector3.ZERO
+	# Derive facing and perception from the accepted physical travel, not the
+	# requested route vector before collision/territory resolution.
+	var accepted_motion := (cpu_body.global_position - old_bot_position) / maxf(delta, 0.000001)
+	var actual_planar := Vector3(accepted_motion.x, 0, accepted_motion.z)
+	cpu_body.set_meta("actual_planar_velocity", actual_planar)
+	if actual_planar.length_squared() > 0.08:
+		cpu_view_yaw = lerp_angle(cpu_view_yaw, atan2(-actual_planar.x, -actual_planar.z), 1.0 - exp(-10.0 * delta))
+	elif phase == "SEARCHING" and searcher == CPU_ID and argument_delay <= 0.0:
+		cpu_view_yaw = wrapf(cpu_view_yaw + delta * 1.8, -PI, PI)
+	cpu_body.set_meta("view_yaw", cpu_view_yaw)
 	if soundscape != null:
 		soundscape.movement_step(cpu_body, old_bot_position, bot_grounded, delta, true)
 	if cpu_roof_anchor != Vector3.INF and cpu_body.global_position.distance_to(cpu_roof_anchor) < 1.8 and cpu_body.global_position.y > 3.0:

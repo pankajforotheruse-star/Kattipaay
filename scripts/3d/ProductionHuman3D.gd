@@ -105,7 +105,7 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 	var actor := proxy.get_parent() as CharacterBody3D
 	if actor == null:
 		return
-	var real := actor.get_real_velocity()
+	var real: Vector3 = actor.get_meta("actual_planar_velocity", actor.get_real_velocity())
 	var speed := Vector2(real.x, real.z).length()
 	var proxy_root := proxy.get("visual_root") as Node3D
 	var torso := proxy.get("torso") as Node3D

@@ -22,6 +22,9 @@ func _run() -> void:
 	_check(human.mesh_count > 0 and human.skeleton.get_bone_count() >= 25, "Actual skinned mesh and skeleton")
 	_check(not (rig.head.get_node("HeadHousing") as MeshInstance3D).visible,"Prototype face is no longer rendered")
 	_check(human.clips.has("idle") and human.clips.has("walk"),"Native idle and no-gun running clip")
+	_check(CharacterRig3D.travel_facing(Vector3(0,0,-2), Vector3.BACK) == Vector3(0,0,-2), "Forward gait follows actual displacement even when CPU view target is behind")
+	_check(CharacterRig3D.travel_facing(Vector3(2,0,0), Vector3.FORWARD) == Vector3(2,0,0), "Wall slide heading follows actual sideways travel")
+	_check(CharacterRig3D.travel_facing(Vector3.ZERO, Vector3.BACK) == Vector3.BACK, "Stopped actor may inspect without marching backwards")
 	for node in human.find_children("*","MeshInstance3D",true,false):
 		var label := str(node.name).to_lower()
 		_check(not ("gun" in label or "rifle" in label or "weapon" in label or "cannon" in label), "No weapon mesh in the live robot")
