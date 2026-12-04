@@ -141,6 +141,12 @@ func _setup_hud() -> void:
 	status.add_theme_font_size_override("font_size",15)
 	status.add_theme_color_override("font_shadow_color",Color(0,0,0,.8))
 	layer.add_child(status)
+	var credit := Label.new()
+	credit.text = "Surface textures: Powered by Poly Haven"
+	credit.position = Vector2(25,70)
+	credit.add_theme_font_size_override("font_size",12)
+	credit.add_theme_color_override("font_shadow_color",Color(0,0,0,.8))
+	layer.add_child(credit)
 	var help := Label.new()
 	help.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	help.position = Vector2(24,0)
@@ -236,8 +242,8 @@ func _physics_process(delta: float) -> void:
 				_fail("Invalid imported bone pose")
 				return
 			checks += 1
-		if tick%60==0 and DisplayServer.get_name()!="headless":
-			_capture(tick)
+		if tick%5==0 and DisplayServer.get_name()!="headless":
+			_capture(tick/5-1)
 		if tick==600:
 			if not reached_wall or peak_speed<2.7 or actor.position.distance_to(start_position)<1.0:
 				_fail("Physical courtyard route did not exercise wall and movement")
@@ -256,7 +262,7 @@ func _capture(frame: int) -> void:
 func _finish() -> void:
 	if DisplayServer.get_name()!="headless":
 		await RenderingServer.frame_post_draw
-		if screenshot_count < 9:
+		if screenshot_count != 120:
 			_fail("Incomplete courtyard evidence")
 			return
 	get_tree().quit(0)

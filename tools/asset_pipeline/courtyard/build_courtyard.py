@@ -1,4 +1,4 @@
-"""Original courtyard art candidate. Blender 5.3, metres, no third-party inputs."""
+"""Original courtyard geometry with verified CC0 photographic materials."""
 import bpy
 import math
 import json
@@ -15,41 +15,87 @@ scene.unit_settings.system="METRIC"
 rng=np.random.default_rng(4137)
 colliders=[]
 groups={}
+scans=pathlib.Path(sys.argv[sys.argv.index("--")+2]).resolve()
+scan_by_style={"soil":"dirt","plaster":"plastered_wall","wood":"fine_grained_wood"}
+if not (scans/"material-provenance.json").is_file():
+    raise RuntimeError("Photographic material provenance missing")
 
-# Texture maps are actual embedded pixels, not Blender-only procedural shaders.
-def material(name, color, roughness, style):
+# Use actual photographed surface detail on major surfaces. Material variants
+# are baked to texture pixels, so glTF imports the same appearance in Godot.
+def periodic_noise(n, freq):
+    grid=rng.normal(0,1,(freq,freq))
+    x=np.arange(n)*freq/n
+    i=np.floor(x).astype(int); f=x-i
+    t=f*f*(3-2*f)
+    a=grid[i[:,None]%freq,i[None,:]%freq]
+    b=grid[i[:,None]%freq,(i[None,:]+1)%freq]
+    c=grid[(i[:,None]+1)%freq,i[None,:]%freq]
+    d=grid[(i[:,None]+1)%freq,(i[None,:]+1)%freq]
+    return (a*(1-t[None,:])+b*t[None,:])*(1-t[:,None])+(c*(1-t[None,:])+d*t[None,:])*t[:,None]
+
+def image_from_pixels(name,rgb):
+    h,w,_=rgb.shape
+    image=bpy.data.images.new(name,width=w,height=h,alpha=False)
+    pixels=np.concatenate([np.clip(rgb,.008,.94),np.ones((h,w,1))],axis=2).astype(np.float32)
+    image.pixels.foreach_set(pixels.reshape(-1))
+    image.filepath_raw=str(out/(name.replace(" ","_")+".png"))
+    image.file_format="PNG"
+    image.save()
+    image.pack()
+    return image
+
+def material(name,color,roughness,style):
     mat=bpy.data.materials.new(name)
     mat.use_nodes=True
     mat.diffuse_color=(*color,1)
     nodes=mat.node_tree.nodes
     bsdf=nodes.get("Principled BSDF")
     bsdf.inputs["Roughness"].default_value=roughness
-    n=256
-    y,x=np.mgrid[0:n,0:n]/n
-    noise=np.zeros((n,n))
-    for f,a in [(2,.08),(5,.045),(13,.028),(31,.014),(63,.009)]:
-        noise+=a*np.sin(2*np.pi*(f*x+f*y)+rng.uniform(0,6.28))*np.cos(2*np.pi*(f*y-(f+1)*x)+rng.uniform(0,6.28))
-    noise+=rng.normal(0,.012,(n,n))
-    if style=="wood":
-        noise+=.065*np.sin(2*np.pi*(27*x+.6*np.sin(2*np.pi*y)))+.025*np.cos(2*np.pi*71*x)
-    elif style=="brick":
-        row=np.floor(y*8)
-        u=(x*4+.5*(row%2))%1
-        v=(y*8)%1
-        mortar=(u<.04)|(v<.07)
-        noise+=np.where(mortar,.17,-.015)
-    elif style=="woven":
-        noise+=.09*np.sin(2*np.pi*40*x)*np.sin(2*np.pi*40*y)
-    elif style=="roof":
-        noise+=.035*np.cos(2*np.pi*5*x)
-    rgb=np.clip(np.array(color)[None,None,:]+noise[:,:,None],.015,.95)
-    pixels=np.concatenate([rgb,np.ones((n,n,1))],axis=2).astype(np.float32)
-    image=bpy.data.images.new(name+" Albedo",width=n,height=n,alpha=False)
-    image.pixels.foreach_set(pixels.reshape(-1))
-    image.filepath_raw=str(out/(name.replace(" ","_")+".png"))
-    image.file_format="PNG"
-    image.save()
-    image.pack()
+    if style in scan_by_style:
+        asset=scan_by_style[style]
+        original=bpy.data.images.load(str(scans/(asset+"-diffuse.jpg")),check_existing=True)
+        w,h=original.size
+        pixels=np.empty(w*h*4,dtype=np.float32)
+        original.pixels.foreach_get(pixels)
+        rgb=pixels.reshape(h,w,4)[:,:,:3].copy()
+        # Modest tint rather than repainting high frequency photographic detail.
+        tint=np.array(color,dtype=np.float32)
+        tint=tint/max(float(tint.max()),.001)
+        rgb=rgb*(.62+.38*tint[None,None,:])
+        # Larger, naturally varying repeat scale; tone down contrast for chalk readability.
+        mean=rgb.mean(axis=(0,1),keepdims=True)
+        rgb=mean+(rgb-mean)*(.68 if style=="plaster" else .85)
+        if style=="plaster":
+            rgb*=1.12
+        image=image_from_pixels(name+" Albedo",rgb)
+        normal=bpy.data.images.load(str(scans/(asset+"-normal.jpg")),check_existing=True)
+        normal.colorspace_settings.name="Non-Color"
+        normal.pack()
+        ntex=nodes.new("ShaderNodeTexImage"); ntex.image=normal
+        nmap=nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value=.65 if style=="soil" else .45
+        mat.node_tree.links.new(ntex.outputs["Color"],nmap.inputs["Color"])
+        mat.node_tree.links.new(nmap.outputs["Normal"],bsdf.inputs["Normal"])
+        rough=bpy.data.images.load(str(scans/(asset+"-roughness.jpg")),check_existing=True)
+        rough.colorspace_settings.name="Non-Color"
+        rough.pack()
+        rtex=nodes.new("ShaderNodeTexImage");rtex.image=rough
+        mat.node_tree.links.new(rtex.outputs["Color"],bsdf.inputs["Roughness"])
+    else:
+        n=512
+        y,x=np.mgrid[0:n,0:n]/n
+        # Random smooth periodic noise replaces coherent sinusoidal cross-hatching.
+        noise=sum(a*periodic_noise(n,f) for f,a in [(3,.027),(7,.018),(17,.012),(43,.009),(103,.006)])
+        noise+=rng.normal(0,.006,(n,n))
+        if style=="brick":
+            row=np.floor(y*8)
+            u=(x*4+.5*(row%2))%1
+            v=(y*8)%1
+            mortar=(u<.04)|(v<.07)
+            noise+=np.where(mortar,.11,-.012)
+        elif style=="woven":
+            noise+=.022*np.sin(2*np.pi*40*x)*np.sin(2*np.pi*40*y)
+        image=image_from_pixels(name+" Albedo",np.array(color)[None,None,:]+noise[:,:,None])
     tex=nodes.new("ShaderNodeTexImage")
     tex.image=image
     tex.extension="REPEAT"
@@ -61,11 +107,11 @@ m={
  "plaster":material("Limewashed warm plaster",(.70,.59,.43),.91,"plaster"),
  "ochre":material("Ochre clay plaster",(.60,.43,.27),.94,"plaster"),
  "brick":material("Fired brick plinth",(.43,.23,.14),.91,"brick"),
- "stone":material("Sandstone paving",(.47,.43,.36),.94,"plaster"),
+ "stone":material("Sandstone paving",(.47,.43,.36),.94,"stone"),
  "roof":material("Terracotta tiles",(.43,.19,.105),.87,"roof"),
  "wood":material("Weathered timber",(.26,.17,.10),.82,"wood"),
  "blue":material("Faded indigo shutters",(.14,.28,.30),.81,"wood"),
- "clay":material("Earthenware",(.54,.27,.15),.88,"plaster"),
+ "clay":material("Earthenware",(.54,.27,.15),.88,"clay"),
  "rope":material("Woven jute",(.58,.47,.29),.98,"woven"),
  "leaf":material("Dusty olive leaves",(.23,.33,.15),.92,"leaf"),
 }
@@ -90,7 +136,8 @@ def box(name, at, size, key, bevel=.025, solid=False, yaw=0.0, tiling=1.0):
         axes=tuple(i for i in range(3) if i!=axis)
         for i in polygon.loop_indices:
             p=obj.data.vertices[obj.data.loops[i].vertex_index].co
-            uv[i].uv=(p[axes[0]]*tiling,p[axes[1]]*tiling)
+            scale={"soil":.34,"plaster":.38,"ochre":.38,"wood":.60,"blue":.60,"brick":.46}.get(key,1.0)
+            uv[i].uv=((p[axes[0]]+obj.location[axes[0]])*tiling*scale,(p[axes[1]]+obj.location[axes[1]])*tiling*scale)
     if bevel>0:
         mod=obj.modifiers.new("Rounded joinery","BEVEL")
         mod.width=min(bevel,min(size)*.25)
@@ -113,7 +160,7 @@ def mesh_object(name, verts, faces, key, uv_scale=1):
         axes=tuple(i for i in range(3) if i!=axis)
         for i in p.loop_indices:
             v=mesh.vertices[mesh.loops[i].vertex_index].co
-            layer.data[i].uv=(v[axes[0]]*uv_scale,v[axes[1]]*uv_scale)
+            layer.data[i].uv=(v[axes[0]]*uv_scale*.6,v[axes[1]]*uv_scale*.6)
     obj.data.materials.append(m[key])
     return collect(obj,key)
 

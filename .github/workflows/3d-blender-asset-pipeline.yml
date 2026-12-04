@@ -28,7 +28,7 @@ jobs:
           echo "ASSET_PROBE_PROJECT=$RUNNER_TEMP/asset-probe-project" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP/asset-tools"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg libvulkan1 mesa-vulkan-drivers vulkan-tools
           release=https://download.blender.org/release/Blender5.3
           archive=blender-5.3.0-linux-x64.tar.xz
           curl --fail --location --retry 3 "$release/$archive" -o "$archive"
@@ -41,6 +41,17 @@ jobs:
           unzip -q godot.zip
           chmod +x Godot_v4.4-stable_linux.x86_64
           echo "GODOT_BIN=$PWD/Godot_v4.4-stable_linux.x86_64" >> "$GITHUB_ENV"
+          icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          test -s "$icd"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          runtime="$RUNNER_TEMP/courtyard-xdg"
+          mkdir -p "$runtime"
+          chmod 700 "$runtime"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
+          curl --fail --location --retry 3 https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip -o godot-maintenance.zip
+          unzip -q godot-maintenance.zip
+          chmod +x Godot_v4.4.1-stable_linux.x86_64
+          echo "GODOT_MAINTENANCE_BIN=$PWD/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
       - name: Verify missing asset is rejected (negative control)
         shell: bash
         run: |
@@ -175,12 +186,19 @@ jobs:
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$ASSET_PROBE_DIR/shoulder-lab/lab.log"; then exit 1; fi
           ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$ASSET_PROBE_DIR/shoulder-lab/frame-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$ASSET_PROBE_DIR/shoulder-lab/locomotion-review.mp4"
           test -s "$ASSET_PROBE_DIR/shoulder-lab/locomotion-review.mp4"
+      - name: Acquire verified photographic CC0 materials
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/asset_pipeline/courtyard -p 'test_acquire_materials.py' -v
+          python3 tools/asset_pipeline/courtyard/acquire_materials.py "$ASSET_PROBE_DIR/courtyard-materials" | tee "$ASSET_PROBE_DIR/material-acquisition.log"
+          grep -Fq 'COURTYARD_PHOTOGRAPHIC_MAPS: PASS 9' "$ASSET_PROBE_DIR/material-acquisition.log"
       - name: Build original courtyard art and package playable study
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$ASSET_PROBE_DIR/courtyard-art" "$ASSET_PROBE_DIR/playable-courtyard" "$ASSET_PROBE_DIR/courtyard-evidence"
-          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/courtyard/build_courtyard.py -- "$ASSET_PROBE_DIR/courtyard-art" 2>&1 | tee "$ASSET_PROBE_DIR/courtyard-art/build.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/courtyard/build_courtyard.py -- "$ASSET_PROBE_DIR/courtyard-art" "$ASSET_PROBE_DIR/courtyard-materials" 2>&1 | tee "$ASSET_PROBE_DIR/courtyard-art/build.log"
           grep -Fq 'COURTYARD_ART: PASS' "$ASSET_PROBE_DIR/courtyard-art/build.log"
           project="$ASSET_PROBE_DIR/playable-courtyard"
           cp tools/asset_pipeline/courtyard/project.godot.txt "$project/project.godot"
@@ -192,6 +210,7 @@ jobs:
           cp "$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" "$project/character.glb"
           cp assets/3d/production/THIRD_PARTY_NOTICES.md "$project/THIRD_PARTY_NOTICES.md"
           cp docs/3d-stage01-courtyard-study.md "$project/README.md"
+          cp "$ASSET_PROBE_DIR/courtyard-materials/material-provenance.json" "$project/"
           printf '%s\n' "$GITHUB_SHA" > "$project/BUILD_REVISION.txt"
       - name: Play actual courtyard route in Godot 4.4 and capture evidence
         shell: bash
@@ -201,10 +220,14 @@ jobs:
           set -euo pipefail
           project="$ASSET_PROBE_DIR/playable-courtyard"
           export COURTYARD_QA_OUT="$ASSET_PROBE_DIR/courtyard-evidence"
-          "$GODOT_BIN" --headless --path "$project" --editor --import 2>&1 | tee "$COURTYARD_QA_OUT/import.log"
+          # Use the already qualified graphical import path, not the known 4.4.0
+          # headless thumbnail/progress-task failure. Runtime remains 4.4 Stable.
+          timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_MAINTENANCE_BIN" --audio-driver Dummy --rendering-method gl_compatibility --path "$project" --import 2>&1 | tee "$COURTYARD_QA_OUT/import.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|Parse Error|ObjectDB instances leaked|resources still in use|Leaked instance:' "$COURTYARD_QA_OUT/import.log"; then exit 1; fi
           timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path "$project" -- --courtyard-qa 2>&1 | tee "$COURTYARD_QA_OUT/play.log"
           grep -Fq 'COURTYARD_PREVIEW: PASS' "$COURTYARD_QA_OUT/play.log"
-          test "$(find "$COURTYARD_QA_OUT" -name 'courtyard-*.png' -size +0c | wc -l)" -ge 9
+          test "$(find "$COURTYARD_QA_OUT" -name 'courtyard-*.png' -size +0c | wc -l)" -eq 120
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$COURTYARD_QA_OUT/courtyard-%03d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$COURTYARD_QA_OUT/courtyard-review.mp4"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$COURTYARD_QA_OUT/play.log"; then exit 1; fi
           rm -rf "$project/.godot"
           (cd "$ASSET_PROBE_DIR" && zip -qr courtyard-study.zip playable-courtyard)
