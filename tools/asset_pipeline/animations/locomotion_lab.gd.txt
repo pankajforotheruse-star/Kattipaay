@@ -36,6 +36,11 @@ var shoulder_short_frames := 0
 var shoulder_review := false
 var active_mesh_names: Array[String] = []
 var label: Label
+var jump_trace: Array[Dictionary] = []
+var jump_count := 0
+var pre_jump_landing_ticks := 0
+var takeoff_fraction := 0.0
+var landing_fraction := 0.0
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -239,6 +244,20 @@ func _tick(tick: int) -> void:
 	if not driver.update(STEP, actual_speed, actor.is_on_floor(), crouched, jumped):
 		failures.append("Animation driver rejected real physics tick")
 	state_frames[driver.state] = int(state_frames.get(driver.state, 0)) + 1
+	if jumped:
+		jump_count += 1
+	if driver.state == "land" and jump_count == 0:
+		pre_jump_landing_ticks += 1
+	var clip_length := driver.player.get_animation(driver.clips[driver.state]).length
+	var clip_time := driver.player.current_animation_position
+	if driver.state == "takeoff":
+		takeoff_fraction = maxf(takeoff_fraction, clip_time / clip_length)
+	elif driver.state == "land" and jump_count > 0:
+		landing_fraction = maxf(landing_fraction, clip_time / clip_length)
+	if tick < 15 or (tick >= 385 and tick < 450):
+		jump_trace.append({"tick":tick,"jumped":jumped,"grounded":actor.is_on_floor(),
+			"state":driver.state,"clip_time":clip_time,"clip_length":clip_length,
+			"height":actor.position.y,"vertical_speed":actor.velocity.y})
 	max_speed = maxf(max_speed, actual_speed)
 	max_height = maxf(max_height, actor.position.y)
 	if tick >= 535 and tick < 560:
@@ -283,6 +302,7 @@ func _tick(tick: int) -> void:
 
 func _run() -> void:
 	shoulder_review = OS.get_environment("MOTION_LAB_CAMERA") == "shoulder"
+	driver.phase_timing_v2 = OS.get_environment("MOTION_PHASE_PROFILE") != "legacy"
 	_setup()
 	var path := OS.get_environment("UAL_GLB")
 	var output := OS.get_environment("MOTION_LAB_OUT")
@@ -314,6 +334,11 @@ func _run() -> void:
 		_require(int(state_frames.get(mode, 0)) > 2, "State not exercised: " + mode)
 	_require(max_speed > 2.7 and max_speed < 3.5, "Jog speed out of range")
 	_require(max_height > 1.25, "Jump did not leave floor")
+	if driver.phase_timing_v2:
+		_require(jump_count == 1, "Exactly one physics jump expected")
+		_require(pre_jump_landing_ticks == 0, "Spawn must not trigger landing animation")
+		_require(takeoff_fraction >= 0.30 and takeoff_fraction <= 0.45, "Takeoff phase coverage incorrect")
+		_require(landing_fraction >= 0.85, "Stationary landing recovery truncated")
 	_require(actor.position.x < 4.0 and min_blocked_speed < 0.15, "Wall did not block actor")
 	_require(not capture or recorded == 120, "Missing rendered sequence frames")
 	_require(contact_frames > 400, "Insufficient grounded sole sampling")
@@ -321,7 +346,7 @@ func _run() -> void:
 	_require(residual_penetration < 0.012, "Residual floor penetration exceeds 12mm")
 	_require(not shoulder_review or shoulder_frames == 600, "Shoulder review incomplete")
 	print("NATIVE_CONTACT raw_m=", raw_penetration, " residual_m=", residual_penetration, " grounded_frames=", contact_frames, " shoulder_frames=", shoulder_frames, " short=", shoulder_short_frames)
-	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
+	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
 	if file == null:
 		failures.append("Unable to write lab report")
