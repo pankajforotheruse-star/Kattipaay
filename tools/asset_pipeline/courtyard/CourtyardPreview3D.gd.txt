@@ -203,7 +203,14 @@ func _physics_process(delta: float) -> void:
 		_inject("cg_left",tick>=350 and tick<435)
 		_inject("cg_crouch",tick>=440 and tick<505)
 		_inject("cg_jump",tick>=525 and tick<535)
-		aiming = tick>=460 and tick<505
+		# Scripted camera poses on the actual physical courtyard. Keep the
+		# movement route unchanged: standing wall aim is during the stop,
+		# crouched floor aim is during the existing stationary aim interval.
+		var wall_aim := tick>=335 and tick<350
+		var floor_aim := tick>=460 and tick<505
+		aiming = wall_aim or floor_aim
+		yaw = -PI/2.0 if wall_aim else 0.0
+		pitch = -0.65 if floor_aim else -0.14
 		Input.flush_buffered_events()
 	var direction := Input.get_vector("cg_left","cg_right","cg_forward","cg_back")
 	var basis := Basis(Vector3.UP,yaw)
@@ -226,6 +233,7 @@ func _physics_process(delta: float) -> void:
 		return
 	# Camera yaw follows mouse, not the character's movement direction.
 	var target := Vector3.INF
+	var target_normal := Vector3.ZERO
 	if aiming:
 		var eye := actor.position+Vector3.UP*(.27 if avatar.crouched else .60)
 		var ray_dir := Vector3(-sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch))
@@ -233,6 +241,7 @@ func _physics_process(delta: float) -> void:
 		var hit := get_world_3d().direct_space_state.intersect_ray(ray)
 		if not hit.is_empty():
 			target = hit["position"]
+			target_normal = hit["normal"]
 	shoulder.update_view(actor,view,yaw,pitch,avatar.crouched,aiming,delta,tick==1,target)
 	if not shoulder.position_clear(actor,view.position):
 		if qa:
@@ -240,7 +249,7 @@ func _physics_process(delta: float) -> void:
 		return
 	status.text = "Exploration candidate   |   "+avatar.driver.state.replace("_"," ").capitalize()
 	if qa:
-		_record_framing(target)
+		_record_framing(target,target_normal)
 		peak_speed = maxf(peak_speed,actual_speed)
 		if tick>=310 and tick<335 and actor.position.x>6.7 and actual_speed<.2:
 			reached_wall = true
@@ -265,6 +274,15 @@ func _physics_process(delta: float) -> void:
 			file.store_string(JSON.stringify(report,"  "))
 			file.close()
 			print("COURTYARD_FRAMING: ",JSON.stringify(report))
+			var wall_counts: Dictionary = framing_counts.get("aim_standing",{})
+			var floor_counts: Dictionary = framing_counts.get("aim_crouched",{})
+			if int(wall_counts.get("wall_target_ticks",0)) < 10 or int(floor_counts.get("floor_target_ticks",0)) < 30:
+				_fail("Camera route did not acquire actual wall and floor targets")
+				return
+			for counts in [wall_counts,floor_counts]:
+				if int(counts.get("aligned_target_ticks",0)) != int(counts.get("physical_target_ticks",0)):
+					_fail("Camera misaligned with actual ray target")
+					return
 			if settled_aim_checks != 30 or settled_aim_framed < 24:
 				_fail("Clear-route settled crouch aim crops character landmarks")
 				return
@@ -276,10 +294,10 @@ func _physics_process(delta: float) -> void:
 
 ## Measure actual animated skeleton landmarks in screen space, not merely
 ## avatar.visible. This does not certify mesh occlusion or final art.
-func _record_framing(target: Vector3) -> void:
+func _record_framing(target: Vector3, target_normal: Vector3) -> void:
 	var mode := "aim_crouched" if aiming and avatar.crouched else ("aim_standing" if aiming else ("crouched" if avatar.crouched else "explore"))
 	if not framing_counts.has(mode):
-		framing_counts[mode] = {"ticks":0,"all_landmarks_inside":0,"short_boom":0,"physical_target_ticks":0,"aligned_target_ticks":0}
+		framing_counts[mode] = {"ticks":0,"all_landmarks_inside":0,"short_boom":0,"physical_target_ticks":0,"aligned_target_ticks":0,"wall_target_ticks":0,"floor_target_ticks":0}
 	var counts: Dictionary = framing_counts[mode]
 	counts["ticks"] += 1
 	var safe_rect := view.get_viewport().get_visible_rect().grow(-12.0)
@@ -296,6 +314,10 @@ func _record_framing(target: Vector3) -> void:
 		counts["short_boom"] += 1
 	if aiming and target.is_finite():
 		counts["physical_target_ticks"] += 1
+		if target_normal.y > 0.9:
+			counts["floor_target_ticks"] += 1
+		elif absf(target_normal.y) < 0.1:
+			counts["wall_target_ticks"] += 1
 		if (-view.global_basis.z).dot((target-view.global_position).normalized()) > 0.999:
 			counts["aligned_target_ticks"] += 1
 	if tick >= 475 and tick < 505:
