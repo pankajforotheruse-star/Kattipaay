@@ -41,8 +41,13 @@ jobs:
           unzip -q godot.zip
           chmod +x Godot_v4.4-stable_linux.x86_64
           echo "GODOT_BIN=$PWD/Godot_v4.4-stable_linux.x86_64" >> "$GITHUB_ENV"
-          icd=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          test -s "$icd"
+          ls -l /usr/share/vulkan/icd.d
+          icd=""
+          for path in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.json; do
+            if [[ -s "$path" ]]; then icd="$path"; break; fi
+          done
+          test -n "$icd" || { echo "Mesa software Vulkan manifest missing"; exit 1; }
+          echo "Selected software Vulkan manifest: $icd"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
           runtime="$RUNNER_TEMP/courtyard-xdg"
           mkdir -p "$runtime"
@@ -52,6 +57,8 @@ jobs:
           unzip -q godot-maintenance.zip
           chmod +x Godot_v4.4.1-stable_linux.x86_64
           echo "GODOT_MAINTENANCE_BIN=$PWD/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
+          VK_ICD_FILENAMES="$icd" XDG_RUNTIME_DIR="$runtime" xvfb-run -a vulkaninfo > "$ASSET_PROBE_DIR/courtyard-vulkan.txt" 2>&1
+          grep -q 'VK_KHR_surface' "$ASSET_PROBE_DIR/courtyard-vulkan.txt"
       - name: Verify missing asset is rejected (negative control)
         shell: bash
         run: |

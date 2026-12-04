@@ -5,7 +5,7 @@ var world: Node3D
 var holder: CharacterBody3D
 var other: CharacterBody3D
 var cover: RigidBody3D
-var controller: RefCounted
+var controller
 var failures: Array[String] = []
 var checks := 0
 
@@ -144,7 +144,7 @@ func _run() -> void:
 	await _step(125)
 	_check(controller.begin_carry(holder),"Start explicit carry")
 	var destination := Transform3D(original.basis,Vector3(-5.4,.22,0))
-	holder.position = Vector3(-5.4,.85,1.2)
+	holder.position = Vector3(-4.2,.85,1.2)
 	await _settle()
 	for i in range(160):
 		controller.move_carried(holder,destination,DT)
