@@ -25,6 +25,35 @@ def glb_document(data):
     return json.loads(data[20:20 + json_length].decode("utf-8"))
 
 
+def active_mesh_names(doc):
+    """Only meshes reachable from the selected glTF scene; never resurrect disabled outfits."""
+    nodes = doc.get("nodes", [])
+    scenes = doc.get("scenes", [])
+    index = doc.get("scene", 0)
+    if not isinstance(index, int) or not 0 <= index < len(scenes):
+        raise ValueError("invalid active scene")
+    pending = list(scenes[index].get("nodes", []))
+    visited = set()
+    names = []
+    while pending:
+        node_id = pending.pop()
+        if not isinstance(node_id, int) or not 0 <= node_id < len(nodes):
+            raise ValueError("invalid node index")
+        if node_id in visited:
+            continue
+        visited.add(node_id)
+        node = nodes[node_id]
+        pending.extend(node.get("children", []))
+        if "mesh" in node:
+            name = node.get("name")
+            if not isinstance(name, str) or not name or name in names:
+                raise ValueError("missing/ambiguous active mesh name")
+            names.append(name)
+    if not names:
+        raise ValueError("no active meshes")
+    return set(names)
+
+
 def select_member(archive):
     matches = [
         item for item in archive.infolist()

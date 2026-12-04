@@ -3,7 +3,7 @@ import json
 import struct
 import unittest
 import zipfile
-from acquire_library import select_member, inspect_glb
+from acquire_library import select_member, inspect_glb, active_mesh_names
 
 
 def zip_fixture(names):
@@ -40,6 +40,21 @@ class AssetSelectionTests(unittest.TestCase):
         doc["animations"][1]["channels"][0]["target"]["path"] = "translation"
         with self.assertRaisesRegex(ValueError, "no skeletal rotation"):
             inspect_glb(glb_fixture(doc))
+
+    def test_active_scene_excludes_disconnected_and_alternate_outfits(self):
+        doc = {"scene": 0, "scenes": [{"nodes": [0]}, {"nodes": [4]}],
+               "nodes": [{"children": [1, 2]}, {"name": "Body", "mesh": 0},
+                         {"name": "Outfit_original", "mesh": 1},
+                         {"name": "Unreachable", "mesh": 2},
+                         {"name": "Alternate", "mesh": 3}]}
+        self.assertEqual(active_mesh_names(doc), {"Body", "Outfit_original"})
+        doc["nodes"][2]["name"] = "Body"
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            active_mesh_names(doc)
+        doc["nodes"][2]["name"] = "Outfit_original"
+        doc["scenes"][0]["nodes"].append(100)
+        with self.assertRaisesRegex(ValueError, "invalid node index"):
+            active_mesh_names(doc)
 
     def test_rejects_bad_glb(self):
         with self.assertRaises(ValueError):

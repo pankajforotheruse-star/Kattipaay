@@ -10,6 +10,7 @@ from mathutils import Matrix
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from retarget_math import CORE, NEXT, body_frame, proper, transfer_orientation, local_rotation, hip_displacement, resolve_bones, unit, select_clip_name
+from acquire_library import glb_document, active_mesh_names
 
 CLIPS = ("Idle_Loop", "Walk_Loop", "Jog_Fwd_Loop", "Crouch_Idle_Loop",
          "Crouch_Fwd_Loop", "Jump_Start", "Jump_Loop", "Jump_Land")
@@ -64,6 +65,22 @@ def main():
     scene.render.fps=30
     source,source_objects,source_actions=rig_import(source_path)
     target,target_objects,_=rig_import(target_path)
+    # The prepared source intentionally leaves unused glTF nodes disconnected.
+    # Blender imports them into inactive collections; the exporter can otherwise
+    # resurrect all alternate clothing layers. Match the actual active scene.
+    expected_meshes=active_mesh_names(glb_document(target_path.read_bytes()))
+    imported_meshes={obj.name:obj for obj in target_objects if obj.type=="MESH"}
+    require(expected_meshes.issubset(imported_meshes),
+            f"Missing active target meshes: {expected_meshes-set(imported_meshes)}")
+    dropped=sorted(set(imported_meshes)-expected_meshes)
+    for name in dropped:
+        obj=imported_meshes[name]
+        require(not obj.children, "Inactive mesh unexpectedly parents other objects: "+name)
+        target_objects.remove(obj)
+        bpy.data.objects.remove(obj,do_unlink=True)
+    require({o.name for o in target_objects if o.type=="MESH"}==expected_meshes,
+            "Target mesh pruning mismatch")
+    print("RETARGET_MESH_SCOPE active=",sorted(expected_meshes),"removed=",dropped,flush=True)
     sm=resolve_bones([b.name for b in source.data.bones],"source")
     tm=resolve_bones([b.name for b in target.data.bones],"target")
     mapped=[k for k in sm if k in tm]
@@ -174,7 +191,11 @@ def main():
     require(bpy.ops.export_scene.gltf(filepath=str(out/"retarget-candidate.glb"),export_format="GLB",
         export_animations=True,export_animation_mode="NLA_TRACKS",export_force_sampling=True,
         export_yup=True,export_cameras=False,export_lights=False)=={"FINISHED"},"Export failed")
-    report={"source_sha256":hashlib.sha256(source_path.read_bytes()).hexdigest(),
+    exported_meshes=active_mesh_names(glb_document((out/"retarget-candidate.glb").read_bytes()))
+    require(exported_meshes==expected_meshes,
+            f"Export changed active wardrobe: expected={expected_meshes} exported={exported_meshes}")
+    report={"active_meshes":sorted(expected_meshes),"removed_inactive_meshes":dropped,
+        "source_sha256":hashlib.sha256(source_path.read_bytes()).hexdigest(),
         "target_sha256":hashlib.sha256(target_path.read_bytes()).hexdigest(),
         "source_bones":len(sm),"target_bones":len(target.data.bones),"mapped_bones":len(mapped),
         "unmapped_target":[b.name for b in ordered if b.name not in reverse],

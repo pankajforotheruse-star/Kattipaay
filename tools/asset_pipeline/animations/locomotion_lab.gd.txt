@@ -23,6 +23,7 @@ var max_speed := 0.0
 var max_height := 0.0
 var min_blocked_speed := INF
 var ground_height := 0.0
+var active_mesh_names: Array[String] = []
 var label: Label
 
 func _initialize() -> void:
@@ -104,9 +105,16 @@ func _load_model(path: String) -> bool:
 		var mesh := item as MeshInstance3D
 		if mesh.mesh == null or mesh.skin == null or not mesh.is_visible_in_tree():
 			continue
+		active_mesh_names.append(str(mesh.name))
 		var box := (actor.global_transform.affine_inverse() * mesh.global_transform) * mesh.get_aabb()
 		bounds = bounds.merge(box) if have else box
 		have = true
+	# This specific test candidate has only the original wardrobe. Inactive
+	# alternative mesh layers are a visual failure even with finite transforms.
+	active_mesh_names.sort()
+	if active_mesh_names != ["Body", "Outfit_original", "Skin_original"]:
+		print("NATIVE_LAB_WARDROBE_REJECT: ", active_mesh_names)
+		return false
 	if not have or bounds.size.y < 0.1 or not bounds.size.is_finite():
 		return false
 	var ratio := 1.74 / bounds.size.y
@@ -273,7 +281,7 @@ func _run() -> void:
 	_require(max_height > 1.25, "Jump did not leave floor")
 	_require(actor.position.x < 4.0 and min_blocked_speed < 0.15, "Wall did not block actor")
 	_require(not capture or recorded == 120, "Missing rendered sequence frames")
-	var report := {"states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "failures": failures}
+	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
 	if file == null:
 		failures.append("Unable to write lab report")
