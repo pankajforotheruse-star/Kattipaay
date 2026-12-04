@@ -284,6 +284,68 @@ for side in (-1,1):
 for i in range(18):
     x=float(rng.uniform(-6.8,-4.7)); z=float(rng.uniform(3.0,6.7))
     box("Loose brick",(x,.045,z),(.23,.09,.11),"brick",.012,yaw=float(rng.uniform(-math.pi,math.pi)))
+# Landscape dressing candidate: non-playable context entirely outside the
+# existing boundary, with independent deterministic seed. No navigation or
+# collision contracts inside the courtyard change.
+landscape_rng=np.random.default_rng(20261205)
+# Extend the earth below the courtyard, not over its walkable surface.
+box("Exterior earth context",(0,-.245,0),(68,.24,68),"soil",0,False,tiling=.85)
+
+def branch_segment(verts, faces, a, b, ra, rb, sides=7):
+    a=Vector(a); b=Vector(b)
+    axis=(b-a).normalized()
+    ref=Vector((0,1,0)) if abs(axis.y)<.9 else Vector((1,0,0))
+    u=axis.cross(ref).normalized()
+    v=axis.cross(u).normalized()
+    base=len(verts)
+    for center,r in ((a,ra),(b,rb)):
+        for i in range(sides):
+            ang=2*math.pi*i/sides
+            p=center+r*(u*math.cos(ang)+v*math.sin(ang))
+            verts.append(tuple(p))
+    for i in range(sides):
+        j=(i+1)%sides
+        faces.append((base+i,base+j,base+sides+j,base+sides+i))
+    faces.append(tuple(base+i for i in reversed(range(sides))))
+    faces.append(tuple(base+sides+i for i in range(sides)))
+
+def tree(x,z,height,spread):
+    # Tapered, asymmetric trunks and branches; foliage is individual broad
+    # leaves in overlapping sprays, not spherical primitive crowns.
+    wood_v=[]; wood_f=[]; leaf_v=[]; leaf_f=[]
+    root=Vector((x,0,z))
+    fork=root+Vector((.12*spread,height*.46,-.08*spread))
+    branch_segment(wood_v,wood_f,root,fork,height*.052,height*.029)
+    for b in range(7):
+        a=b*2.399963+float(landscape_rng.uniform(-.24,.24))
+        reach=spread*float(landscape_rng.uniform(.56,1.0))
+        tip=root+Vector((math.cos(a)*reach,height*float(landscape_rng.uniform(.74,1.0)),math.sin(a)*reach))
+        elbow=fork.lerp(tip,.57)+Vector((0,.14,0))
+        branch_segment(wood_v,wood_f,fork,elbow,height*.019,height*.010)
+        branch_segment(wood_v,wood_f,elbow,tip,height*.010,height*.0025)
+        for k in range(80):
+            theta=float(landscape_rng.uniform(0,2*math.pi))
+            radius=spread*.43*math.sqrt(float(landscape_rng.random()))
+            center=tip+Vector((math.cos(theta)*radius,float(landscape_rng.uniform(-.42,.42))*spread,math.sin(theta)*radius))
+            heading=float(landscape_rng.uniform(0,2*math.pi))
+            length=float(landscape_rng.uniform(.18,.34))
+            axis=Vector((math.cos(heading),float(landscape_rng.uniform(-.45,.45)),math.sin(heading))).normalized()*length
+            cross=Vector((-math.sin(heading),float(landscape_rng.uniform(-.28,.28)),math.cos(heading))).normalized()*length*.43
+            base=len(leaf_v)
+            leaf_v.extend([tuple(center-axis),tuple(center-cross),tuple(center+axis),tuple(center+cross),tuple(center+Vector((0,.035,0)))])
+            for i in range(4):
+                face=(base+i,base+(i+1)%4,base+4)
+                leaf_f.append(face)
+    mesh_object("Tapered exterior tree trunk and branches",wood_v,wood_f,"wood",.8)
+    mesh_object("Individual broadleaf exterior canopy",leaf_v,leaf_f,"leaf",.8)
+
+# Layered context visible above walls from all sides; keep trunks and canopy
+# outside the courtyard footprint and preserve the original collision set.
+for x,z,h,s in [(-10.5,-5.7,5.4,2.1),(10.7,-6.8,6.1,2.3),
+                 (-4.2,-12.1,6.8,2.4),(4.1,-13.0,5.8,2.2),
+                 (11.5,4.7,5.4,2.0),(-11.5,5.3,5.8,2.2)]:
+    tree(x,z,h,s)
+
 # Merge render geometry by material for a bounded draw-call budget, while
 # keeping original authored collision proxies separate.
 for key,objects in groups.items():
