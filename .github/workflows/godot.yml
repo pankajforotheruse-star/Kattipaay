@@ -38,7 +38,7 @@ jobs:
           set -u
           rm -f godot-static-check.log
           set +e
-          "$GODOT_BIN" --headless --path . --editor --quit --verbose --log-file godot-static-check.log
+          "$GODOT_BIN" --headless --path . --import --verbose --log-file godot-static-check.log
           GODOT_EXIT=$?
           set -e
           echo "Godot static-check process exit code: $GODOT_EXIT"
@@ -97,7 +97,7 @@ jobs:
           set -u
           rm -f godot-import.log
           set +e
-          "$GODOT_BIN" --headless --path . --editor --quit --verbose --log-file godot-import.log
+          "$GODOT_BIN" --headless --path . --import --verbose --log-file godot-import.log
           GODOT_EXIT=$?
           set -e
           echo "Godot import process exit code: $GODOT_EXIT"
@@ -140,7 +140,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: godot-playable-smoke-log
-          path: godot-playable-smoke.log
+          path: |
+            godot-import.log
+            godot-playable-smoke.log
           if-no-files-found: ignore
 
 
@@ -161,7 +163,7 @@ jobs:
       - name: Import scenes and compile all GDScript
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --editor --quit --log-file godot-unit-import.log
+          "$GODOT_BIN" --headless --path . --import --log-file godot-unit-import.log
           if grep -E -q "SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|Leaked instance|ObjectDB instances leaked" godot-unit-import.log; then
             cat godot-unit-import.log
             exit 1
@@ -202,7 +204,7 @@ jobs:
       - name: Import full project
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --editor --quit --log-file godot-component-import.log
+          "$GODOT_BIN" --headless --path . --import --log-file godot-component-import.log
           if grep -E -q "SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|Leaked instance|ObjectDB instances leaked" godot-component-import.log; then
             cat godot-component-import.log
             exit 1
