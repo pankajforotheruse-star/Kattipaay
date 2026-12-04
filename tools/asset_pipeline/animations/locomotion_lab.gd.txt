@@ -1,0 +1,293 @@
+extends SceneTree
+## Isolated real-physics animation lab. No existing game scenes or rules altered.
+const Motion := preload("res://NativeLocomotion3D.gd")
+const Motor := preload("res://VillageLocomotion3D.gd")
+const STEP := 1.0 / 60.0
+var failures: Array[String] = []
+var state_frames: Dictionary = {}
+var bone_checks := 0
+var world: Node3D
+var actor: CharacterBody3D
+var collider: CollisionShape3D
+var visual: Node3D
+var skeleton: Skeleton3D
+var driver := Motion.new()
+var motor := Motor.new()
+var camera: Camera3D
+var crouched := false
+var recorded := 0
+var foot_indices: Array[int] = []
+var foot_samples: Array[Dictionary] = []
+var key_states: Dictionary = {}
+var max_speed := 0.0
+var max_height := 0.0
+var min_blocked_speed := INF
+var ground_height := 0.0
+var label: Label
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _require(ok: bool, reason: String) -> void:
+	if not ok:
+		failures.append(reason)
+
+func _key(action: String, value: bool) -> void:
+	if bool(key_states.get(action, false)) == value:
+		return
+	key_states[action] = value
+	var event := InputEventAction.new()
+	event.action = action
+	event.pressed = value
+	event.strength = 1.0 if value else 0.0
+	Input.parse_input_event(event)
+
+func _make_box(at: Vector3, size: Vector3, color: Color) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	world.add_child(body)
+	body.position = at
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var collision := CollisionShape3D.new()
+	collision.shape = shape
+	body.add_child(collision)
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var view := MeshInstance3D.new()
+	view.mesh = mesh
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.roughness = 0.9
+	view.material_override = material
+	body.add_child(view)
+	return body
+
+func _bone(key: String) -> int:
+	for i in range(skeleton.get_bone_count()):
+		var name := String(skeleton.get_bone_name(i)).to_lower().replace("mixamorig", "").replace(":", "").replace("_", "")
+		if name == key:
+			return i
+	return -1
+
+func _load_model(path: String) -> bool:
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	if not FileAccess.file_exists(path) or document.append_from_file(path, state) != OK:
+		return false
+	var imported := document.generate_scene(state, 30) as Node3D
+	if imported == null:
+		return false
+	visual.add_child(imported)
+	var rigs := imported.find_children("*", "Skeleton3D", true, false)
+	var players := imported.find_children("*", "AnimationPlayer", true, false)
+	if rigs.size() != 1 or players.size() != 1:
+		return false
+	skeleton = rigs[0] as Skeleton3D
+	var left := _bone("leftupleg")
+	var right := _bone("rightupleg")
+	var hips := _bone("hips")
+	var head := _bone("head")
+	foot_indices = [_bone("leftfoot"), _bone("rightfoot"), _bone("lefttoebase"), _bone("righttoebase")]
+	if mini(mini(left, right), mini(hips, head)) < 0 or foot_indices.has(-1):
+		return false
+	# Compute visual forward from actual anatomical rest points, not asset-name assumptions.
+	var up := skeleton.global_basis * (skeleton.get_bone_global_rest(head).origin - skeleton.get_bone_global_rest(hips).origin)
+	var lateral := skeleton.global_basis * (skeleton.get_bone_global_rest(left).origin - skeleton.get_bone_global_rest(right).origin)
+	var forward := lateral.cross(up)
+	forward.y = 0.0
+	if not forward.is_finite() or forward.length_squared() < 0.00001:
+		return false
+	visual.rotation.y = -atan2(-forward.x, -forward.z)
+	var bounds := AABB()
+	var have := false
+	for item in imported.find_children("*", "MeshInstance3D", true, false):
+		var mesh := item as MeshInstance3D
+		if mesh.mesh == null or mesh.skin == null or not mesh.is_visible_in_tree():
+			continue
+		var box := (actor.global_transform.affine_inverse() * mesh.global_transform) * mesh.get_aabb()
+		bounds = bounds.merge(box) if have else box
+		have = true
+	if not have or bounds.size.y < 0.1 or not bounds.size.is_finite():
+		return false
+	var ratio := 1.74 / bounds.size.y
+	visual.scale = Vector3.ONE * ratio
+	visual.position.y = -0.85 - bounds.position.y * ratio
+	print("NATIVE_MODEL_SCALE ratio=", ratio, " forward_yaw=", visual.rotation.y, " bounds=", bounds)
+	return driver.install(players[0] as AnimationPlayer)
+
+func _setup() -> void:
+	root.size = Vector2i(800, 450)
+	world = Node3D.new()
+	root.add_child(world)
+	var environment := WorldEnvironment.new()
+	var settings := Environment.new()
+	settings.background_mode = Environment.BG_COLOR
+	settings.background_color = Color(0.30, 0.36, 0.40)
+	settings.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	settings.ambient_light_color = Color(0.9, 0.93, 1.0)
+	settings.ambient_light_energy = 0.65
+	environment.environment = settings
+	world.add_child(environment)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-48, -32, 0)
+	sun.light_energy = 1.2
+	sun.shadow_enabled = true
+	world.add_child(sun)
+	_make_box(Vector3(0, -0.1, 0), Vector3(30, 0.2, 30), Color(0.45, 0.38, 0.30))
+	# Floor ruler marks reveal sliding; no production village artwork claimed.
+	for i in range(-10, 11):
+		var line := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(20, 0.002, 0.02)
+		line.mesh = box
+		world.add_child(line)
+		line.position = Vector3(0, 0.004, i)
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.58, 0.49, 0.38)
+		line.material_override = m
+	_make_box(Vector3(4.5, 0.65, -5.0), Vector3(0.4, 1.3, 10.0), Color(0.58, 0.34, 0.22))
+	actor = CharacterBody3D.new()
+	actor.collision_layer = 2
+	actor.collision_mask = 1
+	actor.floor_snap_length = 0.25
+	world.add_child(actor)
+	actor.position = Vector3(0, 0.86, 0)
+	collider = CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.35
+	capsule.height = 1.7
+	collider.shape = capsule
+	actor.add_child(collider)
+	visual = Node3D.new()
+	actor.add_child(visual)
+	camera = Camera3D.new()
+	camera.current = true
+	camera.fov = 43.0
+	world.add_child(camera)
+	var ui := CanvasLayer.new()
+	world.add_child(ui)
+	label = Label.new()
+	label.position = Vector2(18, 15)
+	label.add_theme_font_size_override("font_size", 21)
+	ui.add_child(label)
+	for action in ["lab_forward", "lab_right", "lab_run", "lab_crouch", "lab_jump"]:
+		InputMap.add_action(action)
+
+func _stance(value: bool) -> void:
+	if value == crouched:
+		return
+	var capsule := collider.shape as CapsuleShape3D
+	if not value:
+		var stand := CapsuleShape3D.new()
+		stand.radius = 0.35
+		stand.height = 1.7
+		var query := PhysicsShapeQueryParameters3D.new()
+		query.shape = stand
+		query.transform = Transform3D(Basis.IDENTITY, actor.global_position + Vector3.UP * 0.025)
+		query.exclude = [actor.get_rid()]
+		query.collision_mask = 1
+		if not actor.get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty():
+			return
+	capsule.height = 1.1 if value else 1.7
+	collider.position.y = -0.3 if value else 0.0
+	crouched = value
+
+func _tick(tick: int) -> void:
+	# Inject action events through Input, not direct animation commands.
+	_key("lab_forward", tick >= 30 and tick < 180)
+	_key("lab_run", (tick >= 120 and tick < 180) or (tick >= 450 and tick < 560))
+	_key("lab_right", (tick >= 210 and tick < 345) or (tick >= 450 and tick < 560))
+	_key("lab_crouch", tick >= 270 and tick < 345)
+	_key("lab_jump", tick >= 375 and tick < 385)
+	Input.flush_buffered_events()
+	var input := Vector3(float(Input.is_action_pressed("lab_right")), 0.0, -float(Input.is_action_pressed("lab_forward"))).limit_length()
+	_stance(Input.is_action_pressed("lab_crouch"))
+	var speed := Motion.CROUCH_SPEED if crouched else (Motion.JOG_SPEED if Input.is_action_pressed("lab_run") else Motion.WALK_SPEED)
+	var grounded := actor.is_on_floor()
+	var flat := Motor.horizontal_velocity(actor.velocity, input * speed, grounded, STEP)
+	var jumped := motor.take_jump(Input.is_action_pressed("lab_jump"), grounded and not crouched)
+	actor.velocity = Vector3(flat.x, Motor.JUMP_SPEED if jumped else (-0.1 if grounded else actor.velocity.y - Motor.GRAVITY * STEP), flat.z)
+	var before := actor.global_position
+	actor.move_and_slide()
+	var displacement := actor.global_position - before
+	var real := Vector3(displacement.x, 0, displacement.z) / STEP
+	var actual_speed := real.length()
+	if actual_speed > 0.18:
+		actor.rotation.y = lerp_angle(actor.rotation.y, atan2(-real.x, -real.z), 1.0 - exp(-14.0 * STEP))
+	if not driver.update(STEP, actual_speed, actor.is_on_floor(), crouched, jumped):
+		failures.append("Animation driver rejected real physics tick")
+	state_frames[driver.state] = int(state_frames.get(driver.state, 0)) + 1
+	max_speed = maxf(max_speed, actual_speed)
+	max_height = maxf(max_height, actor.position.y)
+	if tick >= 535 and tick < 560:
+		min_blocked_speed = minf(min_blocked_speed, actual_speed)
+	skeleton.force_update_all_bone_transforms()
+	for i in range(skeleton.get_bone_count()):
+		var q := skeleton.get_bone_pose_rotation(i)
+		var pose := skeleton.get_bone_global_pose(i)
+		if not q.is_finite() or absf(q.length() - 1.0) > 0.002 or not pose.is_finite() or absf(pose.basis.determinant()) < 0.000000000001:
+			failures.append("Invalid pose %d %d" % [tick, i])
+			break
+		bone_checks += 1
+	if tick % 3 == 0:
+		var feet := []
+		for i in foot_indices:
+			var p := skeleton.global_transform * skeleton.get_bone_global_pose(i).origin
+			feet.append([p.x, p.y, p.z])
+		foot_samples.append({"tick": tick, "state": driver.state, "speed": actual_speed, "feet": feet, "grounded": actor.is_on_floor()})
+	camera.global_position = actor.global_position + Vector3(-3.3, 1.5, -3.2)
+	camera.look_at(actor.global_position + Vector3.UP * 0.12)
+	label.text = "LOCOMOTION LAB   |   %s   |   %.2f m/s" % [driver.state.to_upper(), actual_speed]
+
+func _run() -> void:
+	_setup()
+	var path := OS.get_environment("UAL_GLB")
+	var output := OS.get_environment("MOTION_LAB_OUT")
+	if not _load_model(path):
+		print("NATIVE_LAB_REJECT: missing complete rig and motion library")
+		world.queue_free()
+		await process_frame
+		quit(1)
+		return
+	var capture := DisplayServer.get_name() != "headless"
+	await physics_frame
+	await physics_frame
+	for tick in range(600):
+		await physics_frame
+		_tick(tick)
+		await process_frame
+		if capture and tick % 5 == 0:
+			await RenderingServer.frame_post_draw
+			var image := root.get_texture().get_image()
+			if image == null or image.is_empty() or image.save_png(output.path_join("frame-%04d.png" % recorded)) != OK:
+				failures.append("Frame capture failed")
+				break
+			recorded += 1
+		if not failures.is_empty():
+			break
+	for action in key_states:
+		_key(action, false)
+	for mode in Motion.REQUIRED:
+		_require(int(state_frames.get(mode, 0)) > 2, "State not exercised: " + mode)
+	_require(max_speed > 2.7 and max_speed < 3.5, "Jog speed out of range")
+	_require(max_height > 1.25, "Jump did not leave floor")
+	_require(actor.position.x < 4.0 and min_blocked_speed < 0.15, "Wall did not block actor")
+	_require(not capture or recorded == 120, "Missing rendered sequence frames")
+	var report := {"states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "failures": failures}
+	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
+	if file == null:
+		failures.append("Unable to write lab report")
+	else:
+		file.store_string(JSON.stringify(report, "\t"))
+		file.close()
+	driver.player = null
+	world.queue_free()
+	await process_frame
+	await process_frame
+	if failures.is_empty():
+		print("NATIVE_LAB: PASS states=", state_frames, " samples=", bone_checks, " frames=", recorded, " peak=", max_speed, " blocked=", min_blocked_speed)
+		quit(0)
+	else:
+		for reason in failures:
+			push_error("NATIVE_LAB: " + reason)
+		quit(1)

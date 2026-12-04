@@ -155,9 +155,32 @@ func _run() -> void:
 				"scripted_strike_attempts": attempted_strikes,
 				"cpu_mark_cycle_seconds": starting_cycle
 			})
+		# The simulated fixed-FPS clock and the audio server's real clock differ.
+		# Retain weak references only, then let the mixer release its playback.
+		var audio_refs: Dictionary = {}
+		if rendered_acceptance and is_instance_valid(game.soundscape):
+			var sources: Array[Node] = game.soundscape.find_children("*", "AudioStreamPlayer3D", true, false)
+			sources.append_array(game.soundscape.find_children("*", "AudioStreamPlayer", true, false))
+			for source in sources:
+				if source.stream != null:
+					audio_refs[str(source.name) + "/clip"] = weakref(source.stream)
+				if source.has_stream_playback():
+					audio_refs[str(source.name) + "/playback"] = weakref(source.get_stream_playback())
 		game.queue_free()
 		await process_frame
 		await process_frame
+		if rendered_acceptance:
+			var audio_deadline := Time.get_ticks_msec() + 350
+			while Time.get_ticks_msec() < audio_deadline:
+				await process_frame
+			var retained: Array[String] = []
+			for key in audio_refs:
+				var reference := audio_refs[key] as WeakRef
+				if reference.get_ref() != null:
+					retained.append(key)
+			print("FULL_MATCH_AUDIO_RELEASE retained=", retained)
+			if not retained.is_empty():
+				failures.append("Audio resources retained after wall-clock teardown: " + str(retained))
 		if (match_index + 1) % 10 == 0 or match_index + 1 == match_count:
 			print("SCRIPTED_3D_PROGRESS difficulty=%d completed=%d/%d" % [selected_difficulty, match_index + 1, match_count])
 	var summary := MatchAnalytics3D.analyze(match_records, selected_difficulty, "scripted_benchmark")

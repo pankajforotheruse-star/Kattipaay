@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/3d-blender-asset-pipeline.yml'
       - 'tools/asset_pipeline/**'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/VillageLocomotion3D.gd'
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
           echo "ASSET_PROBE_PROJECT=$RUNNER_TEMP/asset-probe-project" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP/asset-tools"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
           release=https://download.blender.org/release/Blender5.3
           archive=blender-5.3.0-linux-x64.tar.xz
           curl --fail --location --retry 3 "$release/$archive" -o "$archive"
@@ -138,6 +140,27 @@ jobs:
           grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 9 poses' "$ASSET_PROBE_DIR/retarget/render.log"
           test "$(find "$ASSET_PROBE_DIR/retarget" -maxdepth 1 -name 'review-*.jpg' -size +0c | wc -l)" -eq 9
           if grep -Ei 'Error:|Traceback' "$ASSET_PROBE_DIR/retarget/render.log"; then exit 1; fi
+      - name: Native locomotion real-input and collision qualification
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$ASSET_PROBE_DIR/motion-lab"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/VillageLocomotion3D.gd "$ASSET_PROBE_PROJECT/"
+          cp tools/asset_pipeline/animations/locomotion_lab.gd.txt "$ASSET_PROBE_PROJECT/locomotion_lab.gd"
+          set +e
+          UAL_GLB="$ASSET_PROBE_DIR/pipeline-probe.glb" MOTION_LAB_OUT="$ASSET_PROBE_DIR/motion-lab" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd > "$ASSET_PROBE_DIR/motion-lab/negative.log" 2>&1
+          code=$?
+          set -e
+          cat "$ASSET_PROBE_DIR/motion-lab/negative.log"
+          test "$code" -eq 1
+          grep -Fq 'NATIVE_LAB_REJECT: missing complete rig and motion library' "$ASSET_PROBE_DIR/motion-lab/negative.log"
+          UAL_GLB="$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" MOTION_LAB_OUT="$ASSET_PROBE_DIR/motion-lab" timeout 300s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$ASSET_PROBE_DIR/motion-lab/lab.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$ASSET_PROBE_DIR/motion-lab/lab.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$ASSET_PROBE_DIR/motion-lab/lab.log"; then exit 1; fi
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$ASSET_PROBE_DIR/motion-lab/frame-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$ASSET_PROBE_DIR/motion-lab/locomotion-review.mp4"
+          test -s "$ASSET_PROBE_DIR/motion-lab/locomotion-review.mp4"
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@v4
