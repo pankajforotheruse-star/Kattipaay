@@ -521,6 +521,8 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 		var prev_eligible := false
 		var prev_pose: Array[Quaternion] = []
 		var max_pose_delta := 0.0
+		var peak_pose_step: Dictionary = {}
+		var transition_trace: Array[Dictionary] = []
 		for tick in range(duration):
 			await physics_frame
 			camera.global_position = actor.global_position+basis*Vector3(0,1.45,4.0)
@@ -548,6 +550,8 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 			actual.y = 0.0
 			var speed := actual.length()
 			peak = maxf(peak,speed)
+			var prior_state := driver.state
+			var prior_position := driver.player.current_animation_position
 			if not driver.update_directional(STEP,actual,actor.rotation.y,actor.is_on_floor(),false,false):
 				failures.append("Camera-relative driver rejected accepted motion")
 				return {}
@@ -675,6 +679,8 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 			prev_sole=raw_sole
 			prev_eligible=steady
 			var next_pose: Array[Quaternion] = []
+			var tick_peak := 0.0
+			var peak_bone := ""
 			for i in range(skeleton.get_bone_count()):
 				var q := skeleton.get_bone_pose_rotation(i)
 				var pose := skeleton.get_bone_global_pose(i)
@@ -682,9 +688,22 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 					failures.append("Camera-relative invalid skeletal pose")
 					return {}
 				if prev_pose.size()==skeleton.get_bone_count():
-					max_pose_delta=maxf(max_pose_delta,prev_pose[i].angle_to(q))
+					var angle := prev_pose[i].angle_to(q)
+					if angle>tick_peak:
+						tick_peak=angle
+						peak_bone=String(skeleton.get_bone_name(i))
 				next_pose.append(q)
 				samples+=1
+			var event := {"tick":tick,"route_tick":count,"bone":peak_bone,"step_rad":tick_peak,
+				"prior_state":prior_state,"state":driver.state,"prior_clip_s":prior_position,
+				"clip_s":driver.player.current_animation_position,"rate":driver.rate,
+				"state_elapsed_s":driver.elapsed,"speed_mps":speed,
+				"accepted_local_velocity":str(basis.inverse()*actual)}
+			if tick_peak>max_pose_delta:
+				max_pose_delta=tick_peak
+				peak_pose_step=event.duplicate()
+			if tick<35 or prior_state!=driver.state or tick_peak>0.35:
+				transition_trace.append(event)
 			prev_pose=next_pose
 			if tick>=duration-20 and driver.state in phase["allowed"]:
 				var facing_dot := (-actor.global_basis.z).dot(camera_forward)
@@ -707,7 +726,7 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 		metrics[name]={"settled_ticks":settled,"net_displacement":[net.x,net.y,net.z],
 			"near_floor_samples":slip_count,"mean_toe_drift_mps":slip_sum/maxi(1,slip_count),
 			"signed_toe_drift_mps":signed_slip_sum/maxi(1,slip_count),"max_toe_drift_mps":slip_max,
-			"max_local_bone_step_rad":max_pose_delta,"same_sample_raw_mean_mps":raw_slip_sum/maxi(1,slip_count),
+			"max_local_bone_step_rad":max_pose_delta,"peak_pose_step":peak_pose_step,"transition_trace":transition_trace,"same_sample_raw_mean_mps":raw_slip_sum/maxi(1,slip_count),
 			"lock_attempts":lock_attempts,"lock_accepted":lock_accepted,"lock_rejected":lock_rejected}
 		total_attempts+=lock_attempts
 		total_accepted+=lock_accepted
@@ -735,7 +754,10 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	var report := {"profile":"eight_authored_directions_with_hysteresis" if eight_way else "four_authored_directions_with_hysteresis","eight_way_enabled":eight_way,"lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
 		"lock_attempts":total_attempts,"lock_accepted":total_accepted,"lock_rejected":total_rejected,"ticks":count,"bone_checks":samples,
 		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
-	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(report))
+	var compact := report.duplicate(true)
+	for name in compact["phases"]:
+		compact["phases"][name].erase("transition_trace")
+	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(compact))
 	return report
 
 func _run() -> void:

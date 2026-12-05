@@ -1,0 +1,77 @@
+name: Directional transition replay - exact asset
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-directional-transition-replay.yml'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'tools/asset_pipeline/animations/locomotion_lab.gd.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact previously rejected asset and report
+        uses: actions/download-artifact@v4
+        with:
+          name: blender-godot-qualification
+          run-id: 47523680377
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-qualification
+      - name: Verify source provenance and replay in Godot 4.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          out="$RUNNER_TEMP/transition-replay"
+          p="$RUNNER_TEMP/replay-project"
+          mkdir -p "$out" "$p"
+          python3 - "$prior" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
+          report=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
+          revision=(p/'playable-courtyard/BUILD_REVISION.txt').read_text().strip()
+          assert revision=='f51377de18d9467d8afbc71e0d0f0321133fc98f',revision
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==report['asset_sha256']
+          print('REPLAY_SOURCE: PASS',revision,report['asset_sha256'])
+          PY
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 100 'https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip' -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP"
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          chmod +x "$godot"
+          printf '%s\n' 'config_version=5' '[application]' 'config/name="Exact transition replay"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$p/"
+          cp tools/asset_pipeline/animations/locomotion_lab.gd.txt "$p/locomotion_lab.gd"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_LAB_OUT="$out" timeout 100s "$godot" --headless --fixed-fps 60 --path "$p" --script res://locomotion_lab.gd 2>&1 | tee "$out/replay.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$out/replay.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/replay.log"
+          python3 - "$prior" "$out" <<'PY'
+          import json,math,pathlib,sys
+          prior,out=map(pathlib.Path,sys.argv[1:])
+          a=json.loads((prior/'eight-way-lab/lab-report.json').read_text())['camera_relative_review']
+          b=json.loads((out/'lab-report.json').read_text())['camera_relative_review']
+          assert a['ticks']==b['ticks']==1890 and a['bone_checks']==b['bone_checks']
+          assert abs(a['peak_speed']-b['peak_speed'])<.001
+          for n in a['phases']:
+              assert math.dist(a['phases'][n]['net_displacement'],b['phases'][n]['net_displacement'])<.003,n
+          for n in ('forward_right_yaw_0','forward_right_yaw_90'):
+              p=b['phases'][n]
+              print('TRANSITION_PEAK',n,json.dumps(p['peak_pose_step']))
+              print('TRANSITION_TRACE',n,json.dumps(p['transition_trace'][:35]))
+          print('TRANSITION_REPLAY: PASS (diagnostic, not acceptance)')
+          PY
+          printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directional-transition-replay
+          path: ${{ runner.temp }}/transition-replay/
+          if-no-files-found: warn
+          retention-days: 14
