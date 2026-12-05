@@ -26,6 +26,22 @@ jobs:
           done
           python3 tools/asset_pipeline/animations/inventory_directional_sources.py "$RUNNER_TEMP/directional-sources" "$RUNNER_TEMP/directional-inventory" | tee "$RUNNER_TEMP/directional-inventory/inventory.log"
           grep -Fq 'DIRECTIONAL_SOURCE_INVENTORY: PASS' "$RUNNER_TEMP/directional-inventory/inventory.log"
+          # Publish only the previously verified, explicitly selected CC0 GLB.
+          # The raw member lets a reviewer inspect the real hierarchy and
+          # authored motion rather than guessing joint aliases from names.
+          python3 - "$RUNNER_TEMP/directional-sources" "$RUNNER_TEMP/directional-inventory" <<'PY'
+          import hashlib, json, pathlib, sys, zipfile
+          source, out = map(pathlib.Path, sys.argv[1:])
+          archive = source / "KayKit-Character-Animations-Free-1.1.zip"
+          member = "KayKit_Character_Animations_1.1/Animations/gltf/Rig_Medium/Rig_Medium_MovementAdvanced.glb"
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == "65882f31f905ad2e953819648a59287cdeab8f623908d5ef701971d3758be20f"
+          with zipfile.ZipFile(archive) as z:
+              assert sum(i.filename == member for i in z.infolist()) == 1
+              data = z.read(member)
+          assert hashlib.sha256(data).hexdigest() == "8b2317cf81e3f24149e4b791c27e1932bebd46cd378ed962e7d27d642fad8c56"
+          (out / "kaykit-medium-advanced.glb").write_bytes(data)
+          print("DIRECTIONAL_SOURCE_MEMBER: PASS", member)
+          PY
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/directional-inventory/revision.txt"
       - uses: actions/upload-artifact@v4
         if: always()
