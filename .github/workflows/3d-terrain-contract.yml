@@ -4,7 +4,7 @@ on:
     branches: [feature/chalk-gaon-3d-migration]
     paths:
       - '.github/workflows/3d-terrain-contract.yml'
-      - 'scripts/tests/ChalkGaon3DTerrainContract.gd'
+      - 'tools/asset_pipeline/courtyard/terrain_contract.gd.txt'
       - 'scripts/3d/CharacterStep3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
       - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
@@ -33,7 +33,7 @@ jobs:
           chmod +x "$godot"
           printf '%s\n' 'config_version=5' '[application]' 'config/name="Terrain physics contract"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
           cp scripts/3d/CharacterStep3D.gd scripts/3d/VillageLocomotion3D.gd "$p/scripts/3d/"
-          cp scripts/tests/ChalkGaon3DTerrainContract.gd "$p/scripts/tests/"
+          cp tools/asset_pipeline/courtyard/terrain_contract.gd.txt "$p/scripts/tests/ChalkGaon3DTerrainContract.gd"
           cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$p/CourtyardAvatarCandidate3D.gd"
           cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd "$p/"
           timeout 70s "$godot" --headless --fixed-fps 60 --path "$p" --script res://scripts/tests/ChalkGaon3DTerrainContract.gd 2>&1 | tee "$p/terrain.log"
