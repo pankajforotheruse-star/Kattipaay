@@ -429,6 +429,179 @@ func _directional_review(output: String, capture: bool) -> Dictionary:
 	print("DIRECTIONAL_REVIEW: ",JSON.stringify(report))
 	return report
 
+## Isolated full-character route for the optional eleven-clip profile.
+## The camera heading and body facing stay independent of travel. Eight
+## requested directions exercise four authored clips and diagonal hysteresis;
+## this is not a claim of phase-synchronized diagonal animation.
+func _camera_relative_review(output: String, capture: bool) -> Dictionary:
+	if not driver.install_directional(driver.player):
+		failures.append("Combined directional library rejected")
+		return {}
+	actor.position = Vector3(0,0.86,3.0)
+	actor.velocity = Vector3.ZERO
+	_stance(false)
+	contact.lift = 0.0
+	for action in key_states.keys():
+		_key(action,false)
+	Input.flush_buffered_events()
+	await physics_frame
+	var directions: Array[Vector3] = [Vector3.FORWARD,Vector3.BACK,Vector3.RIGHT,Vector3.LEFT,
+		Vector3(1,0,-1).normalized(),Vector3(-1,0,1).normalized(),
+		Vector3(-1,0,-1).normalized(),Vector3(1,0,1).normalized(),Vector3.ZERO]
+	var names := ["forward","backward","right","left","forward_right","back_left","forward_left","back_right","stop"]
+	var allowed := [["walk"],["backward"],["strafe_right"],["strafe_left"],["walk","strafe_right"],
+		["backward","strafe_left"],["walk","strafe_left"],["backward","strafe_right"],["idle"]]
+	var phases: Array[Dictionary] = []
+	for heading in [0.0,PI*0.5]:
+		for i in range(directions.size()):
+			phases.append({"name":names[i]+"_yaw_"+str(int(rad_to_deg(heading))),"yaw":heading,
+				"local":directions[i],"allowed":allowed[i],"duration":120 if i<4 else (90 if i<8 else 60),"blocked":false})
+	phases.append({"name":"wall_block","yaw":0.0,"local":Vector3.RIGHT,"allowed":["idle"],"duration":90,"blocked":true})
+	var count := 0
+	var frames := 0
+	var samples := 0
+	var metrics := {}
+	var peak := 0.0
+	var max_penetration := 0.0
+	var states := {}
+	for phase in phases:
+		var yaw: float = phase["yaw"]
+		var requested: Vector3 = phase["local"]
+		var blocked: bool = phase["blocked"]
+		var duration: int = phase["duration"]
+		# This final fixture reset isolates a known physical wall, never
+		# relocates during an input phase and does not bypass collision.
+		if blocked:
+			actor.position = Vector3(3.6,0.86,-5.0)
+			actor.velocity = Vector3.ZERO
+			for action in key_states.keys():
+				_key(action,false)
+			Input.flush_buffered_events()
+			await physics_frame
+		actor.rotation.y = yaw
+		var basis := Basis(Vector3.UP,yaw)
+		var expected_world := basis*requested
+		var origin := actor.position
+		var settled := 0
+		var slip_count := 0
+		var slip_sum := 0.0
+		var signed_slip_sum := 0.0
+		var slip_max := 0.0
+		var prev_toes: Array[Vector3] = []
+		var prev_sole := Vector2(INF,INF)
+		var prev_eligible := false
+		var prev_pose: Array[Quaternion] = []
+		var max_pose_delta := 0.0
+		for tick in range(duration):
+			await physics_frame
+			camera.global_position = actor.global_position+basis*Vector3(0,1.45,4.0)
+			camera.look_at(actor.global_position+Vector3.UP*0.12)
+			var camera_forward := -camera.global_basis.z
+			camera_forward.y = 0.0
+			camera_forward = camera_forward.normalized()
+			var camera_right := camera.global_basis.x
+			camera_right.y = 0.0
+			camera_right = camera_right.normalized()
+			_key("lab_forward",requested.z < -0.1)
+			_key("lab_back",requested.z > 0.1)
+			_key("lab_left",requested.x < -0.1)
+			_key("lab_right",requested.x > 0.1)
+			Input.flush_buffered_events()
+			var input := Vector2(float(Input.is_action_pressed("lab_right"))-float(Input.is_action_pressed("lab_left")),
+				float(Input.is_action_pressed("lab_forward"))-float(Input.is_action_pressed("lab_back"))).limit_length()
+			var wish := camera_right*input.x+camera_forward*input.y
+			var grounded := actor.is_on_floor()
+			var flat := Motor.horizontal_velocity(actor.velocity,wish*Motion.WALK_SPEED,grounded,STEP)
+			actor.velocity = Vector3(flat.x,-0.1 if grounded else actor.velocity.y-Motor.GRAVITY*STEP,flat.z)
+			var before := actor.global_position
+			actor.move_and_slide()
+			var actual := (actor.global_position-before)/STEP
+			actual.y = 0.0
+			var speed := actual.length()
+			peak = maxf(peak,speed)
+			if not driver.update_directional(STEP,actual,actor.rotation.y,actor.is_on_floor(),false,false):
+				failures.append("Camera-relative driver rejected accepted motion")
+				return {}
+			states[driver.state]=int(states.get(driver.state,0))+1
+			skeleton.force_update_all_bone_transforms()
+			var grounding := contact.apply(visual,base_visual_y,ground_height,actor.is_on_floor(),STEP)
+			var sole: Vector2 = grounding["sole_heights"]
+			if not sole.is_finite():
+				failures.append("Camera-relative nonfinite sole")
+				return {}
+			if actor.is_on_floor():
+				max_penetration = maxf(max_penetration,ground_height-minf(sole.x,sole.y))
+			var toes: Array[Vector3] = []
+			for side in range(2):
+				toes.append(skeleton.global_transform*skeleton.get_bone_global_pose(foot_indices[side+2]).origin)
+			var steady := tick>=35 and not blocked and requested.length_squared()>0.1 and actor.is_on_floor() and absf(speed-Motion.WALK_SPEED)<0.05 and driver.state in phase["allowed"]
+			if steady and prev_eligible:
+				for side in range(2):
+					if sole[side]<=ground_height+0.025 and prev_sole[side]<=ground_height+0.025:
+						var drift := (toes[side]-prev_toes[side])/STEP
+						drift.y=0.0
+						slip_count+=1
+						slip_sum+=drift.length()
+						signed_slip_sum+=drift.dot(expected_world)
+						slip_max=maxf(slip_max,drift.length())
+			prev_toes=toes
+			prev_sole=sole
+			prev_eligible=steady
+			var next_pose: Array[Quaternion] = []
+			for i in range(skeleton.get_bone_count()):
+				var q := skeleton.get_bone_pose_rotation(i)
+				var pose := skeleton.get_bone_global_pose(i)
+				if not q.is_finite() or absf(q.length()-1.0)>0.002 or not pose.is_finite() or absf(pose.basis.determinant())<0.000000000001:
+					failures.append("Camera-relative invalid skeletal pose")
+					return {}
+				if prev_pose.size()==skeleton.get_bone_count():
+					max_pose_delta=maxf(max_pose_delta,prev_pose[i].angle_to(q))
+				next_pose.append(q)
+				samples+=1
+			prev_pose=next_pose
+			if tick>=duration-20 and driver.state in phase["allowed"]:
+				var facing_dot := (-actor.global_basis.z).dot(camera_forward)
+				if facing_dot>=0.999 and ((requested==Vector3.ZERO or blocked) and speed<0.05 or (requested!=Vector3.ZERO and not blocked and speed>1.5 and actual.normalized().dot(expected_world)>=0.99)):
+					settled+=1
+			camera.global_position=actor.global_position+basis*Vector3(0,1.45,4.0)
+			camera.look_at(actor.global_position+Vector3.UP*0.12)
+			label.text="CAMERA RELATIVE | "+String(phase["name"])+" | "+driver.state+" | %.2f m/s"%speed
+			await process_frame
+			if capture and count%5==0:
+				await RenderingServer.frame_post_draw
+				var image := root.get_texture().get_image()
+				if image==null or image.is_empty() or image.save_png(output.path_join("camera-relative-%04d.png"%frames))!=OK:
+					failures.append("Camera-relative frame capture failed")
+					return {}
+				frames+=1
+			count+=1
+		var net := actor.position-origin
+		var name := String(phase["name"])
+		metrics[name]={"settled_ticks":settled,"net_displacement":[net.x,net.y,net.z],
+			"near_floor_samples":slip_count,"mean_toe_drift_mps":slip_sum/maxi(1,slip_count),
+			"signed_toe_drift_mps":signed_slip_sum/maxi(1,slip_count),"max_toe_drift_mps":slip_max,
+			"max_local_bone_step_rad":max_pose_delta}
+		_require(settled>=18,"Camera-relative phase did not settle: "+name)
+		if blocked:
+			_require(actor.position.x<4.0,"Directional wall blocked actor")
+		elif requested!=Vector3.ZERO:
+			_require(net.dot(expected_world)>Motion.WALK_SPEED*duration*STEP-0.6,"Camera-relative displacement too short: "+name)
+			# Measurement coverage is a gate, not a drift quality verdict.
+			_require(slip_count>=3,"Insufficient near-floor contact samples: "+name)
+	for action in key_states.keys():
+		_key(action,false)
+	Input.flush_buffered_events()
+	_require(count==1890 and samples==count*skeleton.get_bone_count(),"Incomplete camera-relative route")
+	_require(not capture or frames==378,"Incomplete camera-relative footage")
+	_require(peak<=Motion.WALK_SPEED+0.02,"Camera-relative diagonal speed exceeded")
+	_require(max_penetration<0.012,"Camera-relative residual sole penetration exceeds 12mm")
+	for mode in ["walk","backward","strafe_left","strafe_right","idle"]:
+		_require(int(states.get(mode,0))>0,"Camera-relative state missing: "+mode)
+	var report := {"profile":"four_authored_directions_with_hysteresis","ticks":count,"bone_checks":samples,
+		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
+	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(report))
+	return report
+
 func _run() -> void:
 	shoulder_review = OS.get_environment("MOTION_LAB_CAMERA") == "shoulder"
 	driver.phase_timing_v2 = OS.get_environment("MOTION_PHASE_PROFILE") != "legacy"
@@ -480,7 +653,10 @@ func _run() -> void:
 	var directional: Dictionary = {}
 	if shoulder_review and failures.is_empty():
 		directional = await _directional_review(output,capture)
-	var report := {"directional_review":directional,"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "walk_calibration_v3":driver.walk_calibration_v3, "walk_contact_samples":walk_contact_samples, "walk_slip_mean_mps":walk_slip_sum/maxi(1,walk_contact_samples), "walk_signed_slip_mean_mps":walk_signed_slip_sum/maxi(1,walk_contact_samples), "walk_slip_max_mps":walk_slip_max, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
+	var camera_relative: Dictionary = {}
+	if OS.get_environment("MOTION_DIRECTION_PROFILE")=="camera_relative" and failures.is_empty():
+		camera_relative=await _camera_relative_review(output,capture)
+	var report := {"camera_relative_review":camera_relative,"directional_review":directional,"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "walk_calibration_v3":driver.walk_calibration_v3, "walk_contact_samples":walk_contact_samples, "walk_slip_mean_mps":walk_slip_sum/maxi(1,walk_contact_samples), "walk_signed_slip_mean_mps":walk_signed_slip_sum/maxi(1,walk_contact_samples), "walk_slip_max_mps":walk_slip_max, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
 	if file == null:
 		failures.append("Unable to write lab report")
