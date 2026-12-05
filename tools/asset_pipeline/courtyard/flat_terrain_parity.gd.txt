@@ -1,0 +1,195 @@
+extends SceneTree
+## Same actual asset, independent character bodies on the same flat floor.
+## Layer 2 actors cannot collide with each other (mask 1). The only A/B
+## difference is the candidate's opt-in physical terrain classifier.
+const Avatar := preload("res://CourtyardAvatarCandidate3D.gd")
+const Support := preload("res://NativeTerrainSupport3D.gd")
+const Motor := preload("res://VillageLocomotion3D.gd")
+const DT := 1.0/60.0
+const DIRECTIONS := [Vector2(0,-1),Vector2(0,1),Vector2(1,0),Vector2(-1,0),Vector2(1,-1),Vector2(-1,1),Vector2(-1,-1),Vector2(1,1)]
+const NAMES := ["walk","backward","strafe_right","strafe_left","forward_right","backward_left","forward_left","backward_right"]
+var fixture: Node3D
+var bodies: Array[CharacterBody3D] = []
+var avatars: Array[RefCounted] = []
+var motors: Array[RefCounted] = []
+var probe := Support.new()
+var checks := 0
+var failures: Array[String] = []
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, message: String) -> void:
+	checks+=1
+	if not ok and failures.size()<50:
+		failures.append(message)
+
+func _setup() -> bool:
+	fixture=Node3D.new()
+	root.add_child(fixture)
+	var floor := StaticBody3D.new()
+	floor.collision_layer=1
+	floor.collision_mask=0
+	fixture.add_child(floor)
+	floor.position=Vector3(0,-.2,0)
+	var ground := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size=Vector3(30,.4,30)
+	ground.shape=box
+	floor.add_child(ground)
+	for side in range(2):
+		var body := CharacterBody3D.new()
+		body.collision_layer=2
+		body.collision_mask=1
+		body.floor_snap_length=.25
+		fixture.add_child(body)
+		body.position=Vector3(0,.86,0)
+		var col := CollisionShape3D.new()
+		var capsule := CapsuleShape3D.new()
+		capsule.radius=.35
+		capsule.height=1.7
+		col.shape=capsule
+		body.add_child(col)
+		var avatar := Avatar.new()
+		avatar.driver.phase_timing_v2=true
+		avatar.driver.walk_calibration_v3=true
+		if not avatar.install(body,col,OS.get_environment("UAL_GLB"),true):
+			_check(false,"Actual flat-parity asset import failed")
+			return false
+		bodies.append(body)
+		avatars.append(avatar)
+		motors.append(Motor.new())
+	await physics_frame
+	for i in range(40):
+		for body in bodies:
+			body.velocity=Vector3(0,-.2 if body.is_on_floor() else body.velocity.y-Motor.GRAVITY*DT,0)
+			body.move_and_slide()
+		await physics_frame
+	_check(bodies[0].is_on_floor() and bodies[1].is_on_floor(),"Both physical actors grounded")
+	return failures.is_empty()
+
+func _run() -> void:
+	if not await _setup():
+		await _finish({})
+		return
+	var states: Dictionary = {}
+	var settled: Dictionary = {}
+	var flat_ticks := 0
+	var airborne_ticks := 0
+	var jumps := 0
+	var previous_tick := -1
+	var max_pose_error := 0.0
+	var max_position_error := 0.0
+	var max_sole_error := 0.0
+	for tick in range(720):
+		var engine_tick := Engine.get_physics_frames()
+		if previous_tick>=0:
+			_check(engine_tick==previous_tick+1,"One physical tick per iteration")
+		previous_tick=engine_tick
+		var direction := Vector2.ZERO
+		var yaw := 0.0
+		if tick<360:
+			direction=DIRECTIONS[mini(7,int(tick/45.0))]
+			yaw=clampf(float(tick-180)*.004,0.0,.72)
+		elif tick>=520 and tick<610:
+			direction=Vector2.RIGHT
+		elif tick>=640 and tick<680:
+			direction=Vector2.LEFT
+		var crouch := tick>=390 and tick<455
+		var held := tick>=469 and tick<475
+		var motion: Array[Vector3] = []
+		for side in range(2):
+			var body := bodies[side]
+			var avatar := avatars[side]
+			avatar._stance(crouch)
+			var grounded := body.is_on_floor()
+			var speed: float = .95 if avatar.crouched else 1.65
+			var wish := Basis(Vector3.UP,yaw)*Vector3(direction.x,0,direction.y).normalized()*speed
+			var flat := Motor.horizontal_velocity(body.velocity,wish,grounded,DT)
+			var jump: bool = motors[side].call("take_jump",held,grounded and not avatar.crouched)
+			if side==0:
+				jumps+=int(jump)
+			body.velocity=Vector3(flat.x,Motor.JUMP_SPEED if jump else (-.1 if grounded else body.velocity.y-Motor.GRAVITY*DT),flat.z)
+			var before := body.position
+			body.move_and_slide()
+			var accepted := (body.position-before)/DT
+			accepted.y=0.0
+			motion.append(accepted)
+			body.rotation.y=yaw
+			var ok: bool
+			if side==0:
+				ok=avatar.update_directional(DT,accepted,jump,0.0)
+			else:
+				if body.is_on_floor():
+					flat_ticks+=1
+				else:
+					airborne_ticks+=1
+				ok=avatar.update_directional_flat_checked(DT,accepted,jump,0.0,probe)
+			_check(ok,"Flat animation path rejected side "+str(side)+" tick "+str(tick))
+			if not ok:
+				await _finish({})
+				return
+		var baseline := avatars[0]
+		var candidate := avatars[1]
+		var rig_a: Skeleton3D = baseline.skeleton
+		var rig_b: Skeleton3D = candidate.skeleton
+		var state: String = baseline.driver.state
+		states[state]=int(states.get(state,0))+1
+		if tick<360 and tick%45>=35 and motion[0].length()>=1.5 and state==NAMES[int(tick/45.0)]:
+			settled[state]=int(settled.get(state,0))+1
+		_check(state==candidate.driver.state and baseline.driver.player.current_animation==candidate.driver.player.current_animation and baseline.driver.player.current_animation_position==candidate.driver.player.current_animation_position,"Exact animation state and phase parity")
+		_check(baseline.crouched==candidate.crouched and bodies[0].is_on_floor()==bodies[1].is_on_floor(),"Stance and grounded parity")
+		var position_error := bodies[0].position.distance_to(bodies[1].position)
+		max_position_error=maxf(max_position_error,position_error)
+		_check(position_error<.0001 and motion[0].is_equal_approx(motion[1]),"Physical movement parity")
+		_check(baseline.visual.transform==candidate.visual.transform and baseline.contact.lift==candidate.contact.lift,"Exact original flat visual grounding parity")
+		_check(baseline.lock_attempts==candidate.lock_attempts and baseline.lock_accepted==candidate.lock_accepted and baseline.lock_rejected==candidate.lock_rejected,"Backward lock counter parity")
+		var sole_a: Vector2 = baseline.last_contact["sole_heights"]
+		var sole_b: Vector2 = candidate.last_contact["sole_heights"]
+		max_sole_error=maxf(max_sole_error,sole_a.distance_to(sole_b))
+		_check(sole_a==sole_b,"Exact weighted sole parity")
+		_check(rig_a.get_bone_count()==rig_b.get_bone_count(),"Bone count parity")
+		for i in range(rig_a.get_bone_count()):
+			var qa := rig_a.get_bone_pose_rotation(i)
+			var qb := rig_b.get_bone_pose_rotation(i)
+			max_pose_error=maxf(max_pose_error,qa.angle_to(qb) if qa!=qb else 0.0)
+			_check(qa==qb and rig_a.get_bone_pose_position(i)==rig_b.get_bone_pose_position(i) and rig_a.get_bone_pose_scale(i)==rig_b.get_bone_pose_scale(i),"Exact local bone pose parity")
+		await physics_frame
+	for name in NAMES:
+		_check(int(settled.get(name,0))>=8,"Directional movement exercised "+name)
+	for name in ["idle","crouch_idle","takeoff","air","land"]:
+		_check(int(states.get(name,0))>0,"Animation state exercised "+name)
+	_check(flat_ticks>=600 and airborne_ticks>0 and jumps==1,"Grounded and actual jump coverage")
+	_check(avatars[0].lock_accepted>0,"Existing backward lock actually exercised")
+	await _finish({"ticks":720,"states":states,"settled":settled,"flat_ticks":flat_ticks,"airborne_ticks":airborne_ticks,"jumps":jumps,"lock_accepted":avatars[0].lock_accepted,"max_pose_error_rad":max_pose_error,"max_position_error_m":max_position_error,"max_sole_error_m":max_sole_error})
+
+func _finish(report: Dictionary) -> void:
+	for avatar in avatars:
+		avatar.driver._clear_snapshot()
+		avatar.driver.player=null
+		avatar.contact.samples.clear()
+		avatar.contact.skeleton=null
+	avatars.clear()
+	bodies.clear()
+	motors.clear()
+	if is_instance_valid(fixture):
+		fixture.queue_free()
+		await physics_frame
+		await physics_frame
+	report["checks"]=checks
+	report["failures"]=failures
+	report["status"]="pass" if failures.is_empty() else "rejected"
+	var file := FileAccess.open(OS.get_environment("FLAT_PARITY_OUT"),FileAccess.WRITE)
+	if file==null:
+		failures.append("Cannot write flat parity report")
+	else:
+		file.store_string(JSON.stringify(report,"  "))
+		file.close()
+	print("FLAT_PARITY_REPORT: ",JSON.stringify(report))
+	if failures.is_empty():
+		print("FLAT_TERRAIN_PARITY: PASS")
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("FLAT_TERRAIN_PARITY: "+issue)
+		quit(1)

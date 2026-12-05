@@ -312,3 +312,37 @@ func correct_vertical_temporal(actor: CharacterBody3D, rig: Skeleton3D, contact:
 		elif active:
 			item["temporal_reason"]="unsupported_visual_release"
 	return {"feet":feet,"accepted":accepted}
+
+## Classify collision geometry independently of animated foot height. A high
+## swing foot must not make an otherwise level floor look uneven.
+## This is a conservative route-selection probe, not a planting solver.
+## Missing/steep/moving support is unknown, never permission to plant.
+func classify_ground(actor: CharacterBody3D, reference_y: float) -> String:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not is_finite(reference_y):
+		return "unknown"
+	var center := actor.global_position
+	var space := actor.get_world_3d().direct_space_state
+	var low := INF
+	var high := -INF
+	var tilted := false
+	for x in [-.45,0.0,.45]:
+		for z in [-.45,0.0,.45]:
+			var point := Vector3(center.x+x,reference_y,center.z+z)
+			var ray := PhysicsRayQueryParameters3D.create(point+Vector3.UP*MAX_RISE,point-Vector3.UP*MAX_DROP,actor.collision_mask,[actor.get_rid()])
+			ray.collide_with_areas=false
+			ray.hit_from_inside=false
+			var hit := space.intersect_ray(ray)
+			if hit.is_empty() or not hit["collider"] is StaticBody3D:
+				return "unknown"
+			var normal: Vector3 = hit["normal"]
+			var at: Vector3 = hit["position"]
+			if not normal.is_finite() or not at.is_finite() or normal.y<cos(actor.floor_max_angle):
+				return "unknown"
+			tilted=tilted or normal.y<.999
+			low=minf(low,at.y)
+			high=maxf(high,at.y)
+	if tilted or high-low>.008:
+		return "uneven"
+	if absf(low-reference_y)>.012 or absf(high-reference_y)>.012:
+		return "unknown"
+	return "flat"

@@ -73,6 +73,8 @@ func _run() -> void:
 	# Ignore geometry outside the actor's collision mask.
 	_box(Vector3(0,.05,0),Vector3(2,.1,2),0.0,4)
 	await physics_frame
+	_check(probe.call("classify_ground",actor,0.0)=="flat","Independent level-ground classification")
+	_check(probe.call("classify_ground",actor,.10)=="unknown","Incorrect floor reference cannot select flat path")
 	var flat := _sample(_foot(-.2,.012))
 	_check(flat.get("supported",false),"Flat support detected")
 	_check(absf(float(flat.get("clearance",INF))-.012)<.002,"Actual flat sole clearance")
@@ -87,6 +89,7 @@ func _run() -> void:
 	var normal := Vector3(-sin(tilt),cos(tilt),0)
 	_box(-normal*.2,Vector3(4,.4,4),tilt)
 	await physics_frame
+	_check(probe.call("classify_ground",actor,0.0)=="uneven","Walkable incline classified uneven")
 	var left := _sample(_foot(-.20,-.20*tan(tilt)+.01))
 	var right := _sample(_foot(.20,.20*tan(tilt)+.01))
 	_check(left.get("supported",false) and right.get("supported",false),"Independent support on walkable ramp")
@@ -98,6 +101,7 @@ func _run() -> void:
 	_box(Vector3(-.6,-.2,0),Vector3(1.2,.4,3))
 	_box(Vector3(.6,-.12,0),Vector3(1.2,.4,3))
 	await physics_frame
+	_check(probe.call("classify_ground",actor,0.0)=="uneven","Separated support heights classified uneven")
 	left=_sample(_foot(-.2,.006))
 	right=_sample(_foot(.2,.006))
 	_check(left.get("supported",false) and right.get("supported",false),"Both feet on separate step levels")
@@ -107,6 +111,7 @@ func _run() -> void:
 	await _reset()
 	_box(Vector3(-.6,-.2,0),Vector3(1.2,.4,3))
 	await physics_frame
+	_check(probe.call("classify_ground",actor,0.0)=="unknown","Incomplete support cannot select flat path")
 	_check(_sample(_foot(-.2,.01)).get("supported",false),"Supported foot next to gap")
 	_check(not _sample(_foot(.2,.01)).get("supported",false),"Unsupported foot over gap")
 	_check(not _sample(_foot(-.02,.01)).get("supported",false),"Reject partially unsupported footprint")
@@ -115,6 +120,7 @@ func _run() -> void:
 	normal=Vector3(-sin(tilt),cos(tilt),0)
 	_box(-normal*.2,Vector3(4,.4,4),tilt)
 	await physics_frame
+	_check(probe.call("classify_ground",actor,0.0)=="unknown","Steep support cannot select flat path")
 	_check(not _sample(_foot(0,.01)).get("supported",false),"Reject steep surface")
 	await _reset()
 	_box(Vector3(0,-.2,0),Vector3(4,.4,4))

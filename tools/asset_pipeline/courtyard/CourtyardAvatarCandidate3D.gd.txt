@@ -59,6 +59,15 @@ func update_directional(delta: float, velocity: Vector3, jumped: bool, floor_y: 
 	last_contact={"raw_sole":sole,"sole_heights":corrected,"raw_toes":toes}
 	return corrected.is_finite()
 
+## Isolated flat-path qualification entry point. Terrain classification
+## must not perturb the established driver, visual lift or backward lock.
+## Nonflat/unknown grounded scenes are deliberately rejected here until
+## the separate terrain-to-flat handoff has been qualified.
+func update_directional_flat_checked(delta: float, velocity: Vector3, jumped: bool, floor_y: float, probe: RefCounted) -> bool:
+	if actor.is_on_floor() and (not is_instance_valid(probe) or probe.call("classify_ground",actor,floor_y)!="flat"):
+		return false
+	return update_directional(delta,velocity,jumped,floor_y)
+
 func _bone(key: String) -> int:
 	for i in range(skeleton.get_bone_count()):
 		var name := String(skeleton.get_bone_name(i)).to_lower().replace("mixamorig", "").replace(":", "").replace("_", "")

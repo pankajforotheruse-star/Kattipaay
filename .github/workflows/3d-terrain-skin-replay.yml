@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/3d-terrain-skin-replay.yml'
       - 'tools/asset_pipeline/courtyard/terrain_skin_study.gd.txt'
+      - 'tools/asset_pipeline/courtyard/flat_terrain_parity.gd.txt'
       - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
       - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/NativeFootContact3D.gd'
@@ -59,6 +60,17 @@ jobs:
           UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/study.json" timeout 150s "$godot" --headless --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/study.log"
           grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/study.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/study.log"
+      - name: Verify unchanged flat authored animation with terrain classification
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence"
+          cp tools/asset_pipeline/courtyard/flat_terrain_parity.gd.txt "$p/flat_terrain_parity.gd"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" FLAT_PARITY_OUT="$out/flat-parity.json" timeout 150s "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --headless --fixed-fps 60 --path "$p" --script res://flat_terrain_parity.gd 2>&1 | tee "$out/flat-parity.log"
+          grep -Fq 'FLAT_TERRAIN_PARITY: PASS' "$out/flat-parity.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/flat-parity.log"
       - name: Install rendering dependencies
         shell: bash
         run: |
