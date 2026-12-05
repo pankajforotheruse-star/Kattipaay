@@ -31,15 +31,30 @@ jobs:
           cd "$RUNNER_TEMP/asset-tools"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg libvulkan1 mesa-vulkan-drivers vulkan-tools
+          # HTTP 403 has intermittently stopped the official Blender download
+          # before any qualification ran. Retry transient access failures with
+          # bounded backoff, identify the failing asset, and never keep partial files.
+          download() {
+            local url="$1" destination="$2"
+            echo "Downloading official asset: $url"
+            rm -f "$destination.part"
+            if ! curl --fail --location --retry 4 --retry-all-errors --retry-max-time 150 --connect-timeout 20 --max-time 180 "$url" -o "$destination.part"; then
+              rm -f "$destination.part"
+              echo "::error::Official asset download failed: $url"
+              return 1
+            fi
+            test -s "$destination.part"
+            mv "$destination.part" "$destination"
+          }
           release=https://download.blender.org/release/Blender5.3
           archive=blender-5.3.0-linux-x64.tar.xz
-          curl --fail --location --retry 3 "$release/$archive" -o "$archive"
-          curl --fail --location --retry 3 "$release/blender-5.3.0.sha256" -o checksums.txt
+          download "$release/$archive" "$archive"
+          download "$release/blender-5.3.0.sha256" checksums.txt
           grep -E "[[:space:]]+\*?$archive$" checksums.txt > linux.sha256
           sha256sum --check linux.sha256
           tar -xf "$archive"
           echo "BLENDER_BIN=$PWD/blender-5.3.0-linux-x64/blender" >> "$GITHUB_ENV"
-          curl --fail --location --retry 3 https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip -o godot.zip
+          download https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip godot.zip
           unzip -q godot.zip
           chmod +x Godot_v4.4-stable_linux.x86_64
           echo "GODOT_BIN=$PWD/Godot_v4.4-stable_linux.x86_64" >> "$GITHUB_ENV"
@@ -55,7 +70,7 @@ jobs:
           mkdir -p "$runtime"
           chmod 700 "$runtime"
           echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
-          curl --fail --location --retry 3 https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip -o godot-maintenance.zip
+          download https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip godot-maintenance.zip
           unzip -q godot-maintenance.zip
           chmod +x Godot_v4.4.1-stable_linux.x86_64
           echo "GODOT_MAINTENANCE_BIN=$PWD/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
