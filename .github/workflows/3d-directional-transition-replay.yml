@@ -6,6 +6,10 @@ on:
       - '.github/workflows/3d-directional-transition-replay.yml'
       - 'scripts/3d/NativeLocomotion3D.gd'
       - 'tools/asset_pipeline/animations/locomotion_lab.gd.txt'
+      - 'tools/asset_pipeline/animations/check_combined_motion.py'
+      - 'tools/asset_pipeline/animations/test_combined_motion.py'
+      - 'scripts/3d/NativeFootLock3D.gd'
+      - 'scripts/3d/NativeFootContact3D.gd'
   workflow_dispatch:
 permissions:
   contents: read
@@ -93,6 +97,15 @@ jobs:
           print('SNAPSHOT_REPLAY_QUALITY: PASS (headless only)')
           PY
           printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
+          # Keep the qualified snapshot-only replay as the exact A/B control.
+          python3 -m unittest discover -s tools/asset_pipeline/animations -p test_combined_motion.py -v
+          combined="$out/combined"
+          mkdir -p "$combined"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_SNAPSHOT_BLEND=1 MOTION_FOOT_LOCK_PROFILE=backward_smooth_v2 MOTION_LAB_OUT="$combined" timeout 100s "$godot" --headless --fixed-fps 60 --path "$p" --script res://locomotion_lab.gd 2>&1 | tee "$combined/replay.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$combined/replay.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$combined/replay.log"
+          python3 tools/asset_pipeline/animations/check_combined_motion.py "$prior/camera-relative-lab/lab-report.json" "$out/lab-report.json" "$combined/lab-report.json" "$combined/comparison.json" | tee "$combined/comparison.log"
+          grep -Fq 'COMBINED_MOTION_QUALITY: PASS' "$combined/comparison.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
