@@ -133,15 +133,12 @@ func _stance(value: bool) -> void:
 		return
 	var capsule := collider.shape as CapsuleShape3D
 	if not value:
-		var stand := CapsuleShape3D.new()
-		stand.radius = 0.35
-		stand.height = 1.7
-		var query := PhysicsShapeQueryParameters3D.new()
-		query.shape = stand
-		query.transform = Transform3D(Basis.IDENTITY, actor.global_position + Vector3.UP * 0.025)
-		query.exclude = [actor.get_rid()]
-		query.collision_mask = 1
-		if not actor.get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty():
+		# With the same radius and a fixed sole, the standing capsule
+		# is exactly the union of the crouched capsule swept upward by
+		# the height difference. Test that volume at its actual location.
+		# No artificial 25mm translation and no physical body movement.
+		var extension := 1.7-capsule.height
+		if extension<0.0 or actor.test_move(actor.global_transform,Vector3.UP*extension,null,actor.safe_margin,false):
 			return
 	capsule.height = 1.1 if value else 1.7
 	collider.position.y = -0.3 if value else 0.0
