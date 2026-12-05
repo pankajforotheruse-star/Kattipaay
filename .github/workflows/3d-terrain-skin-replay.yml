@@ -20,7 +20,7 @@ jobs:
   study:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -59,6 +59,50 @@ jobs:
           UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/study.json" timeout 150s "$godot" --headless --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/study.log"
           grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/study.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/study.log"
+      - name: Install rendering dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
+      - name: Render synchronized authored and corrected terrain replay
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence"
+          mkdir -p "$out/rendered"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/rendered/study.json" TERRAIN_RENDER_OUT="$out/rendered" timeout 720s xvfb-run -a -s '-screen 0 640x480x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 640x480 --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/rendered/study.log"
+          grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/rendered/study.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/study.log"
+          python3 - "$out" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          a=json.loads((p/'study.json').read_text())
+          b=json.loads((p/'rendered/study.json').read_text())
+          assert a['status']==b['status']=='pass' and b['rendered']
+          assert set(a['phases'])==set(b['phases'])
+          for name,phase in a['phases'].items():
+              actual=b['phases'][name]
+              for key in ['ticks','grounded_ticks','step_count','near_contacts','accepted','rejected']:
+                  assert phase[key]==actual[key],(name,key,phase[key],actual[key])
+              assert max(abs(x-y) for x,y in zip(phase['displacement'],actual['displacement']))<.0001,name
+              for key in ['raw_mean_error_m','corrected_mean_error_m','raw_peak_step_rad','corrected_peak_step_rad']:
+                  assert abs(phase[key]-actual[key])<.0001,(name,key)
+              expected=phase['ticks']//2
+              for mode in ['authored','corrected']:
+                  files=sorted((p/'rendered'/name/mode).glob('*.png'))
+                  assert [f.name for f in files]==[f'{i:04d}.png' for i in range(expected)],(name,mode)
+                  assert all(f.stat().st_size>1000 for f in files)
+          print('TERRAIN_RENDER_PARITY: PASS')
+          PY
+          for name in uphill_20deg downhill_20deg step_up_18cm step_down_18cm mixed_up_flat_ramp_flat mixed_down_flat_ramp_flat; do
+            d="$out/rendered/$name"
+            ffmpeg -hide_banner -loglevel error -y -framerate 30 -i "$d/authored/%04d.png" -framerate 30 -i "$d/corrected/%04d.png" -filter_complex '[0:v][1:v]hstack=inputs=2[v]' -map '[v]' -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$d/comparison.mp4"
+            test -s "$d/comparison.mp4"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

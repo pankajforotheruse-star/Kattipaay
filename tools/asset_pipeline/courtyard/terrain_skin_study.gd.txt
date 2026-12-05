@@ -16,6 +16,9 @@ var temporal := OS.get_environment("TERRAIN_STUDY_MODE")!="instant"
 var failures: Array[String] = []
 var phases: Dictionary = {}
 var checks := 0
+var render_dir := OS.get_environment("TERRAIN_RENDER_OUT")
+var camera: Camera3D
+var caption: Label
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -37,6 +40,59 @@ func _box(center: Vector3,size: Vector3,tilt: float=0.0) -> void:
 	fixture.add_child(body)
 	body.position=center
 	body.rotation.z=tilt
+	if not render_dir.is_empty():
+		# Mesh is attached to the exact collision body, not an artistic proxy.
+		var mesh := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size=size
+		mesh.mesh=box
+		var material := StandardMaterial3D.new()
+		material.albedo_color=Color(.47,.37,.27) if absf(tilt)>.001 else Color(.58,.50,.40)
+		material.roughness=.9
+		mesh.material_override=material
+		body.add_child(mesh)
+
+func _setup_render() -> void:
+	var world := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode=Environment.BG_COLOR
+	env.background_color=Color(.34,.40,.46)
+	env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color=Color(.88,.92,1.0)
+	env.ambient_light_energy=.65
+	world.environment=env
+	fixture.add_child(world)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees=Vector3(-50,-32,0)
+	sun.light_energy=1.2
+	sun.shadow_enabled=true
+	fixture.add_child(sun)
+	camera=Camera3D.new()
+	fixture.add_child(camera)
+	camera.projection=Camera3D.PROJECTION_ORTHOGONAL
+	camera.size=2.65
+	camera.current=true
+	var layer := CanvasLayer.new()
+	fixture.add_child(layer)
+	caption=Label.new()
+	caption.position=Vector2(12,10)
+	caption.add_theme_font_size_override("font_size",18)
+	caption.add_theme_color_override("font_shadow_color",Color.BLACK)
+	caption.add_theme_constant_override("shadow_offset_x",1)
+	caption.add_theme_constant_override("shadow_offset_y",2)
+	layer.add_child(caption)
+
+func _capture(name: String,tick: int,mode: String) -> void:
+	# Same physical tick and camera for both poses. Wait for the real draw,
+	# then save the viewport, never a reconstructed skeleton illustration.
+	caption.text=name.replace("_"," ")+"\n"+mode+" | tick "+str(tick)
+	await RenderingServer.frame_post_draw
+	var img := root.get_texture().get_image()
+	var folder := render_dir.path_join(name).path_join(mode)
+	var ok := img!=null and not img.is_empty()
+	if ok:
+		ok=img.save_png(folder.path_join("%04d.png"%int(tick/2.0)))==OK
+	_check(ok,name+": rendered "+mode+" tick "+str(tick))
 
 func _clear() -> void:
 	if avatar!=null:
@@ -54,6 +110,13 @@ func _setup(name: String, ramp: bool, reverse: bool, mixed: bool = false) -> boo
 	support.reset_temporal()
 	fixture=Node3D.new()
 	root.add_child(fixture)
+	if not render_dir.is_empty():
+		_setup_render()
+		for mode in ["authored","corrected"]:
+			var folder := render_dir.path_join(name).path_join(mode)
+			if DirAccess.make_dir_recursive_absolute(folder)!=OK and not DirAccess.dir_exists_absolute(folder):
+				_check(false,name+": cannot create render folder")
+				return false
 	var slope := tan(deg_to_rad(20.0))
 	if mixed:
 		# Continuous walkable surface: lower flat -> 2m ramp -> upper flat.
@@ -228,12 +291,20 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			corrected_penetration=maxf(corrected_penetration,-corrected)
 			if not item.get("accepted",false) and absf(float(item["vertical_offset"]))>.003:
 				rejected+=1
+		var capture := not render_dir.is_empty() and tick%2==0
+		if capture:
+			camera.position=actor.position+Vector3(.55*direction,.65,4.2)
+			camera.look_at(actor.position+Vector3(0,-.12,0),Vector3.UP)
+			await _capture(name,tick,"corrected")
 		for i in range(candidate_pose.size()):
 			var q: Quaternion = candidate_pose[i]
 			_check(q.is_finite() and absf(q.length()-1.0)<.002,name+": finite normalized candidate bone")
 			bone_checks+=1
 			avatar.skeleton.set_bone_pose_rotation(i,raw_pose[i])
 		avatar.skeleton.force_update_all_bone_transforms()
+		if capture:
+			await _capture(name,tick,"authored")
+			_check(actor.global_transform.is_equal_approx(physical),name+": matched render transform")
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
@@ -262,7 +333,7 @@ func _run() -> void:
 	await _phase("mixed_up_flat_ramp_flat",true,false,true)
 	await _phase("mixed_down_flat_ramp_flat",true,true,true)
 	await _clear()
-	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"status":"pass" if failures.is_empty() else "rejected"}
+	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"rendered":not render_dir.is_empty(),"status":"pass" if failures.is_empty() else "rejected"}
 	var file := FileAccess.open(OS.get_environment("TERRAIN_STUDY_OUT"),FileAccess.WRITE)
 	if file!=null:
 		file.store_string(JSON.stringify(report,"  "))
@@ -271,7 +342,7 @@ func _run() -> void:
 		failures.append("Unable to preserve actual terrain report")
 	print("TERRAIN_SKIN_STUDY: ",JSON.stringify(report))
 	if failures.is_empty():
-		print("TERRAIN_SKIN_QUALITY: PASS (headless diagnostic, not rendered acceptance)")
+		print("TERRAIN_SKIN_QUALITY: PASS (rendered evidence, visual review pending)" if not render_dir.is_empty() else "TERRAIN_SKIN_QUALITY: PASS (headless diagnostic, not rendered acceptance)")
 		quit(0)
 	else:
 		for issue in failures:
