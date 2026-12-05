@@ -162,6 +162,20 @@ func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCount
 var temporal_rotations: Dictionary = {}
 var temporal_rig_id: int = 0
 
+## Without ankle alignment or pelvis compensation, a vertical-only solve
+## on a tilted plane has lower confidence than a level step top. Limit the
+## coordinated additive excursion on slopes so even a fail-closed reset
+## cannot introduce a large snap. Fade the envelope across shallow grades.
+const SLOPE_RESET_ANGLE := 0.135
+func temporal_goal_scale(peak: float, normal: Vector3) -> float:
+	if not is_finite(peak) or peak<0.0 or not normal.is_finite() or normal.length_squared()<.000001:
+		return 0.0
+	if peak<=SLOPE_RESET_ANGLE:
+		return 1.0
+	var slope := acos(clampf(normal.normalized().y,-1.0,1.0))
+	var confidence := smoothstep(deg_to_rad(5.0),deg_to_rad(15.0),slope)
+	return lerpf(1.0,SLOPE_RESET_ANGLE/peak,confidence)
+
 func reset_temporal() -> void:
 	temporal_rotations.clear()
 	temporal_rig_id=0
@@ -210,14 +224,26 @@ func correct_vertical_temporal(actor: CharacterBody3D, rig: Skeleton3D, contact:
 		var active := false
 		# Advance linked joints by the same fraction of their shortest arcs.
 		# Independent caps can distort a coordinated bent-knee solution.
+		var goals: Dictionary = {}
+		var peak_goal := 0.0
+		for bone in [chain.x,chain.y,chain.z]:
+			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
+			if goal.dot(Quaternion.IDENTITY)<0.0:
+				goal=-goal
+			goals[bone]=goal
+			peak_goal=maxf(peak_goal,goal.angle_to(Quaternion.IDENTITY))
+		var goal_scale := temporal_goal_scale(peak_goal,item.get("normal",Vector3.UP))
+		for bone in goals:
+			var goal: Quaternion = goals[bone]
+			goals[bone]=Quaternion.IDENTITY.slerp(goal,goal_scale).normalized()
 		var peak_arc := 0.0
 		for bone in [chain.x,chain.y,chain.z]:
 			var previous: Quaternion = temporal_rotations.get(bone,Quaternion.IDENTITY)
-			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
+			var goal: Quaternion = goals[bone]
 			peak_arc=maxf(peak_arc,previous.angle_to(goal))
 		for bone in [chain.x,chain.y,chain.z]:
 			var previous: Quaternion = temporal_rotations.get(bone,Quaternion.IDENTITY)
-			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
+			var goal: Quaternion = goals[bone]
 			var arc := previous.angle_to(goal)
 			var joint_delta := minf(delta,.1)*arc/peak_arc if peak_arc>.000001 else delta
 			var correction: Quaternion = solver.call("smooth_rotation_correction",previous,goal,joint_delta) if arc>.000001 else goal

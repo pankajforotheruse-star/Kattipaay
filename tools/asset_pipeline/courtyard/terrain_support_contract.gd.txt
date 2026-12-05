@@ -197,6 +197,11 @@ func _weighted_leg() -> void:
 	_check(rig.get_bone_global_pose(5).is_equal_approx(unchanged),"Airborne pose untouched")
 	# Fresh authored pose each tick, persistent temporal correction only.
 	probe.call("reset_temporal")
+	_check(absf(float(probe.call("temporal_goal_scale",.5,Vector3.UP))-1.0)<.00001,"Flat step retains full coordinated target")
+	var incline := Vector3(-sin(deg_to_rad(20.0)),cos(deg_to_rad(20.0)),0)
+	_check(absf(float(probe.call("temporal_goal_scale",.5,incline))*.5-.135)<.00001,"Slope target bounds emergency release angle")
+	_check(float(probe.call("temporal_goal_scale",.1,incline))==1.0,"Small safe slope target unchanged")
+	_check(float(probe.call("temporal_goal_scale",.5,Vector3.ZERO))==0.0,"Invalid normal cannot authorize correction")
 	var prior: Array[Quaternion] = [Quaternion.IDENTITY,Quaternion.IDENTITY,Quaternion.IDENTITY]
 	var temporal_accepted := 0
 	var temporal_reasons: Dictionary = {}

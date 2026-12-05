@@ -129,6 +129,8 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 	var stepped := 0
 	var bone_checks := 0
 	var reasons: Dictionary = {}
+	var worst_transition: Dictionary = {}
+	var max_additive_step := 0.0
 	for tick in range(120):
 		var grounded := actor.is_on_floor()
 		var before := actor.position
@@ -163,7 +165,15 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		_check(actor.global_transform.is_equal_approx(physical),name+": IK never moves physical actor")
 		var candidate_pose := _rotations()
 		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
-		corrected_peak=maxf(corrected_peak,_max_step(previous_corrected,candidate_pose))
+		var frame_peak := _max_step(previous_corrected,candidate_pose)
+		if previous_raw.size()==raw_pose.size() and previous_corrected.size()==candidate_pose.size():
+			for i in range(candidate_pose.size()):
+				var old_additive := (previous_raw[i].inverse()*previous_corrected[i]).normalized()
+				var new_additive := (raw_pose[i].inverse()*candidate_pose[i]).normalized()
+				max_additive_step=maxf(max_additive_step,old_additive.angle_to(new_additive))
+				if frame_peak>corrected_peak and previous_corrected[i].angle_to(candidate_pose[i])>=frame_peak-.000001:
+					worst_transition={"tick":tick,"bone":avatar.skeleton.get_bone_name(i),"raw_step":previous_raw[i].angle_to(raw_pose[i]),"corrected_step":frame_peak,"old_additive":old_additive.angle_to(Quaternion.IDENTITY),"new_additive":new_additive.angle_to(Quaternion.IDENTITY),"feet":result["feet"]}
+		corrected_peak=maxf(corrected_peak,frame_peak)
 		previous_raw=raw_pose
 		previous_corrected=candidate_pose
 		accepted+=int(result["accepted"])
@@ -197,7 +207,7 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
-	phases[name]={"ticks":120,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak}
+	phases[name]={"ticks":120,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
 	_check(grounded_ticks>=90,name+": grounded coverage")
