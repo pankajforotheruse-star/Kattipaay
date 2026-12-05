@@ -183,6 +183,30 @@ jobs:
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$ASSET_PROBE_DIR/motion-lab/lab.log"; then exit 1; fi
           ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$ASSET_PROBE_DIR/motion-lab/frame-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$ASSET_PROBE_DIR/motion-lab/locomotion-review.mp4"
           test -s "$ASSET_PROBE_DIR/motion-lab/locomotion-review.mp4"
+      - name: Compare steady walking contact drift against legacy playback
+        shell: bash
+        run: |
+          set -euo pipefail
+          for profile in legacy calibrated; do
+            output="$ASSET_PROBE_DIR/walk-$profile"
+            mkdir -p "$output"
+            UAL_GLB="$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" MOTION_WALK_PROFILE="$profile" MOTION_LAB_OUT="$output" timeout 120s "$GODOT_BIN" --headless --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$output/lab.log"
+            grep -Fq 'NATIVE_LAB: PASS' "$output/lab.log"
+            if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$output/lab.log"; then exit 1; fi
+          done
+          python3 - "$ASSET_PROBE_DIR" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          before, after = [json.loads((root / ('walk-' + p) / 'lab-report.json').read_text()) for p in ('legacy','calibrated')]
+          assert not before['walk_calibration_v3'] and after['walk_calibration_v3']
+          assert before['walk_contact_samples'] >= 20 and after['walk_contact_samples'] >= 20
+          a, b = before['walk_slip_mean_mps'], after['walk_slip_mean_mps']
+          report = {'baseline_mean_mps':a, 'candidate_mean_mps':b, 'baseline_samples':before['walk_contact_samples'], 'candidate_samples':after['walk_contact_samples'], 'relative_improvement':1-b/max(a,1e-9)}
+          (root/'walk-contact-comparison.json').write_text(json.dumps(report,indent=2))
+          print('WALK_CONTACT_COMPARISON',json.dumps(report))
+          assert b <= a*0.8, 'Candidate must reduce near-floor toe drift by at least 20%'
+          assert abs(before['peak_speed']-after['peak_speed']) < 0.001, 'Physics speed changed'
+          PY
       - name: Render shoulder camera comparison with corrected native character
         shell: bash
         env:

@@ -10,6 +10,9 @@ const REQUIRED := {
 const LOOPS := ["idle", "walk", "jog", "crouch_idle", "crouch_walk", "air"]
 # Calibration candidates, not game speed changes.
 const WALK_SPEED := 1.65
+# Measured candidate stance velocity from the pinned retargeted walk clip.
+# Only animation playback changes; the physical WALK_SPEED stays 1.65m/s.
+const WALK_NATIVE_STANCE_SPEED := 0.90
 const JOG_SPEED := 3.2
 const CROUCH_SPEED := 0.95
 # Candidate phase calibration for the pinned retargeted library. Physics
@@ -28,6 +31,7 @@ var jogging := false
 var airborne := false
 var rate := 1.0
 var phase_timing_v2 := false
+var walk_calibration_v3 := false
 var ground_seen := false
 var spawn_elapsed := 0.0
 
@@ -107,7 +111,9 @@ func update(delta: float, planar_speed: float, grounded: bool, crouched: bool, j
 			_enter(("jog" if jogging else "walk") if moving else "idle")
 	var target_rate := 1.0
 	match state:
-		"walk": target_rate = clampf(planar_speed / WALK_SPEED, 0.12, 1.8)
+		"walk":
+			var reference := WALK_NATIVE_STANCE_SPEED if walk_calibration_v3 else WALK_SPEED
+			target_rate = clampf(planar_speed / reference, 0.12, 2.0 if walk_calibration_v3 else 1.8)
 		"jog": target_rate = clampf(planar_speed / JOG_SPEED, 0.45, 1.8)
 		"crouch_walk": target_rate = clampf(planar_speed / CROUCH_SPEED, 0.12, 1.8)
 		"takeoff", "land": target_rate = 1.6

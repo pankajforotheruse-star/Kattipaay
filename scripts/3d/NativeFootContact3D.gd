@@ -73,8 +73,8 @@ func install(rig: Skeleton3D, meshes: Array[Node], foot_bones: Array[int], floor
 	print("NATIVE_SOLE_SAMPLES left=", side_count[0], " right=", side_count[1])
 	return side_count[0] >= 3 and side_count[1] >= 3 and samples.size() <= 1500
 
-func lowest() -> float:
-	var result := INF
+func sole_heights() -> Vector2:
+	var result := Vector2(INF, INF)
 	var poses: Array[Transform3D] = []
 	for i in range(skeleton.get_bone_count()):
 		poses.append(skeleton.get_bone_global_pose(i))
@@ -85,9 +85,14 @@ func lowest() -> float:
 		var mesh: MeshInstance3D = sample["mesh"]
 		var point := mesh.global_transform * (p / float(sample["total"]))
 		if not point.is_finite():
-			return INF
-		result = minf(result, point.y)
+			return Vector2(INF, INF)
+		var side: int = sample["side"]
+		result[side] = minf(result[side], point.y)
 	return result
+
+func lowest() -> float:
+	var heights := sole_heights()
+	return minf(heights.x, heights.y)
 
 static func required_lift(lowest_y: float, floor_y: float, grounded: bool) -> float:
 	if not grounded or not is_finite(lowest_y) or not is_finite(floor_y):
@@ -102,5 +107,6 @@ func apply(visual: Node3D, base_y: float, floor_y: float, grounded: bool, delta:
 	# their authored flight rather than being pulled onto the ground.
 	lift = 0.0 if not grounded else maxf(target, lerpf(lift, target, 1.0 - exp(-RELEASE_RATE * delta)))
 	visual.position.y = base_y + lift
-	var corrected := lowest()
-	return {"raw": raw, "corrected": corrected, "lift": lift}
+	var corrected_sides := sole_heights()
+	var corrected := minf(corrected_sides.x, corrected_sides.y)
+	return {"raw": raw, "corrected": corrected, "lift": lift, "sole_heights":corrected_sides}
