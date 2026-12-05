@@ -17,7 +17,7 @@ static func _has_walkable_contact(actor: CharacterBody3D, collision: KinematicCo
 ## normal even though the actual surface immediately beyond that contact
 ## is horizontal. Verify that same collider at a tiny forward offset.
 ## Never use a distant ray as a substitute for the capsule sweep.
-static func _has_edge_support(actor: CharacterBody3D, collision: KinematicCollision3D, direction: Vector3) -> bool:
+static func _edge_support_height(actor: CharacterBody3D, collision: KinematicCollision3D, direction: Vector3) -> float:
 	var minimum_dot := cos(actor.floor_max_angle)
 	for i in range(collision.get_collision_count()):
 		var n := collision.get_normal(i)
@@ -34,8 +34,8 @@ static func _has_edge_support(actor: CharacterBody3D, collision: KinematicCollis
 		var normal: Vector3 = hit["normal"]
 		var at: Vector3 = hit["position"]
 		if normal.is_finite() and at.is_finite() and normal.y>=minimum_dot and absf(at.y-point.y)<=.012:
-			return true
-	return false
+			return at.y
+	return INF
 
 static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
@@ -62,14 +62,33 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	var landing := KinematicCollision3D.new()
 	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
 		return false
-	if not _has_walkable_contact(actor,landing) and not _has_edge_support(actor,landing,horizontal_motion.normalized()):
-		return false
+	var walkable_landing := _has_walkable_contact(actor,landing)
+	var edge_height := INF
+	if not walkable_landing:
+		edge_height=_edge_support_height(actor,landing,horizontal_motion.normalized())
+		if not is_finite(edge_height):
+			return false
 	var descent := landing.get_travel()
 	var achieved_rise := step_height+descent.y
 	if not descent.is_finite() or Vector2(descent.x,descent.z).length() > actor.safe_margin*2.0+0.001:
 		return false
 	if descent.y>0.0 or achieved_rise<MIN_RISE or achieved_rise>step_height+0.001:
 		return false
+	if not walkable_landing:
+		# The rounded capsule contact can be below the true step top. A
+		# partial rise merely repeats the wall collision on the next tick.
+		# Use only the verified top rise relative to actual current support.
+		var support_y := -INF
+		for i in range(support.get_collision_count()):
+			if support.get_normal(i).y>=cos(actor.floor_max_angle):
+				support_y=maxf(support_y,support.get_position(i).y)
+		var top_rise := edge_height-support_y
+		if not is_finite(top_rise) or top_rise<achieved_rise-0.002 or top_rise>step_height or top_rise<MIN_RISE:
+			return false
+		var down := Vector3.DOWN*(step_height-top_rise)
+		if down.length()>0.000001 and actor.test_move(advanced,down):
+			return false
+		descent=down
 	# Atomic commit of the three collision-tested sweeps. No intermediate
 	# raised pose, no unchecked horizontal translation; caller still owns
 	# normal gravity, floor snapping, velocity, and territory validation.
