@@ -8,6 +8,12 @@ const REQUIRED := {
 	"takeoff": "jump_start", "air": "jump_loop", "land": "jump_land"
 }
 const LOOPS := ["idle", "walk", "jog", "crouch_idle", "crouch_walk", "air"]
+const DIRECTION_REQUIRED := {"backward":"walking_backwards", "strafe_left":"running_strafe_left", "strafe_right":"running_strafe_right"}
+const DIRECTION_HYSTERESIS := 0.12
+# Unit playback stance estimates from the actual retargeted toe trajectories.
+# Provisional: source gait has a forward component during lateral travel.
+const BACKWARD_STANCE_SPEED := 1.70
+const STRAFE_STANCE_SPEED := 3.25
 # Calibration candidates, not game speed changes.
 const WALK_SPEED := 1.65
 # Measured candidate stance velocity from the pinned retargeted walk clip.
@@ -34,29 +40,41 @@ var phase_timing_v2 := false
 var walk_calibration_v3 := false
 var ground_seen := false
 var spawn_elapsed := 0.0
+var directional_enabled := false
 
 func install(candidate: AnimationPlayer) -> bool:
+	return _install(candidate,false)
+
+func install_directional(candidate: AnimationPlayer) -> bool:
+	return _install(candidate,true)
+
+func _install(candidate: AnimationPlayer, enable_directional: bool) -> bool:
 	if not is_instance_valid(candidate):
 		return false
+	var required := REQUIRED.duplicate()
+	if enable_directional:
+		required.merge(DIRECTION_REQUIRED)
 	var found := {}
 	for name in candidate.get_animation_list():
 		var key := String(name).get_file().to_lower().trim_prefix("cg_")
-		for mode in REQUIRED:
-			if key == REQUIRED[mode]:
+		for mode in required:
+			if key == required[mode]:
 				if found.has(mode):
 					return false
 				found[mode] = name
-	if found.size() != REQUIRED.size():
+	if found.size() != required.size():
 		return false
 	for mode in found:
 		var clip := candidate.get_animation(found[mode])
 		if clip == null or not is_finite(clip.length) or clip.length <= 0.01 or clip.get_track_count() == 0:
 			return false
 	player = candidate
+	player.stop()
 	clips = found
+	directional_enabled = enable_directional
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	for mode in clips:
-		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS else Animation.LOOP_NONE
+		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS or mode in DIRECTION_REQUIRED else Animation.LOOP_NONE
 	state = ""
 	elapsed = 0.0
 	moving = false
@@ -76,7 +94,38 @@ func _enter(next: String, blend: float = 0.16) -> void:
 	elapsed = 0.0
 	player.play(clips[state], blend)
 
+## Legacy speed-only caller remains supported on the original install.
 func update(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool) -> bool:
+	if directional_enabled:
+		return false
+	return _advance(delta,planar_speed,grounded,crouched,jumped,Vector3.ZERO)
+
+## Use collision-accepted world motion, never requested input, to select gait.
+## Facing yaw is the independently controlled character/camera heading.
+func update_directional(delta: float, accepted_velocity: Vector3, facing_yaw: float, grounded: bool, crouched: bool, jumped: bool) -> bool:
+	if not directional_enabled or not accepted_velocity.is_finite() or not is_finite(facing_yaw):
+		return false
+	var planar := Vector3(accepted_velocity.x,0.0,accepted_velocity.z)
+	var local := Basis(Vector3.UP,facing_yaw).inverse()*planar
+	return _advance(delta,planar.length(),grounded,crouched,jumped,local)
+
+## Four authored travel directions with hysteresis at diagonal boundaries.
+## This crossfades whole clips, not an eight-direction phase-synchronized
+## blend space. It intentionally does not claim authentic diagonal gait.
+func _standing_direction(local: Vector3) -> String:
+	var unit := local.normalized()
+	var forward := -unit.z
+	var scores := {"forward":forward,"backward":-forward,"strafe_left":-unit.x,"strafe_right":unit.x}
+	var best := "forward"
+	for key in ["backward","strafe_left","strafe_right"]:
+		if float(scores[key]) > float(scores[best])+0.00001:
+			best = key
+	var previous := "forward" if state in ["walk","jog"] else state
+	if scores.has(previous) and float(scores[previous])>0.0 and float(scores[previous])+DIRECTION_HYSTERESIS>=float(scores[best]):
+		best = previous
+	return ("jog" if jogging else "walk") if best=="forward" else best
+
+func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool, local: Vector3) -> bool:
 	if not is_instance_valid(player) or not is_finite(delta) or delta < 0.0 or not is_finite(planar_speed) or planar_speed < 0.0:
 		return false
 	var previous_state := state
@@ -108,13 +157,15 @@ func update(delta: float, planar_speed: float, grounded: bool, crouched: bool, j
 		if crouched:
 			_enter("crouch_walk" if moving else "crouch_idle")
 		else:
-			_enter(("jog" if jogging else "walk") if moving else "idle")
+			_enter((_standing_direction(local) if directional_enabled else ("jog" if jogging else "walk")) if moving else "idle")
 	var target_rate := 1.0
 	match state:
 		"walk":
 			var reference := WALK_NATIVE_STANCE_SPEED if walk_calibration_v3 else WALK_SPEED
 			target_rate = clampf(planar_speed / reference, 0.12, 2.0 if walk_calibration_v3 else 1.8)
 		"jog": target_rate = clampf(planar_speed / JOG_SPEED, 0.45, 1.8)
+		"backward": target_rate = clampf(planar_speed / BACKWARD_STANCE_SPEED,0.12,1.8)
+		"strafe_left","strafe_right": target_rate = clampf(planar_speed / STRAFE_STANCE_SPEED,0.12,1.8)
 		"crouch_walk": target_rate = clampf(planar_speed / CROUCH_SPEED, 0.12, 1.8)
 		"takeoff", "land": target_rate = 1.6
 	if phase_timing_v2:
