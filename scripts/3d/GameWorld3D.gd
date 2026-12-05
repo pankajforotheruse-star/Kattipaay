@@ -310,7 +310,8 @@ func _physics_process(delta: float) -> void:
 	# first, otherwise the step solver and stuck watchdog see zero motion.
 	var commanded_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
 	cpu_body.move_and_slide()
-	if not Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):
+	var slide_allowed := Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher)
+	if not slide_allowed:
 		cpu_body.global_position = old_bot_position
 		cpu_body.velocity = Vector3.ZERO
 	if phase == "SEARCHING" and searcher == CPU_ID:
@@ -318,10 +319,10 @@ func _physics_process(delta: float) -> void:
 		cpu_search_cells[grid_cell] = true
 	var moved := cpu_body.global_position - old_bot_position
 	var intended_motion := commanded_velocity * delta
-	if bot_grounded and intended_motion.length() > 0.001 and (
+	if slide_allowed and bot_grounded and intended_motion.length() > 0.001 and (
 			cpu_body.is_on_wall() or Vector2(moved.x, moved.z).length() < intended_motion.length() * 0.75):
 		cpu_step_attempts += 1
-		if CharacterStep3D.try_step(cpu_body, intended_motion):
+		if CharacterStep3D.try_step_after_slide(cpu_body, old_bot_position, intended_motion):
 			# The step helper moves the body after the ordinary territory check.
 			# Validate the final position too, never allowing a step across a boundary.
 			if Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):

@@ -94,3 +94,32 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	# normal gravity, floor snapping, velocity, and territory validation.
 	actor.global_transform=advanced.translated(descent)
 	return true
+
+## Post-slide step resolution: consume only the remaining planar displacement
+## budget for this physics tick. A slide may have already moved sideways;
+## charge its full planar displacement, not just its forward projection.
+## The final sweep may include tiny collision recovery, but cannot create
+## an additional horizontal stride. Rejection preserves the post-slide pose.
+static func remaining_motion(commanded: Vector3, travelled: Vector3) -> Vector3:
+	if not commanded.is_finite() or not travelled.is_finite() or absf(commanded.y)>0.00001:
+		return Vector3.ZERO
+	var budget := commanded.length()
+	if budget<=0.000001:
+		return Vector3.ZERO
+	var consumed := Vector2(travelled.x,travelled.z).length()
+	return commanded * (maxf(0.0,budget-consumed)/budget)
+
+static func try_step_after_slide(actor: CharacterBody3D, start: Vector3, commanded: Vector3, step_height: float = 0.32) -> bool:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not start.is_finite():
+		return false
+	var before := actor.global_transform
+	var travelled := before.origin-start
+	var remaining := remaining_motion(commanded,travelled)
+	if not try_step(actor,remaining,step_height):
+		return false
+	var added := actor.global_position-before.origin
+	var consumed := Vector2(travelled.x,travelled.z).length()+Vector2(added.x,added.z).length()
+	if not is_finite(consumed) or consumed>commanded.length()+0.002:
+		actor.global_transform=before
+		return false
+	return true

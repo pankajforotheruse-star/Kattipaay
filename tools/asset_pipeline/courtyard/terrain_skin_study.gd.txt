@@ -133,7 +133,7 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
 		actor.move_and_slide()
 		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
-			stepped+=int(Step.try_step(actor,Vector3(flat.x*DT,0,0)))
+			stepped+=int(Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT)))
 		var velocity := (actor.position-before)/DT
 		velocity.y=0.0
 		grounded=actor.is_on_floor()

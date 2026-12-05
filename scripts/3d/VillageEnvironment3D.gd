@@ -411,8 +411,8 @@ func _physics_process(delta: float) -> void:
 	var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
 	walker.move_and_slide()
 	var walker_motion := walker.global_position - before_move
-	if walker_grounded and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
-		CharacterStep3D.try_step(walker, commanded_motion)
+	if walker_grounded and not jump_now and _player_position_allowed(walker.global_position) and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
+		CharacterStep3D.try_step_after_slide(walker, before_move, commanded_motion)
 	if not _player_position_allowed(walker.global_position):
 		walker.global_position = before_move
 		walker.velocity = Vector3.ZERO

@@ -141,7 +141,7 @@ func _gap() -> void:
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
 		actor.move_and_slide()
 		if grounded and (actor.position-before).length()<.005:
-			accepted+=int(Step.try_step(actor,Vector3(1.65*DT,0,0)))
+			accepted+=int(Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT)))
 		if not actor.is_on_floor() and first_air<0:
 			first_air=i
 		max_y=maxf(max_y,actor.position.y)
@@ -184,29 +184,32 @@ func _stance_case(name: String, ceiling: float, allowed: bool) -> void:
 
 ## The original single .12m sweep passed, but the exact imported-human
 ## route stalled at normal 1.65m/s / 60Hz movement. Reproduce that caller.
-func _incremental_curb() -> void:
+func _incremental_curb(direction: float = 1.0) -> void:
 	await _setup()
-	_box(Vector3(2.155,.09,0),Vector3(3.69,.18,4))
-	actor.position=Vector3(-.7,.86,0)
+	_box(Vector3(direction*2.155,.09,0),Vector3(3.69,.18,4))
+	actor.position=Vector3(-direction*.7,.86,0)
 	await _settle()
 	var origin := actor.position
 	var attempts := 0
 	var accepted := 0
 	var first_failure: Dictionary = {}
 	var max_horizontal := 0.0
+	var max_budget_excess := 0.0
 	for tick in range(120):
 		var grounded := actor.is_on_floor()
 		var before := actor.position
-		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(1.65,0,0),grounded,DT)
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*1.65,0,0),grounded,DT)
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
 		actor.move_and_slide()
 		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
 			attempts+=1
-			var motion := Vector3(flat.x*DT,0,0)
+			var command := Vector3(flat.x*DT,0,flat.z*DT)
 			var pre_step := actor.global_transform
-			if Step.try_step(actor,motion):
+			var motion := Step.remaining_motion(command,pre_step.origin-before)
+			if Step.try_step_after_slide(actor,before,command):
 				accepted+=1
-				_check(absf(actor.position.x-pre_step.origin.x)<=absf(motion.x)+.002,"Incremental step does not extend horizontal motion")
+				var used := Vector2(pre_step.origin.x-before.x,pre_step.origin.z-before.z).length()+Vector2(actor.position.x-pre_step.origin.x,actor.position.z-pre_step.origin.z).length()
+				_check(used<=command.length()+.002,"Incremental step respects whole tick planar budget")
 			elif first_failure.is_empty():
 				var support := KinematicCollision3D.new()
 				var landing := KinematicCollision3D.new()
@@ -219,12 +222,16 @@ func _incremental_curb() -> void:
 					var point := landing.get_position(n)
 					normals.append({"normal":[normal.x,normal.y,normal.z],"point":[point.x,point.y,point.z]})
 				first_failure={"tick":tick,"x":pre_step.origin.x,"y":pre_step.origin.y,"motion_x":motion.x,"source_support":source_support,"up_blocked":actor.test_move(pre_step,Vector3.UP*.32),"raised_forward_blocked":actor.test_move(pre_step.translated(Vector3.UP*.32),motion),"landing_hit":hit,"landing_travel_y":landing.get_travel().y,"landing_contacts":normals}
-		max_horizontal=maxf(max_horizontal,absf(actor.position.x-before.x))
+		var travelled := Vector2(actor.position.x-before.x,actor.position.z-before.z).length()
+		max_horizontal=maxf(max_horizontal,travelled)
+		max_budget_excess=maxf(max_budget_excess,travelled-flat.length()*DT)
 		await physics_frame
 	var moved := actor.position-origin
-	results["incremental_curb"]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"first_failure":first_failure}
-	_check(attempts>0 and accepted>0,"Incremental curb uses actual step helper")
-	_check(moved.x>1.0 and absf(moved.y-.18)<.035 and actor.is_on_floor(),"Incremental curb traversed and settles on top")
+	var name := "incremental_curb" if direction>0 else "incremental_curb_reverse"
+	results[name]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"max_budget_excess_m":max_budget_excess,"first_failure":first_failure}
+	_check(attempts>0 and accepted>0,name+": uses actual step helper")
+	_check(direction*moved.x>1.0 and absf(moved.y-.18)<.035 and actor.is_on_floor(),name+": traversed and settles on top")
+	_check(max_budget_excess<=.002,name+": no whole-tick planar overshoot beyond 2mm recovery tolerance")
 
 func _run() -> void:
 	await _setup()
@@ -236,6 +243,10 @@ func _run() -> void:
 	await _curb(.18,"curb_18cm",true)
 	await _curb(.28,"curb_28cm",true)
 	await _incremental_curb()
+	await _incremental_curb(-1.0)
+	_check(Step.remaining_motion(Vector3(.03,0,0),Vector3(.01,.18,0)).is_equal_approx(Vector3(.02,0,0)),"Partial forward progress debits budget, vertical ignored")
+	_check(Step.remaining_motion(Vector3(.03,0,0),Vector3(0,0,.02)).is_equal_approx(Vector3(.01,0,0)),"Sideways progress debits budget")
+	_check(Step.remaining_motion(Vector3(.03,0,0),Vector3(.04,0,0))==Vector3.ZERO,"Exhausted budget rejects further travel")
 	await _curb(.45,"wall_45cm",false)
 	await _curb(.18,"blocked_overhead",false,true)
 	await _setup(false)
