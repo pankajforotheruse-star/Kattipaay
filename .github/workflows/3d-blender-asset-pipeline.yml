@@ -46,12 +46,9 @@ jobs:
             test -s "$destination.part"
             mv "$destination.part" "$destination"
           }
-          release=https://download.blender.org/release/Blender5.3
+          python3 -m unittest discover -s "$GITHUB_WORKSPACE/tools/asset_pipeline" -p test_download_blender.py -v
+          bash "$GITHUB_WORKSPACE/tools/asset_pipeline/download_blender.sh" "$RUNNER_TEMP/asset-tools"
           archive=blender-5.3.0-linux-x64.tar.xz
-          download "$release/$archive" "$archive"
-          download "$release/blender-5.3.0.sha256" checksums.txt
-          grep -E "[[:space:]]+\*?$archive$" checksums.txt > linux.sha256
-          sha256sum --check linux.sha256
           tar -xf "$archive"
           echo "BLENDER_BIN=$PWD/blender-5.3.0-linux-x64/blender" >> "$GITHUB_ENV"
           download https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip godot.zip
