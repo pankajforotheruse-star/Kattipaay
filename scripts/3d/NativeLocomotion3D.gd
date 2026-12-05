@@ -54,6 +54,12 @@ var lateral_walk_profile := false
 var eight_way_enabled := false
 var pending_gait := ""
 var pending_gait_seconds := 0.0
+var snapshot_blend_enabled := false
+var snapshot_rig: Skeleton3D
+var snapshot_source: Array[Dictionary] = []
+var snapshot_raw: Array[Dictionary] = []
+var snapshot_duration := 0.0
+var snapshot_elapsed := 0.0
 
 func install(candidate: AnimationPlayer) -> bool:
 	return _install(candidate,false)
@@ -88,6 +94,7 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 		var clip := candidate.get_animation(found[mode])
 		if clip == null or not is_finite(clip.length) or clip.length <= 0.01 or clip.get_track_count() == 0:
 			return false
+	_clear_snapshot()
 	player = candidate
 	player.stop()
 	clips = found
@@ -112,6 +119,69 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 	player.advance(0.0)
 	return true
 
+## Explicitly bind the skeleton used by the expanded library. The legacy
+## AnimationPlayer path is unchanged. This owns local skeletal blending
+## only; callers still own physical movement and post-animation contact.
+func enable_snapshot_blend(rig: Skeleton3D) -> bool:
+	if not eight_way_enabled or not is_instance_valid(player) or not is_instance_valid(rig) or rig.get_bone_count()==0:
+		return false
+	var animation_root := player.get_node_or_null(player.root_node)
+	if animation_root==null or (animation_root!=rig and not animation_root.is_ancestor_of(rig)):
+		return false
+	snapshot_rig=rig
+	snapshot_blend_enabled=true
+	snapshot_source.clear()
+	snapshot_raw=_capture_pose()
+	snapshot_duration=0.0
+	snapshot_elapsed=0.0
+	return true
+
+func _clear_snapshot() -> void:
+	snapshot_blend_enabled=false
+	snapshot_rig=null
+	snapshot_source.clear()
+	snapshot_raw.clear()
+	snapshot_duration=0.0
+	snapshot_elapsed=0.0
+
+func _capture_pose() -> Array[Dictionary]:
+	var poses: Array[Dictionary] = []
+	for i in range(snapshot_rig.get_bone_count()):
+		poses.append({"p":snapshot_rig.get_bone_pose_position(i),"q":snapshot_rig.get_bone_pose_rotation(i),"s":snapshot_rig.get_bone_pose_scale(i)})
+	return poses
+
+func _restore_pose(poses: Array[Dictionary]) -> void:
+	for i in range(poses.size()):
+		snapshot_rig.set_bone_pose_position(i,poses[i]["p"])
+		snapshot_rig.set_bone_pose_rotation(i,poses[i]["q"])
+		snapshot_rig.set_bone_pose_scale(i,poses[i]["s"])
+
+func _advance_snapshot(delta: float) -> void:
+	# Restore the last unblended sample before evaluation so an untracked
+	# property cannot accumulate the previous output interpolation.
+	_restore_pose(snapshot_raw)
+	player.advance(delta)
+	snapshot_raw=_capture_pose()
+	if snapshot_source.is_empty():
+		return
+	snapshot_elapsed=minf(snapshot_duration,snapshot_elapsed+delta)
+	var alpha := smoothstep(0.0,1.0,snapshot_elapsed/maxf(snapshot_duration,0.000001))
+	for i in range(snapshot_raw.size()):
+		var source := snapshot_source[i]
+		var target := snapshot_raw[i]
+		var p: Vector3 = source["p"]
+		var q: Quaternion = source["q"]
+		var s: Vector3 = source["s"]
+		var goal: Quaternion = target["q"]
+		if q.dot(goal)<0.0:
+			goal=-goal
+		snapshot_rig.set_bone_pose_position(i,p.lerp(target["p"],alpha))
+		snapshot_rig.set_bone_pose_rotation(i,q.slerp(goal,alpha).normalized())
+		snapshot_rig.set_bone_pose_scale(i,s.lerp(target["s"],alpha))
+	if snapshot_elapsed>=snapshot_duration:
+		snapshot_source.clear()
+	snapshot_rig.force_update_all_bone_transforms()
+
 func _enter(next: String, blend: float = 0.16) -> void:
 	pending_gait = ""
 	pending_gait_seconds = 0.0
@@ -121,7 +191,16 @@ func _enter(next: String, blend: float = 0.16) -> void:
 		blend=maxf(blend,EIGHT_WAY_BLEND)
 	state = next
 	elapsed = 0.0
-	player.play(clips[state], blend)
+	if snapshot_blend_enabled:
+		# Capture the currently displayed pose, including any interrupted
+		# crossfade. Discard AnimationPlayer's internal blend stack.
+		snapshot_source=_capture_pose()
+		snapshot_duration=blend
+		snapshot_elapsed=0.0
+		player.stop(true)
+		player.play(clips[state],0.0)
+	else:
+		player.play(clips[state], blend)
 
 ## Legacy speed-only caller remains supported on the original install.
 func update(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool) -> bool:
@@ -180,7 +259,7 @@ func _eight_way_direction(local: Vector3) -> String:
 ## reversal can cross multiple sectors in two or three physics ticks.
 ## Do not repeatedly interrupt the AnimationPlayer's active crossfade.
 func _enter_standing(next: String, delta: float) -> void:
-	if not eight_way_enabled or next == state or next == "idle" or state == "idle" or not state in STANDING_GAITS:
+	if snapshot_blend_enabled or not eight_way_enabled or next == state or next == "idle" or state == "idle" or not state in STANDING_GAITS:
 		_enter(next)
 		return
 	if next != pending_gait:
@@ -192,6 +271,8 @@ func _enter_standing(next: String, delta: float) -> void:
 
 func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool, local: Vector3) -> bool:
 	if not is_instance_valid(player) or not is_finite(delta) or delta < 0.0 or not is_finite(planar_speed) or planar_speed < 0.0:
+		return false
+	if snapshot_blend_enabled and (not is_instance_valid(snapshot_rig) or snapshot_rig.get_bone_count()!=snapshot_raw.size()):
 		return false
 	var previous_state := state
 	if phase_timing_v2:
@@ -249,5 +330,8 @@ func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool,
 	else:
 		rate = lerpf(rate, target_rate, 1.0 - exp(-12.0 * delta))
 	player.speed_scale = rate
-	player.advance(delta)
+	if snapshot_blend_enabled:
+		_advance_snapshot(delta)
+	else:
+		player.advance(delta)
 	return true
