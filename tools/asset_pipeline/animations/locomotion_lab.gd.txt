@@ -534,7 +534,7 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 			var toes: Array[Vector3] = []
 			for side in range(2):
 				toes.append(skeleton.global_transform*skeleton.get_bone_global_pose(foot_indices[side+2]).origin)
-			var steady := tick>=35 and not blocked and requested.length_squared()>0.1 and actor.is_on_floor() and absf(speed-Motion.WALK_SPEED)<0.05 and driver.state in phase["allowed"]
+			var steady: bool = tick>=35 and not blocked and requested.length_squared()>0.1 and actor.is_on_floor() and absf(speed-Motion.WALK_SPEED)<0.05 and driver.state in phase["allowed"]
 			if steady and prev_eligible:
 				for side in range(2):
 					if sole[side]<=ground_height+0.025 and prev_sole[side]<=ground_height+0.025:
