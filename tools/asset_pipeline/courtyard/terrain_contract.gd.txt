@@ -182,6 +182,50 @@ func _stance_case(name: String, ceiling: float, allowed: bool) -> void:
 		avatar._stance(false)
 		_check(not avatar.crouched and absf(capsule.height-1.7)<.001,name+": stand after clearing overhead obstacle")
 
+## The original single .12m sweep passed, but the exact imported-human
+## route stalled at normal 1.65m/s / 60Hz movement. Reproduce that caller.
+func _incremental_curb() -> void:
+	await _setup()
+	_box(Vector3(2.155,.09,0),Vector3(3.69,.18,4))
+	actor.position=Vector3(-.7,.86,0)
+	await _settle()
+	var origin := actor.position
+	var attempts := 0
+	var accepted := 0
+	var first_failure: Dictionary = {}
+	var max_horizontal := 0.0
+	for tick in range(120):
+		var grounded := actor.is_on_floor()
+		var before := actor.position
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(1.65,0,0),grounded,DT)
+		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
+		actor.move_and_slide()
+		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
+			attempts+=1
+			var motion := Vector3(flat.x*DT,0,0)
+			var pre_step := actor.global_transform
+			if Step.try_step(actor,motion):
+				accepted+=1
+				_check(absf(actor.position.x-pre_step.origin.x)<=absf(motion.x)+.002,"Incremental step does not extend horizontal motion")
+			elif first_failure.is_empty():
+				var support := KinematicCollision3D.new()
+				var landing := KinematicCollision3D.new()
+				var advanced := pre_step.translated(Vector3.UP*.32+motion)
+				var source_support := actor.test_move(pre_step,Vector3.DOWN*.04,support,actor.safe_margin,false,4)
+				var hit := actor.test_move(advanced,Vector3.DOWN*.36,landing,actor.safe_margin,false,4)
+				var normals: Array = []
+				for n in range(landing.get_collision_count()):
+					var normal := landing.get_normal(n)
+					var point := landing.get_position(n)
+					normals.append({"normal":[normal.x,normal.y,normal.z],"point":[point.x,point.y,point.z]})
+				first_failure={"tick":tick,"x":pre_step.origin.x,"y":pre_step.origin.y,"motion_x":motion.x,"source_support":source_support,"up_blocked":actor.test_move(pre_step,Vector3.UP*.32),"raised_forward_blocked":actor.test_move(pre_step.translated(Vector3.UP*.32),motion),"landing_hit":hit,"landing_travel_y":landing.get_travel().y,"landing_contacts":normals}
+		max_horizontal=maxf(max_horizontal,absf(actor.position.x-before.x))
+		await physics_frame
+	var moved := actor.position-origin
+	results["incremental_curb"]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"first_failure":first_failure}
+	_check(attempts>0 and accepted>0,"Incremental curb uses actual step helper")
+	_check(moved.x>1.0 and absf(moved.y-.18)<.035 and actor.is_on_floor(),"Incremental curb traversed and settles on top")
+
 func _run() -> void:
 	await _setup()
 	await _settle()
@@ -191,6 +235,7 @@ func _run() -> void:
 	_step_case("vertical_request_rejected",false,Vector3(0,.12,0))
 	await _curb(.18,"curb_18cm",true)
 	await _curb(.28,"curb_28cm",true)
+	await _incremental_curb()
 	await _curb(.45,"wall_45cm",false)
 	await _curb(.18,"blocked_overhead",false,true)
 	await _setup(false)
