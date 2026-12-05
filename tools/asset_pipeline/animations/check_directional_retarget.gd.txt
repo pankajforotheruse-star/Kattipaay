@@ -1,0 +1,105 @@
+extends SceneTree
+## Separate three-clip candidate. No production runtime dependency.
+const EXPECTED := ["walking_backwards","running_strafe_left","running_strafe_right"]
+var failures: Array[String] = []
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _require(ok: bool, message: String) -> void:
+	if not ok:
+		failures.append(message)
+
+func _run() -> void:
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	var path := OS.get_environment("UAL_GLB")
+	if doc.append_from_file(path,state) != OK:
+		push_error("DIRECTIONAL_RETARGET: cannot load candidate")
+		quit(1)
+		return
+	var model := doc.generate_scene(state,30)
+	if model == null:
+		push_error("DIRECTIONAL_RETARGET: cannot create candidate scene")
+		quit(1)
+		return
+	root.add_child(model)
+	var rigs := model.find_children("*","Skeleton3D",true,false)
+	var players := model.find_children("*","AnimationPlayer",true,false)
+	if rigs.size()!=1 or players.size()!=1:
+		push_error("DIRECTIONAL_RETARGET: expected one rig/player")
+		model.queue_free()
+		await process_frame
+		quit(1)
+		return
+	var rig := rigs[0] as Skeleton3D
+	var player := players[0] as AnimationPlayer
+	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	var clips := {}
+	for name in player.get_animation_list():
+		var key := String(name).get_file().to_lower().trim_prefix("cg_")
+		if key in EXPECTED:
+			_require(not clips.has(key),"Duplicate directional clip: "+key)
+			clips[key] = name
+	_require(clips.size()==EXPECTED.size(),"Incomplete directional clip set")
+	var report := {}
+	var checks := 0
+	for key in EXPECTED:
+		if not clips.has(key):
+			continue
+		var animation := player.get_animation(clips[key])
+		if animation == null or not is_finite(animation.length) or animation.length<0.5 or animation.get_track_count()==0:
+			failures.append("Missing/invalid animation: "+key)
+			continue
+		animation.loop_mode = Animation.LOOP_NONE
+		player.play(clips[key])
+		var first: Array[Quaternion] = []
+		var first_pos: Array[Vector3] = []
+		var moved := {}
+		var seam := 0.0
+		var position_seam := 0.0
+		for sample in range(31):
+			player.seek(animation.length*float(sample)/30.0,true)
+			player.advance(0.0)
+			rig.force_update_all_bone_transforms()
+			for i in range(rig.get_bone_count()):
+				var q := rig.get_bone_pose_rotation(i)
+				var pose := rig.get_bone_global_pose(i)
+				if not q.is_finite() or absf(q.length()-1.0)>0.002 or not pose.is_finite() or absf(pose.basis.determinant())<0.000000000001:
+					failures.append("Invalid pose "+key+" bone="+str(i))
+					break
+				if sample==0:
+					first.append(q)
+					first_pos.append(pose.origin)
+				elif first.size()==rig.get_bone_count():
+					var angle := first[i].angle_to(q)
+					if angle>0.04:
+						moved[i]=true
+					if sample==30:
+						seam=maxf(seam,angle)
+						position_seam=maxf(position_seam,first_pos[i].distance_to(pose.origin))
+				checks+=1
+			if not failures.is_empty():
+				break
+		_require(moved.size()>=8,"Directional clip lacks skeletal motion: "+key)
+		_require(seam<=0.06,"Rotation seam exceeds tolerance: "+key)
+		report[key]={"duration_s":animation.length,"moving_bones":moved.size(),"rotation_seam_rad":seam,"rig_space_position_seam":position_seam}
+		player.stop()
+		if not failures.is_empty():
+			break
+	var file := FileAccess.open(OS.get_environment("UAL_REPORT"),FileAccess.WRITE)
+	if file == null:
+		failures.append("Cannot write directional candidate report")
+	else:
+		file.store_string(JSON.stringify({"clips":report,"bone_checks":checks,"failures":failures},"\t"))
+		file.close()
+	model.queue_free()
+	await process_frame
+	await process_frame
+	if failures.is_empty():
+		print("DIRECTIONAL_RETARGET: PASS clips=",report.size()," bone_checks=",checks)
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("DIRECTIONAL_RETARGET: "+issue)
+		quit(1)

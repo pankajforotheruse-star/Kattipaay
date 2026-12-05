@@ -10,7 +10,10 @@ from mathutils import Vector
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
 from retarget_math import resolve_bones, body_frame
 
-out=pathlib.Path(sys.argv[sys.argv.index("--")+1]).resolve()
+args=sys.argv[sys.argv.index("--")+1:]
+out=pathlib.Path(args[0]).resolve()
+profile=args[1] if len(args)>1 else "ual"
+if profile not in ("ual","kaykit"): raise RuntimeError("Unknown render profile")
 bpy.ops.wm.open_mainfile(filepath=str(out/"retarget-candidate.blend"),load_ui=False)
 scene=bpy.context.scene
 rigs=[obj for obj in scene.objects if obj.type=="ARMATURE"]
@@ -66,10 +69,12 @@ scene.render.image_settings.quality=80
 scene.render.film_transparent=False
 tracks={t.name:t for t in rig.animation_data.nla_tracks}
 rig.animation_data.action=None
-for clip,fraction in (("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
-                      ("Jog_Fwd_Loop",.25),("Crouch_Idle_Loop",.5),
-                      ("Crouch_Fwd_Loop",.25),("Jump_Start",.75),
-                      ("Jump_Loop",.5),("Jump_Land",.3)):
+poses=(("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
+       ("Jog_Fwd_Loop",.25),("Crouch_Idle_Loop",.5),
+       ("Crouch_Fwd_Loop",.25),("Jump_Start",.75),("Jump_Loop",.5),("Jump_Land",.3))
+if profile=="kaykit":
+    poses=tuple((name,fraction) for name in ("Walking_Backwards","Running_Strafe_Left","Running_Strafe_Right") for fraction in (.25,.75))
+for clip,fraction in poses:
     name="CG_"+clip
     if name not in tracks: raise RuntimeError("Missing review clip "+name)
     for t in tracks.values(): t.mute=t.name!=name
@@ -85,4 +90,4 @@ for clip,fraction in (("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
     if clip=="Walk_Loop" and fraction==.25:
         print("RETARGET_REVIEW_JPEG:"+base64.b64encode(path.read_bytes()).decode("ascii"),flush=True)
     print("RETARGET_REVIEW_FRAME",path.name,flush=True)
-print("RETARGET_VISUAL_CAPTURE: PASS 9 poses (not a visual acceptance verdict)",flush=True)
+print(f"RETARGET_VISUAL_CAPTURE: PASS {len(poses)} poses (not a visual acceptance verdict)",flush=True)

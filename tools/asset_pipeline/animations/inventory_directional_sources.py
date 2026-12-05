@@ -99,7 +99,27 @@ def inventory(key, archive):
         "archive_sha256":spec["sha256"], "mirror_revision":REVISION,
         "files":files, "categories":sorted({c["category"] for f in files for c in f["candidates"]})}
 
+KAYKIT_MEMBER = "KayKit_Character_Animations_1.1/Animations/gltf/Rig_Medium/Rig_Medium_MovementAdvanced.glb"
+KAYKIT_MEMBER_SHA256 = "8b2317cf81e3f24149e4b791c27e1932bebd46cd378ed962e7d27d642fad8c56"
+
+def extract_kaykit_member(archive, destination):
+    spec = PACKS["kaykit"]
+    payload = archive.read_bytes()
+    if len(payload) != spec["bytes"] or hashlib.sha256(payload).hexdigest() != spec["sha256"]:
+        raise ValueError("KayKit archive integrity mismatch")
+    with zipfile.ZipFile(archive) as z:
+        if sum(i.filename == KAYKIT_MEMBER for i in z.infolist()) != 1:
+            raise ValueError("Missing or duplicate KayKit GLB member")
+        data = z.read(KAYKIT_MEMBER)
+    if hashlib.sha256(data).hexdigest() != KAYKIT_MEMBER_SHA256:
+        raise ValueError("KayKit GLB integrity mismatch")
+    destination.write_bytes(data)
+    print("DIRECTIONAL_SOURCE_MEMBER: PASS", KAYKIT_MEMBER)
+
 def main():
+    if len(sys.argv)==4 and sys.argv[1]=="--extract-kaykit":
+        extract_kaykit_member(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3]))
+        return
     directory = pathlib.Path(sys.argv[1])
     out = pathlib.Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)

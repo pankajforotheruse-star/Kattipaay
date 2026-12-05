@@ -11,6 +11,7 @@ from mathutils import Matrix
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from retarget_math import CORE, NEXT, body_frame, proper, transfer_orientation, local_rotation, hip_displacement, resolve_bones, unit, select_clip_name
 from acquire_library import glb_document, active_mesh_names
+from kaykit_profile import resolve_kaykit, CLIPS as KAYKIT_CLIPS
 
 CLIPS = ("Idle_Loop", "Walk_Loop", "Jog_Fwd_Loop", "Crouch_Idle_Loop",
          "Crouch_Fwd_Loop", "Jump_Start", "Jump_Loop", "Jump_Land")
@@ -57,7 +58,14 @@ def ordered_bones(rig):
     return sorted(rig.data.bones,key=depth)
 
 def main():
-    source_path,target_path,out=map(lambda p:pathlib.Path(p).resolve(),sys.argv[sys.argv.index("--")+1:])
+    args=sys.argv[sys.argv.index("--")+1:]
+    require(len(args) in (3,4),"Expected source, target, out and optional source profile")
+    source_path,target_path,out=map(lambda p:pathlib.Path(p).resolve(),args[:3])
+    source_profile=args[3] if len(args)==4 else "ual"
+    require(source_profile in ("ual","kaykit"),"Unknown source profile")
+    clips=KAYKIT_CLIPS if source_profile=="kaykit" else CLIPS
+    if source_profile=="kaykit":
+        require(hashlib.sha256(source_path.read_bytes()).hexdigest()=="8b2317cf81e3f24149e4b791c27e1932bebd46cd378ed962e7d27d642fad8c56","Unexpected KayKit source member")
     out.mkdir(parents=True,exist_ok=True)
     require(bpy.app.version[:3]==(5,3,0),"Blender 5.3.0 required")
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -81,7 +89,8 @@ def main():
     require({o.name for o in target_objects if o.type=="MESH"}==expected_meshes,
             "Target mesh pruning mismatch")
     print("RETARGET_MESH_SCOPE active=",sorted(expected_meshes),"removed=",dropped,flush=True)
-    sm=resolve_bones([b.name for b in source.data.bones],"source")
+    source_names=[b.name for b in source.data.bones]
+    sm=resolve_kaykit(source_names) if source_profile=="kaykit" else resolve_bones(source_names,"source")
     tm=resolve_bones([b.name for b in target.data.bones],"target")
     mapped=[k for k in sm if k in tm]
     sp={k:point(source.data.bones[sm[k]]) for k in mapped}
@@ -109,7 +118,7 @@ def main():
     target_rest={b.name:rest(b) for b in ordered}
     target_actions=[]
     clip_reports={}
-    for clip in CLIPS:
+    for clip in clips:
         action=choose_action(source_actions,clip)
         attach(source,action)
         start,end=map(float,action.frame_range)
@@ -194,7 +203,7 @@ def main():
     exported_meshes=active_mesh_names(glb_document((out/"retarget-candidate.glb").read_bytes()))
     require(exported_meshes==expected_meshes,
             f"Export changed active wardrobe: expected={expected_meshes} exported={exported_meshes}")
-    report={"active_meshes":sorted(expected_meshes),"removed_inactive_meshes":dropped,
+    report={"source_profile":source_profile,"source_mapping":sm,"target_mapping":tm,"active_meshes":sorted(expected_meshes),"removed_inactive_meshes":dropped,
         "source_sha256":hashlib.sha256(source_path.read_bytes()).hexdigest(),
         "target_sha256":hashlib.sha256(target_path.read_bytes()).hexdigest(),
         "source_bones":len(sm),"target_bones":len(target.data.bones),"mapped_bones":len(mapped),

@@ -169,6 +169,25 @@ jobs:
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$ASSET_PROBE_DIR/retarget/"*.log; then
             exit 1
           fi
+      - name: Bake independent KayKit directional candidate and qualify loops
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/asset_pipeline/animations -p 'test_kaykit_profile.py' -v
+          out="$ASSET_PROBE_DIR/directional-retarget"
+          mkdir -p "$out"
+          archive="$RUNNER_TEMP/kaykit-directional.zip"
+          curl --fail --location --retry 4 --retry-all-errors --retry-max-time 90 --connect-timeout 15 --max-time 100 'https://media.githubusercontent.com/media/MightyBubble/Ludots-Assets/fab331eff1cb9c552c60399ea10186ef675cd460/animations/KayKit-Character-Animations-Free-1.1.zip' -o "$archive"
+          python3 tools/asset_pipeline/animations/inventory_directional_sources.py --extract-kaykit "$archive" "$out/kaykit-medium-advanced.glb"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/bake_retarget.py -- "$out/kaykit-medium-advanced.glb" "$PWD/assets/3d/production/human.glb" "$out" kaykit 2>&1 | tee "$out/bake.log"
+          grep -Fq 'RETARGET_BAKE: PASS 3 clips 18 mapped joints' "$out/bake.log"
+          cp tools/asset_pipeline/animations/check_directional_retarget.gd.txt "$ASSET_PROBE_PROJECT/check_directional_retarget.gd"
+          UAL_GLB="$out/retarget-candidate.glb" UAL_REPORT="$out/godot-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_directional_retarget.gd 2>&1 | tee "$out/godot.log"
+          grep -Fq 'DIRECTIONAL_RETARGET: PASS clips=3' "$out/godot.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/bake.log" "$out/godot.log"; then exit 1; fi
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$out" kaykit 2>&1 | tee "$out/render.log"
+          grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
+          printf '%s\n' 'KayKit Character Animations Free 1.1 — Kay Lousberg, CC0' 'Source and license: https://kaylousberg.itch.io/kaykit-character-animations' 'Candidate retarget only; target wardrobe licensing remains in repository THIRD_PARTY_NOTICES.md.' > "$out/LICENSE-NOTICES.md"
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
