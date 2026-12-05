@@ -208,10 +208,19 @@ func correct_vertical_temporal(actor: CharacterBody3D, rig: Skeleton3D, contact:
 		var raw_foot := rig.get_bone_global_pose(chain.z)
 		var candidate: Dictionary = {}
 		var active := false
+		# Advance linked joints by the same fraction of their shortest arcs.
+		# Independent caps can distort a coordinated bent-knee solution.
+		var peak_arc := 0.0
 		for bone in [chain.x,chain.y,chain.z]:
 			var previous: Quaternion = temporal_rotations.get(bone,Quaternion.IDENTITY)
 			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
-			var correction: Quaternion = solver.call("smooth_rotation_correction",previous,goal,delta)
+			peak_arc=maxf(peak_arc,previous.angle_to(goal))
+		for bone in [chain.x,chain.y,chain.z]:
+			var previous: Quaternion = temporal_rotations.get(bone,Quaternion.IDENTITY)
+			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
+			var arc := previous.angle_to(goal)
+			var joint_delta := minf(delta,.1)*arc/peak_arc if peak_arc>.000001 else delta
+			var correction: Quaternion = solver.call("smooth_rotation_correction",previous,goal,joint_delta) if arc>.000001 else goal
 			candidate[bone]=correction
 			active=active or correction.angle_to(Quaternion.IDENTITY)>0.00001
 			var raw: Quaternion = authored[bone]

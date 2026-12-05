@@ -199,18 +199,28 @@ func _weighted_leg() -> void:
 	probe.call("reset_temporal")
 	var prior: Array[Quaternion] = [Quaternion.IDENTITY,Quaternion.IDENTITY,Quaternion.IDENTITY]
 	var temporal_accepted := 0
+	var temporal_reasons: Dictionary = {}
+	var last_clearance := INF
 	for tick in range(15):
 		rig.reset_bone_poses()
 		rig.force_update_all_bone_transforms()
 		var temporal: Dictionary = probe.call("correct_vertical_temporal",actor,rig,contact,solver,chains,true,0.0,1.0/60.0)
 		temporal_accepted+=int(temporal.get("accepted",0))
+		var feet: Array = temporal.get("feet",[])
+		if feet.size()==2:
+			var right: Dictionary = feet[1]
+			last_clearance=float(right.get("corrected_clearance",INF))
+			var reason: String = right.get("temporal_reason","evaluated")
+			temporal_reasons[reason]=int(temporal_reasons.get(reason,0))+1
 		for i in range(3):
 			var q := rig.get_bone_pose_rotation(3+i)
 			_check(prior[i].angle_to(q)<=.081,"Temporal additive rotation rate bounded")
 			prior[i]=q
 		_check(rig.get_bone_global_pose(2).is_equal_approx(left_before),"Temporal correction leaves other foot unchanged")
 		_check(actor.global_transform.is_equal_approx(before),"Temporal correction leaves physical actor unchanged")
+	print("TEMPORAL_FIXTURE: ",JSON.stringify({"accepted":temporal_accepted,"last_clearance":last_clearance,"reasons":temporal_reasons}))
 	_check(temporal_accepted>0,"Temporal correction improves weighted raised foot")
+	_check(absf(last_clearance-.004)<.002,"Stable temporal correction converges to weighted support")
 	rig.reset_bone_poses()
 	rig.force_update_all_bone_transforms()
 	var fresh := rig.get_bone_global_pose(5)
