@@ -7,6 +7,10 @@ on:
       - 'scripts/tests/ChalkGaon3DTerrainContract.gd'
       - 'scripts/3d/CharacterStep3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
+      - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/NativeFootLock3D.gd'
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +34,8 @@ jobs:
           printf '%s\n' 'config_version=5' '[application]' 'config/name="Terrain physics contract"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
           cp scripts/3d/CharacterStep3D.gd scripts/3d/VillageLocomotion3D.gd "$p/scripts/3d/"
           cp scripts/tests/ChalkGaon3DTerrainContract.gd "$p/scripts/tests/"
+          cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$p/CourtyardAvatarCandidate3D.gd"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd "$p/"
           timeout 70s "$godot" --headless --fixed-fps 60 --path "$p" --script res://scripts/tests/ChalkGaon3DTerrainContract.gd 2>&1 | tee "$p/terrain.log"
           grep -Fq 'TERRAIN_CONTRACT: PASS' "$p/terrain.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/terrain.log"
