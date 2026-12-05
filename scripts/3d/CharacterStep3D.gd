@@ -217,8 +217,8 @@ static func try_step_after_slide(actor: CharacterBody3D, start: Vector3, command
 	var before := actor.global_transform
 	var travelled := before.origin-start
 	var remaining := remaining_motion(commanded,travelled)
-	# Only the post-slide path can authorize nonlevel static seam recovery.
-	# The direct sweep still requires a static level top.
+	# Post-slide recovery can authorize a verified nonlevel static seam.
+	# Ordinary unobstructed direct travel remains native.
 	if not try_step(actor,remaining,step_height,follow_contact,follow_contact):
 		return false
 	var added := actor.global_position-before.origin
@@ -280,7 +280,14 @@ func advance_contact(actor: CharacterBody3D, delta: float, jumped: bool, positio
 	var can_step := motor_supported(actor) and not jumped and actor.velocity.y<=.01 and motion.length()>.001
 	var stepped := false
 	var attempted := false
-	if can_step and try_step(actor,motion,.32,true):
+	# Once native motion has encountered a wall, or a previous manual
+	# sweep owns an independently witnessed edge, try the same bounded
+	# seam recovery before another slide can drop the rounded capsule
+	# off its lip. This is not a general ramp override: try_step still
+	# requires distinct static support or a verified continuing edge.
+	var continuing_edge := witness_actor_id==actor.get_instance_id() and supported_edge(actor,witness_direction)
+	var allow_direct_seam := actor.is_on_wall() or continuing_edge
+	if can_step and try_step(actor,motion,.32,true,allow_direct_seam):
 		attempted=true
 		var travel := actor.global_position-before.origin
 		if Vector2(travel.x,travel.z).length()<=motion.length()+.002 and has_immediate_support(actor,direction):

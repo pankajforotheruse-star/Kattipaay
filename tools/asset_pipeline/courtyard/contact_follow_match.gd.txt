@@ -8,6 +8,8 @@ var world_ref: WeakRef
 var search_traces: Dictionary = {}
 var search_tick := 0
 var trace_seed := -1
+var ground_wall_run := 0
+var diagnosed_ground_stalls := 0
 
 func _initialize() -> void:
 	candidate_mode="--contact-follow-candidate" in OS.get_cmdline_user_args()
@@ -23,6 +25,8 @@ func _observe_world(node: Node) -> void:
 	world_ref=weakref(node)
 	search_tick=0
 	trace_seed=-1
+	ground_wall_run=0
+	diagnosed_ground_stalls=0
 	var enabled: bool = node.get("contact_follow_enabled")
 	if enabled!=candidate_mode:
 		push_error("CONTACT_FOLLOW_MATCH: wrong live mode")
@@ -56,6 +60,21 @@ func _record_search_tick() -> void:
 	var actual: Vector3=cpu.get_meta("actual_planar_velocity",Vector3.ZERO)
 	var motor_result: Dictionary=game.cpu_contact_result
 	var record := {"tick":search_tick,"left":float(game.phase_left),"cpu":_xyz(cpu.global_position),"human":_xyz(human.global_position),"velocity":_xyz(cpu.velocity),"actual":_xyz(actual),"yaw":float(game.cpu_view_yaw),"floor":cpu.is_on_floor(),"wall":cpu.is_on_wall(),"supported":bool(motor_result.get("supported",cpu.is_on_floor())),"stepped":bool(motor_result.get("stepped",false)),"route_index":int(game.cpu_route_index),"route_size":int(game.cpu_path.size()),"goal":_xyz(goal),"has_goal":has_goal,"patrol":int(game.cpu_patrol_step),"roof_visits":int(game.cpu_roof_visits),"roof_returns":int(game.cpu_roof_return_count),"cells":int(game.cpu_search_cells.size()),"inspections":int(game.cpu_total_inspections),"repaths":int(game.cpu_repath_count),"hold":float(game.cpu_action_hold),"argument_delay":float(game.argument_delay),"stuck_timer":float(game.cpu_stuck_seconds),"step_attempts":int(game.cpu_step_attempts),"step_successes":int(game.cpu_step_successes)}
+	# Read-only collision evidence from the exact repeatedly blocked
+	# ground-route connector, not a guessed obstruction name or cell.
+	var slow := Vector2(actual.x,actual.z).length()<.12
+	ground_wall_run=ground_wall_run+1 if cpu.global_position.y<2.1 and has_goal and cpu.is_on_wall() and slow and game.cpu_action_hold<=0.0 and game.argument_delay<=0.0 else 0
+	if ground_wall_run==30 and diagnosed_ground_stalls<3:
+		diagnosed_ground_stalls+=1
+		var flat_goal := Vector3(goal.x-cpu.global_position.x,0,goal.z-cpu.global_position.z)
+		var collision := KinematicCollision3D.new()
+		var obstructed := cpu.test_move(cpu.global_transform,flat_goal,collision,cpu.safe_margin,false,4)
+		var contacts: Array = []
+		for i in range(collision.get_collision_count()):
+			var collider := collision.get_collider(i) as Node
+			contacts.append({"name":str(collider.name) if is_instance_valid(collider) else "unknown","normal":_xyz(collision.get_normal(i)),"point":_xyz(collision.get_position(i))})
+		record["ground_connector_probe"]={"obstructed":obstructed,"contacts":contacts,"travel":_xyz(collision.get_travel())}
+		print("CONTACT_GROUND_CONNECTOR: ",JSON.stringify({"seed":seed,"candidate":candidate_mode,"tick":search_tick,"position":_xyz(cpu.global_position),"goal":_xyz(goal),"probe":record["ground_connector_probe"]}))
 	search_traces[str(seed)].append(record)
 	search_tick+=1
 

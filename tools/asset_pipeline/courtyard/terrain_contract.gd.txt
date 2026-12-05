@@ -196,6 +196,9 @@ func _shared_inclined_lip(direction: float) -> void:
 	var unsupported := 0
 	var blocked_run := 0
 	var max_blocked := 0
+	var max_manual_budget := 0.0
+	var max_native_budget := 0.0
+	var trace: Array = []
 	for tick in range(120):
 		var supported := adapter.motor_supported(actor)
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*3.6,0,0),supported,DT)
@@ -203,7 +206,13 @@ func _shared_inclined_lip(direction: float) -> void:
 		var before := actor.position
 		var result: Dictionary=adapter.advance_contact(actor,DT,false,_allow_position)
 		var travel := actor.position-before
-		max_budget=maxf(max_budget,Vector2(travel.x,travel.z).length()-flat.length()*DT)
+		var excess := Vector2(travel.x,travel.z).length()-flat.length()*DT
+		max_budget=maxf(max_budget,excess)
+		if result["stepped"]:
+			max_manual_budget=maxf(max_manual_budget,excess)
+		else:
+			max_native_budget=maxf(max_native_budget,excess)
+		trace.append({"tick":tick,"before":[before.x,before.y,before.z],"position":[actor.position.x,actor.position.y,actor.position.z],"command":[flat.x,flat.y,flat.z],"velocity":[actor.velocity.x,actor.velocity.y,actor.velocity.z],"stepped":result["stepped"],"attempted":result["attempted"],"supported":result["supported"],"floor":result["native_floor"],"wall":actor.is_on_wall(),"budget_excess":excess})
 		steps+=int(result["stepped"])
 		unsupported+=int(not result["supported"])
 		blocked_run=blocked_run+1 if travel.x*direction<.002 and actor.is_on_wall() else 0
@@ -217,7 +226,7 @@ func _shared_inclined_lip(direction: float) -> void:
 	var name := "shared_inclined_lip_"+str(direction)
 	_check(steps>0 and moved.x*direction>1.2 and moved.y>.10,name+": climbs actual tilted lip without route reset")
 	_check(unsupported==0 and max_blocked<30 and max_budget<=.002,name+": supported motion within original budget")
-	results[name]={"steps":steps,"displacement":[moved.x,moved.y,moved.z],"unsupported_ticks":unsupported,"max_blocked_ticks":max_blocked,"max_budget_excess_m":max_budget}
+	results[name]={"steps":steps,"displacement":[moved.x,moved.y,moved.z],"unsupported_ticks":unsupported,"max_blocked_ticks":max_blocked,"max_budget_excess_m":max_budget,"max_manual_budget_excess_m":max_manual_budget,"max_native_budget_excess_m":max_native_budget,"trace":trace}
 
 ## Real walking off a ledge must become airborne, not manufacture a step
 ## or bridge an unsupported gap. A lower catch floor bounds the fixture.
