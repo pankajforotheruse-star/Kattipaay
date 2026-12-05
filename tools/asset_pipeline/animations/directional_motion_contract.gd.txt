@@ -163,7 +163,54 @@ func _run() -> void:
 		_check(driver.install_directional(full) and driver.clips.size()==11,"Reinstall restores four-direction profile")
 		_check(driver.get("lateral_walk_profile")==false,"Expanded calibration cannot leak into original library")
 		_check(_direction_tick(driver,Vector3(1,0,-1),0.0) and driver.state in ["walk","strafe_right"],"Four-direction selection remains available")
+	_snapshot_contract()
 	_finish()
+
+## Deliberately dissimilar skeletal poses reveal nested blend discontinuity.
+## Synthetic fixture exercises the exact public opt-in driver, not a mock.
+func _snapshot_contract() -> void:
+	var driver := Motion.new()
+	_check(driver.has_method("enable_snapshot_blend"),"Missing interruption-safe snapshot blend API")
+	if not driver.has_method("enable_snapshot_blend"):
+		return
+	var player := _fixture(true,false,true)
+	var rig := Skeleton3D.new()
+	rig.name="Rig"
+	player.get_parent().add_child(rig)
+	rig.add_bone("Spine")
+	rig.set_bone_rest(0,Transform3D.IDENTITY)
+	rig.reset_bone_poses()
+	var i := 0
+	for name in player.get_animation_list():
+		var clip := player.get_animation(name)
+		var track := clip.add_track(Animation.TYPE_ROTATION_3D)
+		clip.track_set_path(track,NodePath("Rig:Spine"))
+		var q := Quaternion(Vector3.UP,1.15 if i%2==0 else -1.15)
+		clip.rotation_track_insert_key(track,0.0,q)
+		clip.rotation_track_insert_key(track,1.0,q)
+		i+=1
+	_check(driver.install_eight_way(player),"Snapshot fixture fifteen-clip install")
+	_check(bool(driver.call("enable_snapshot_blend",rig)),"Bind explicit real skeleton")
+	var before := rig.get_bone_pose_rotation(0)
+	var inputs: Array[Vector3] = [Vector3.LEFT*1.65,Vector3(-1,0,-1).normalized()*1.65,Vector3.FORWARD*1.65,Vector3(1,0,-1).normalized()*1.65,Vector3.ZERO,Vector3.RIGHT*1.65,Vector3.ZERO]
+	var states := ["strafe_left","forward_left","walk","forward_right","idle","strafe_right","idle"]
+	for n in range(inputs.size()):
+		_check(_direction_tick(driver,inputs[n],0.0),"Snapshot interrupted update")
+		_check(driver.state==states[n],"Snapshot state changes immediately: "+states[n])
+		var after := rig.get_bone_pose_rotation(0)
+		_check(after.is_normalized() and before.angle_to(after)<0.15,"Interrupted blend remains continuous")
+		before=after
+	for tick in range(24):
+		_direction_tick(driver,Vector3.ZERO,0.0)
+		var after := rig.get_bone_pose_rotation(0)
+		_check(before.angle_to(after)<0.3,"Idle recovery continuous")
+		before=after
+	var target := player.get_animation(driver.clips["idle"])
+	var target_q: Quaternion = target.track_get_key_value(target.get_track_count()-1,0)
+	_check(before.angle_to(target_q)<0.001,"Blend converges to actual idle pose")
+	_check(_direction_tick(driver,Vector3.RIGHT,0.0,false,false,true) and driver.state=="takeoff","Jump state remains immediate")
+	_check(driver.install_directional(player),"Legacy profile reinstall")
+	_check(driver.get("snapshot_blend_enabled")==false,"Snapshot profile does not leak")
 
 func _finish() -> void:
 	for child in root.get_children():
