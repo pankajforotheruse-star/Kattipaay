@@ -1,27 +1,53 @@
 class_name CharacterStep3D
 extends RefCounted
-## Collision-tested 0.32m step-up for capsule walkers at small roof/ramp lips.
-## Never jumps a gap, teleports through a wall or bypasses a roof collider.
+## Collision-tested capsule step-up, not a jump or forced 32cm lift.
+## All three motion segments are tested before committing any transform.
+## Reject ordinary clear walking, missing/low support and steep landings.
+const MIN_RISE := 0.005
+const SUPPORT_PROBE := 0.04
+
+static func _has_walkable_contact(actor: CharacterBody3D, collision: KinematicCollision3D) -> bool:
+	var minimum_dot := cos(actor.floor_max_angle)
+	for i in range(collision.get_collision_count()):
+		if collision.get_normal(i).dot(Vector3.UP) >= minimum_dot:
+			return true
+	return false
+
 static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32) -> bool:
-	if actor == null or horizontal_motion.length_squared() < 0.00001:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false
-	var rise := Vector3.UP * step_height
+	if step_height <= MIN_RISE or absf(horizontal_motion.y) > 0.00001 or horizontal_motion.length_squared() < 0.00001:
+		return false
 	var before := actor.global_transform
-	# Reject overhead collision and any blocked forward move at elevated height.
-	if actor.test_move(before, rise):
+	# This helper is for an obstructed, supported walker, never an airborne
+	# body or clear path. Use actual capsule contact, not a center ray.
+	if not actor.test_move(before,horizontal_motion):
+		return false
+	var support := KinematicCollision3D.new()
+	if not actor.test_move(before,Vector3.DOWN*SUPPORT_PROBE,support,actor.safe_margin,false,4) or not _has_walkable_contact(actor,support):
+		return false
+	var rise := Vector3.UP*step_height
+	if actor.test_move(before,rise):
 		return false
 	var elevated := before.translated(rise)
-	if actor.test_move(elevated, horizontal_motion):
+	if actor.test_move(elevated,horizontal_motion):
 		return false
-	var target := elevated.origin + horizontal_motion
-	var ground_ray := PhysicsRayQueryParameters3D.create(
-		target + Vector3.UP * 0.15, target - Vector3.UP * 1.25)
-	ground_ray.exclude = [actor.get_rid()]
-	var ground := actor.get_world_3d().direct_space_state.intersect_ray(ground_ray)
-	if ground.is_empty() or (ground["normal"] as Vector3).y < 0.65:
+	var advanced := elevated.translated(horizontal_motion)
+	# Sweep the full capsule down from the already-tested raised path.
+	# Require a positive supported rise, not just any floor below a ray.
+	var landing := KinematicCollision3D.new()
+	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
 		return false
-	# Both moves are individually collision-tested and the ground probe
-	# verifies support. CharacterBody3D handles gravity/snap next tick.
-	actor.global_position += rise
-	actor.move_and_collide(horizontal_motion)
+	if not _has_walkable_contact(actor,landing):
+		return false
+	var descent := landing.get_travel()
+	var achieved_rise := step_height+descent.y
+	if not descent.is_finite() or Vector2(descent.x,descent.z).length() > actor.safe_margin*2.0+0.001:
+		return false
+	if descent.y>0.0 or achieved_rise<MIN_RISE or achieved_rise>step_height+0.001:
+		return false
+	# Atomic commit of the three collision-tested sweeps. No intermediate
+	# raised pose, no unchecked horizontal translation; caller still owns
+	# normal gravity, floor snapping, velocity, and territory validation.
+	actor.global_transform=advanced.translated(descent)
 	return true
