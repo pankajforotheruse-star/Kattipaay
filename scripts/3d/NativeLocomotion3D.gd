@@ -10,6 +10,10 @@ const REQUIRED := {
 const LOOPS := ["idle", "walk", "jog", "crouch_idle", "crouch_walk", "air"]
 const DIRECTION_REQUIRED := {"backward":"walking_backwards", "strafe_left":"running_strafe_left", "strafe_right":"running_strafe_right"}
 const DIRECTION_HYSTERESIS := 0.12
+const DIAGONAL_REQUIRED := {"forward_left":"walk_forward_left","forward_right":"walk_forward_right","backward_left":"walk_backward_left","backward_right":"walk_backward_right"}
+const EIGHT_WAY_HYSTERESIS := 0.045
+const EIGHT_WAY_BLEND := 0.24
+const STANDING_GAITS := ["idle","walk","jog","backward","strafe_left","strafe_right","forward_left","forward_right","backward_left","backward_right"]
 # Unit playback stance estimates from the actual retargeted toe trajectories.
 # Provisional: source gait has a forward component during lateral travel.
 const BACKWARD_STANCE_SPEED := 1.70
@@ -44,6 +48,7 @@ var ground_seen := false
 var spawn_elapsed := 0.0
 var directional_enabled := false
 var lateral_walk_profile := false
+var eight_way_enabled := false
 
 func install(candidate: AnimationPlayer) -> bool:
 	return _install(candidate,false)
@@ -51,12 +56,19 @@ func install(candidate: AnimationPlayer) -> bool:
 func install_directional(candidate: AnimationPlayer) -> bool:
 	return _install(candidate,true)
 
-func _install(candidate: AnimationPlayer, enable_directional: bool) -> bool:
+## The expanded library is separately qualified; never infer its presence
+## from a partial set or enable it silently on the original gameplay path.
+func install_eight_way(candidate: AnimationPlayer) -> bool:
+	return _install(candidate,true,true)
+
+func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diagonal: bool = false) -> bool:
 	if not is_instance_valid(candidate):
 		return false
 	var required := REQUIRED.duplicate()
 	if enable_directional:
 		required.merge(DIRECTION_REQUIRED)
+	if enable_diagonal:
+		required.merge(DIAGONAL_REQUIRED)
 	var found := {}
 	for name in candidate.get_animation_list():
 		var key := String(name).get_file().to_lower().trim_prefix("cg_")
@@ -75,9 +87,12 @@ func _install(candidate: AnimationPlayer, enable_directional: bool) -> bool:
 	player.stop()
 	clips = found
 	directional_enabled = enable_directional
+	eight_way_enabled = enable_diagonal
+	if enable_diagonal:
+		lateral_walk_profile = true
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	for mode in clips:
-		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS or mode in DIRECTION_REQUIRED else Animation.LOOP_NONE
+		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS or mode in DIRECTION_REQUIRED or mode in DIAGONAL_REQUIRED else Animation.LOOP_NONE
 	state = ""
 	elapsed = 0.0
 	moving = false
@@ -93,6 +108,8 @@ func _install(candidate: AnimationPlayer, enable_directional: bool) -> bool:
 func _enter(next: String, blend: float = 0.16) -> void:
 	if next == state:
 		return
+	if eight_way_enabled and state in STANDING_GAITS and next in STANDING_GAITS:
+		blend=maxf(blend,EIGHT_WAY_BLEND)
 	state = next
 	elapsed = 0.0
 	player.play(clips[state], blend)
@@ -116,6 +133,8 @@ func update_directional(delta: float, accepted_velocity: Vector3, facing_yaw: fl
 ## This crossfades whole clips, not an eight-direction phase-synchronized
 ## blend space. It intentionally does not claim authentic diagonal gait.
 func _standing_direction(local: Vector3) -> String:
+	if eight_way_enabled:
+		return _eight_way_direction(local)
 	var unit := local.normalized()
 	var forward := -unit.z
 	var scores := {"forward":forward,"backward":-forward,"strafe_left":-unit.x,"strafe_right":unit.x}
@@ -126,6 +145,26 @@ func _standing_direction(local: Vector3) -> String:
 	var previous := "forward" if state in ["walk","jog"] else state
 	if scores.has(previous) and float(scores[previous])>0.0 and float(scores[previous])+DIRECTION_HYSTERESIS>=float(scores[best]):
 		best = previous
+	return ("jog" if jogging else "walk") if best=="forward" else best
+
+## Eight authored walking headings with bounded sector hysteresis. This is
+## an eight-way clip selector with crossfades, not a continuous blend space.
+func _eight_way_direction(local: Vector3) -> String:
+	var unit := local.normalized()
+	var forward := -unit.z
+	var right := unit.x
+	var diagonal := sqrt(0.5)
+	var scores := {"forward":forward,"forward_right":(forward+right)*diagonal,
+		"strafe_right":right,"backward_right":(-forward+right)*diagonal,
+		"backward":-forward,"backward_left":(-forward-right)*diagonal,
+		"strafe_left":-right,"forward_left":(forward-right)*diagonal}
+	var best := "forward"
+	for key in scores:
+		if float(scores[key])>float(scores[best])+0.00001:
+			best=key
+	var previous := "forward" if state in ["walk","jog"] else state
+	if scores.has(previous) and float(scores[previous])>0.0 and float(scores[previous])+EIGHT_WAY_HYSTERESIS>=float(scores[best]):
+		best=previous
 	return ("jog" if jogging else "walk") if best=="forward" else best
 
 func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool, local: Vector3) -> bool:
@@ -171,6 +210,7 @@ func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool,
 		"strafe_left","strafe_right":
 			var reference := LATERAL_WALK_STANCE_SPEED if lateral_walk_profile else STRAFE_STANCE_SPEED
 			target_rate = clampf(planar_speed / reference,0.12,1.8)
+		"forward_left","forward_right","backward_left","backward_right": target_rate = clampf(planar_speed / LATERAL_WALK_STANCE_SPEED,0.12,1.8)
 		"crouch_walk": target_rate = clampf(planar_speed / CROUCH_SPEED, 0.12, 1.8)
 		"takeoff", "land": target_rate = 1.6
 	if phase_timing_v2:
