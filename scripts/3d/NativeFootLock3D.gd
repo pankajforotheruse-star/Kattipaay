@@ -219,7 +219,7 @@ func apply_backward_contact(rig: Skeleton3D, contact: RefCounted, chains: Array[
 				lock_rejected+=1
 			continue
 		lock_attempts+=1
-		var candidate_sole := contact.sole_heights()
+		var candidate_sole: Vector2 = contact.sole_heights()
 		var candidate_foot := rig.get_bone_global_pose(chain.z)
 		var foot_angle := raw_foot.basis.orthonormalized().get_rotation_quaternion().angle_to(candidate_foot.basis.orthonormalized().get_rotation_quaternion())
 		var shift := rig.global_basis*(candidate_foot.origin-raw_foot.origin)
