@@ -349,7 +349,7 @@ jobs:
           set -euo pipefail
           out="$ASSET_PROBE_DIR/foot-lock-lab"
           mkdir -p "$out"
-          UAL_GLB="$ASSET_PROBE_DIR/directional-combined/combined-candidate.glb" MOTION_DIRECTION_PROFILE=camera_relative MOTION_FOOT_LOCK_PROFILE=bounded_v1 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
+          UAL_GLB="$ASSET_PROBE_DIR/directional-combined/combined-candidate.glb" MOTION_DIRECTION_PROFILE=camera_relative MOTION_FOOT_LOCK_PROFILE=backward_smooth_v2 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
           grep -Fq 'NATIVE_LAB: PASS' "$out/lab.log"
           grep -Fq 'CAMERA_RELATIVE_REVIEW:' "$out/lab.log"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$out/lab.log"; then exit 1; fi
@@ -364,7 +364,7 @@ jobs:
           errors=[]
           def check(ok, reason):
               if not ok: errors.append(reason)
-          check(not before['foot_lock_enabled'] and after['foot_lock_enabled'],'Incorrect A/B profile')
+          check(not before['foot_lock_enabled'] and after['foot_lock_enabled'] and after['foot_lock_profile']=='backward_smooth_v2','Incorrect A/B profile')
           check(before['ticks']==after['ticks']==1890 and before['bone_checks']==after['bone_checks'],'Incomplete route')
           check(before['states']==after['states'],'Animation state coverage changed')
           check(abs(before['peak_speed']-after['peak_speed'])<0.001,'Physical peak speed changed')
@@ -393,7 +393,16 @@ jobs:
           check(abs(raw-x)<0.02,'Candidate raw drift differs from baseline')
           check(y<=0.85*x,'Target cardinal drift must improve at least 15%')
           check(f1<=1.10*f0,'Forward drift regressed more than 10%')
-          report={'status':'pass' if not errors else 'rejected','baseline_cardinal_mean_mps':x,'candidate_cardinal_mean_mps':y,'same_sample_raw_mean_mps':raw,'relative_improvement':1-y/max(x,1e-9),'forward_baseline_mps':f0,'forward_candidate_mps':f1,'attempts':after['lock_attempts'],'accepted':after['lock_accepted'],'rejected':after['lock_rejected'],'phases':details,'failures':errors}
+          # This narrower correction must prove backward improvement on its
+          # own, without letting a weighted average hide a regression.
+          backward=[n for n in a if n.startswith('backward_yaw_')]
+          bw0=weighted(a,backward,'mean_toe_drift_mps')
+          bw1=weighted(b,backward,'mean_toe_drift_mps')
+          check(bw1<=0.85*bw0,'Backward drift must improve at least 15%')
+          for n in a:
+              if n not in backward and a[n]['near_floor_samples']>0:
+                  check(b[n]['mean_toe_drift_mps']<=1.10*a[n]['mean_toe_drift_mps'],'Non-target drift regressed more than 10%: '+n)
+          report={'status':'pass' if not errors else 'rejected','baseline_cardinal_mean_mps':x,'candidate_cardinal_mean_mps':y,'same_sample_raw_mean_mps':raw,'relative_improvement':1-y/max(x,1e-9),'forward_baseline_mps':f0,'forward_candidate_mps':f1,'backward_baseline_mps':bw0,'backward_candidate_mps':bw1,'candidate_profile':after['foot_lock_profile'],'attempts':after['lock_attempts'],'accepted':after['lock_accepted'],'rejected':after['lock_rejected'],'phases':details,'failures':errors}
           (root/'foot-lock-comparison.json').write_text(json.dumps(report,indent=2))
           print('FOOT_LOCK_COMPARISON',json.dumps(report))
           if errors:
