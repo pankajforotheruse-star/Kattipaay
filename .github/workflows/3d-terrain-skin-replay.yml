@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg python3-pil
       - name: Render synchronized authored and corrected terrain replay
         shell: bash
         env:
@@ -77,8 +77,9 @@ jobs:
           UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/rendered/study.json" TERRAIN_RENDER_OUT="$out/rendered" timeout 720s xvfb-run -a -s '-screen 0 640x480x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 640x480 --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/rendered/study.log"
           grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/rendered/study.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/study.log"
-          python3 - "$out" <<'PY'
+          /usr/bin/python3 - "$out" <<'PY'
           import json,pathlib,sys
+          from PIL import Image,ImageChops
           p=pathlib.Path(sys.argv[1])
           a=json.loads((p/'study.json').read_text())
           b=json.loads((p/'rendered/study.json').read_text())
@@ -91,11 +92,29 @@ jobs:
               assert max(abs(x-y) for x,y in zip(phase['displacement'],actual['displacement']))<.0001,name
               for key in ['raw_mean_error_m','corrected_mean_error_m','raw_peak_step_rad','corrected_peak_step_rad']:
                   assert abs(phase[key]-actual[key])<.0001,(name,key)
+              for left,right in zip(phase['tick_trace'],actual['tick_trace']):
+                  for key in ['tick','grounded','accepted','state']:
+                      assert left[key]==right[key],(name,left['tick'],key,left[key],right[key])
+                  assert max(abs(x-y) for x,y in zip(left['position'],right['position']))<.0001,(name,left['tick'],left['position'],right['position'])
+              assert len(phase['tick_trace'])==len(actual['tick_trace'])==phase['ticks']
               expected=phase['ticks']//2
               for mode in ['authored','corrected']:
                   files=sorted((p/'rendered'/name/mode).glob('*.png'))
                   assert [f.name for f in files]==[f'{i:04d}.png' for i in range(expected)],(name,mode)
                   assert all(f.stat().st_size>1000 for f in files)
+              # Exclude the caption: detect actual scene differences and
+              # progression, not merely label text or stale readbacks.
+              changed=0
+              progression=set()
+              for i in range(expected):
+                  with Image.open(p/'rendered'/name/'authored'/f'{i:04d}.png') as raw, Image.open(p/'rendered'/name/'corrected'/f'{i:04d}.png') as corrected:
+                      assert raw.size==corrected.size==(640,480)
+                      a_img=raw.convert('RGB').crop((0,72,640,480))
+                      b_img=corrected.convert('RGB').crop((0,72,640,480))
+                      changed+=int(ImageChops.difference(a_img,b_img).getbbox() is not None)
+                      import hashlib
+                      progression.add(hashlib.sha256(a_img.tobytes()).hexdigest())
+              assert changed>=5 and len(progression)>=expected//2,(name,changed,len(progression))
           print('TERRAIN_RENDER_PARITY: PASS')
           PY
           for name in uphill_20deg downhill_20deg step_up_18cm step_down_18cm mixed_up_flat_ramp_flat mixed_down_flat_ramp_flat; do

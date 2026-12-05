@@ -83,11 +83,17 @@ func _setup_render() -> void:
 	layer.add_child(caption)
 
 func _capture(name: String,tick: int,mode: String) -> void:
-	# Same physical tick and camera for both poses. Wait for the real draw,
-	# then save the viewport, never a reconstructed skeleton illustration.
+	# Draw both actual poses without yielding extra physics frames.
+	# This isolated QA renderer must not change simulation cadence.
 	caption.text=name.replace("_"," ")+"\n"+mode+" | tick "+str(tick)
-	await RenderingServer.frame_post_draw
+	var physics_tick := Engine.get_physics_frames()
+	actor.force_update_transform()
+	camera.force_update_transform()
+	avatar.skeleton.force_update_all_bone_transforms()
+	RenderingServer.force_draw(false,0.0)
+	RenderingServer.force_sync()
 	var img := root.get_texture().get_image()
+	_check(Engine.get_physics_frames()==physics_tick,name+": capture does not advance physics")
 	var folder := render_dir.path_join(name).path_join(mode)
 	var ok := img!=null and not img.is_empty()
 	if ok:
@@ -211,7 +217,13 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	var sections: Dictionary = {}
 	var seam_peak := 0.0
 	var seam_samples := 0
+	var previous_engine_tick := -1
+	var tick_trace: Array = []
 	for tick in range(ticks):
+		var engine_tick := Engine.get_physics_frames()
+		if previous_engine_tick>=0:
+			_check(engine_tick==previous_engine_tick+1,name+": exactly one engine physics frame per route tick")
+		previous_engine_tick=engine_tick
 		var grounded := actor.is_on_floor()
 		var before := actor.position
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*1.65,0,0),grounded,DT)
@@ -253,6 +265,7 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			return
 		_check(actor.global_transform.is_equal_approx(physical),name+": IK never moves physical actor")
 		var candidate_pose := _rotations()
+		tick_trace.append({"tick":tick,"position":[actor.position.x,actor.position.y,actor.position.z],"grounded":grounded,"accepted":result["accepted"],"state":avatar.driver.state})
 		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
 		var frame_peak := _max_step(previous_corrected,candidate_pose)
 		if mixed and minf(absf(actor.position.x),absf(actor.position.x-2.0))<=.35:
@@ -303,7 +316,7 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 		if capture:
 			camera.position=actor.position+Vector3(.55*direction,.65,4.2)
 			camera.look_at(actor.position+Vector3(0,-.12,0),Vector3.UP)
-			await _capture(name,tick,"corrected")
+			_capture(name,tick,"corrected")
 		for i in range(candidate_pose.size()):
 			var q: Quaternion = candidate_pose[i]
 			_check(q.is_finite() and absf(q.length()-1.0)<.002,name+": finite normalized candidate bone")
@@ -311,12 +324,12 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			avatar.skeleton.set_bone_pose_rotation(i,raw_pose[i])
 		avatar.skeleton.force_update_all_bone_transforms()
 		if capture:
-			await _capture(name,tick,"authored")
+			_capture(name,tick,"authored")
 			_check(actor.global_transform.is_equal_approx(physical),name+": matched render transform")
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
-	phases[name]={"ticks":ticks,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
+	phases[name]={"ticks":ticks,"tick_trace":tick_trace,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
 	_check(grounded_ticks>=(165 if mixed else 90),name+": grounded coverage")
