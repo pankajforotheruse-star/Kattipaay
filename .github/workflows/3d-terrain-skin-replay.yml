@@ -134,6 +134,38 @@ jobs:
                   assert new['corrected_max_penetration_m']<=old['corrected_max_penetration_m']-.005,('penetration',old['corrected_max_penetration_m'],new['corrected_max_penetration_m'])
           print('SHORT_DROP_COMPARISON: PASS')
           PY
+      - name: Qualify combined ascending contact-following and shallow descent against baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence"
+          TERRAIN_STUDY_STEP_FOLLOW=1 TERRAIN_STUDY_SHORT_DROP=1 UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/step-follow-study.json" timeout 150s "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --headless --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/step-follow-study.log"
+          grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/step-follow-study.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/step-follow-study.log"
+          python3 - "$out" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          baseline=json.loads((p/'short-drop-study.json').read_text())
+          candidate=json.loads((p/'step-follow-study.json').read_text())
+          assert baseline['status']==candidate['status']=='pass'
+          assert candidate['follow_contact_candidate'] and candidate['short_drop_candidate']
+          assert set(baseline['phases'])==set(candidate['phases'])
+          for name,old in baseline['phases'].items():
+              new=candidate['phases'][name]
+              if name!='step_up_18cm':
+                  assert old==new,name
+                  continue
+              assert new['grounded_ticks']==new['ticks']
+              assert new['ascent_support_witnesses']==new['step_count']>0
+              assert new['ascent_max_drop_m']<=.008 and new['ascent_max_budget_excess_m']<=.002
+              assert new['displacement'][0]>=old['displacement'][0]-.02
+              assert abs(new['displacement'][1]-.18)<.035
+              assert new['corrected_peak_step_rad']<=old['corrected_peak_step_rad']
+              assert new['corrected_max_penetration_m']<=old['corrected_max_penetration_m']+.001
+          print('STEP_FOLLOW_COMPARISON: PASS')
+          PY
       - name: Render qualified short-drop candidate with exact frame parity
         shell: bash
         env:

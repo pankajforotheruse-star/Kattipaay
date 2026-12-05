@@ -65,6 +65,9 @@ func _settle() -> void:
 
 func _step_case(name: String, expect: bool, motion: Vector3, max_step: float = .32) -> void:
 	var before := actor.global_transform
+	if not expect:
+		_check(not Step.try_step(actor,motion,max_step,true),name+": contact-following variant also rejects")
+		_check(actor.global_transform.is_equal_approx(before),name+": candidate rejection preserves transform")
 	var accepted := Step.try_step(actor,motion,max_step)
 	var moved := actor.global_position-before.origin
 	results[name]={"accepted":accepted,"displacement":[moved.x,moved.y,moved.z]}
@@ -203,9 +206,11 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 	var follow_contact := OS.get_environment("TERRAIN_STEP_FOLLOW_CONTACT")!="0"
 	var edge_owned := false
 	var engine_airborne_ticks := 0
+	var unsupported_step_ticks := 0
 	var tick_count := 120 if speed<2.0 else 60
 	for tick in range(tick_count):
 		var grounded := actor.is_on_floor() or (follow_contact and edge_owned and Step.supported_edge(actor,Vector3(direction,0,0)))
+		var accepted_before := accepted
 		var before := actor.position
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*speed,0,0),grounded,DT)
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
@@ -243,6 +248,10 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 					var point := landing.get_position(n)
 					normals.append({"normal":[normal.x,normal.y,normal.z],"point":[point.x,point.y,point.z]})
 				first_failure={"tick":tick,"x":pre_step.origin.x,"y":pre_step.origin.y,"motion_x":motion.x,"source_support":source_support,"up_blocked":actor.test_move(pre_step,Vector3.UP*.32),"raised_forward_blocked":actor.test_move(pre_step.translated(Vector3.UP*.32),motion),"landing_hit":hit,"landing_travel_y":landing.get_travel().y,"landing_contacts":normals}
+		if follow_contact and accepted>accepted_before:
+			var witness := Step.has_immediate_support(actor,Vector3(direction,0,0))
+			unsupported_step_ticks+=int(not witness)
+			_check(witness,"Accepted ascent has independent capsule support witness")
 		var travelled := Vector2(actor.position.x-before.x,actor.position.z-before.z).length()
 		max_horizontal=maxf(max_horizontal,travelled)
 		max_budget_excess=maxf(max_budget_excess,travelled-flat.length()*DT)
@@ -266,12 +275,14 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 	var name := "incremental_curb" if direction>0 else "incremental_curb_reverse"
 	if speed>=2.0 or height!=.18:
 		name+="_"+str(speed)+"mps_"+str(height)+"m"
-	results[name]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"max_budget_excess_m":max_budget_excess,"first_failure":first_failure,"max_ascent_drop_m":max_drop,"airborne_ticks":airborne_ticks,"engine_airborne_ticks":engine_airborne_ticks,"follow_contact":follow_contact,"max_rise_per_tick_m":max_rise_per_tick,"trace":trace}
+	results[name]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"max_budget_excess_m":max_budget_excess,"first_failure":first_failure,"max_ascent_drop_m":max_drop,"airborne_ticks":airborne_ticks,"engine_airborne_ticks":engine_airborne_ticks,"unsupported_step_ticks":unsupported_step_ticks,"follow_contact":follow_contact,"max_rise_per_tick_m":max_rise_per_tick,"trace":trace}
 	_check(attempts>0 and accepted>0,name+": uses actual step helper")
 	_check(direction*moved.x>1.0 and absf(moved.y-height)<.035 and actor.is_on_floor(),name+": traversed and settles on top")
 	_check(max_budget_excess<=.002,name+": no whole-tick planar overshoot beyond 2mm recovery tolerance")
 	_check(max_drop<=.008,name+": no artificial descent during curb ascent")
 	_check(airborne_ticks==0,name+": continuously supported curb ascent")
+	_check(engine_airborne_ticks==0,name+": native floor state remains grounded")
+	_check(unsupported_step_ticks==0,name+": no unsupported accepted sweep")
 
 func _run() -> void:
 	await _setup()

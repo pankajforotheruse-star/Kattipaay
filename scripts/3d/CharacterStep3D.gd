@@ -54,6 +54,18 @@ static func supported_edge(actor: CharacterBody3D, direction: Vector3) -> bool:
 		return false
 	return is_finite(_edge_support_height(actor,collision,direction.normalized()))
 
+## Separate geometric evidence from CharacterBody3D's last slide flags.
+## Used for qualification of the experimental route; never rewrites flags.
+static func has_immediate_support(actor: CharacterBody3D, direction: Vector3) -> bool:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not direction.is_finite() or direction.length_squared()<.000001:
+		return false
+	var collision := KinematicCollision3D.new()
+	if not actor.test_move(actor.global_transform,Vector3.DOWN*SUPPORT_PROBE,collision,actor.safe_margin,false,4):
+		return false
+	if collision.get_travel().length()>actor.safe_margin*2.0+.003:
+		return false
+	return _has_walkable_contact(actor,collision) or is_finite(_edge_support_height(actor,collision,direction.normalized()))
+
 static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32, follow_contact: bool = false) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false

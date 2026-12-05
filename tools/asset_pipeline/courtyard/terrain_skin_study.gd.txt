@@ -14,6 +14,7 @@ var avatar: RefCounted
 var support := Support.new()
 var temporal := OS.get_environment("TERRAIN_STUDY_MODE")!="instant"
 var short_drop := OS.get_environment("TERRAIN_STUDY_SHORT_DROP")=="1"
+var follow_contact := OS.get_environment("TERRAIN_STUDY_STEP_FOLLOW")=="1"
 var failures: Array[String] = []
 var phases: Dictionary = {}
 var checks := 0
@@ -254,20 +255,48 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	var seam_samples := 0
 	var previous_engine_tick := -1
 	var tick_trace: Array = []
+	# First actual-human qualification is scoped to the ascending curb.
+	# General selection across arbitrary geometry is a separate milestone.
+	var follow_ascent := follow_contact and name=="step_up_18cm"
+	var edge_owned := false
+	var peak_y := initial.y
+	var max_ascent_drop := 0.0
+	var max_budget_excess := 0.0
+	var support_witnesses := 0
 	for tick in range(ticks):
 		var engine_tick := Engine.get_physics_frames()
 		if previous_engine_tick>=0:
 			_check(engine_tick==previous_engine_tick+1,name+": exactly one engine physics frame per route tick")
 		previous_engine_tick=engine_tick
-		var grounded := actor.is_on_floor()
+		var grounded := actor.is_on_floor() or (follow_ascent and edge_owned and Step.supported_edge(actor,Vector3(direction,0,0)))
 		var before := actor.position
+		var steps_before := stepped
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*1.65,0,0),grounded,DT)
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
-		actor.move_and_slide()
-		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
-			if Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT)):
+		var direct_step := false
+		if follow_ascent and grounded:
+			direct_step=Step.try_step(actor,flat*DT,.32,true)
+		if direct_step:
+			stepped+=1
+			last_step_tick=tick
+			edge_owned=true
+		else:
+			actor.move_and_slide()
+		if not direct_step and grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
+			if Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT),.32,follow_ascent):
 				stepped+=1
 				last_step_tick=tick
+				edge_owned=follow_ascent
+		if follow_ascent:
+			peak_y=maxf(peak_y,actor.position.y)
+			max_ascent_drop=maxf(max_ascent_drop,peak_y-actor.position.y)
+			var planar_travel := Vector2(actor.position.x-before.x,actor.position.z-before.z).length()
+			max_budget_excess=maxf(max_budget_excess,planar_travel-flat.length()*DT)
+			if stepped>steps_before:
+				var witness := Step.has_immediate_support(actor,Vector3(direction,0,0))
+				support_witnesses+=int(witness)
+				_check(witness,name+": actual collision supports accepted step")
+			edge_owned=edge_owned and Step.supported_edge(actor,Vector3(direction,0,0))
 		var velocity := (actor.position-before)/DT
 		velocity.y=0.0
 		grounded=actor.is_on_floor()
@@ -371,6 +400,16 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
 	phases[name]={"ticks":ticks,"tick_trace":tick_trace,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"short_drop_ticks":short_drop_ticks,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
+	if follow_ascent:
+		phases[name]["ascent_max_drop_m"]=max_ascent_drop
+		phases[name]["ascent_max_budget_excess_m"]=max_budget_excess
+		phases[name]["ascent_support_witnesses"]=support_witnesses
+		_check(stepped>0 and support_witnesses==stepped,name+": every accepted step independently supported")
+		_check(max_ascent_drop<=.008,name+": no artificial descent during ascent")
+		_check(max_budget_excess<=.002,name+": original whole tick motion budget")
+		_check(grounded_ticks==ticks,name+": no native airborne ticks")
+		for sample in tick_trace:
+			_check(sample["state"]!="air" and sample["state"]!="land",name+": no artificial jump/landing animation")
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
 	_check(grounded_ticks>=(165 if mixed else 90),name+": grounded coverage")
@@ -404,7 +443,7 @@ func _run() -> void:
 	await _phase("mixed_up_flat_ramp_flat",true,false,true)
 	await _phase("mixed_down_flat_ramp_flat",true,true,true)
 	await _clear()
-	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"rendered":not render_dir.is_empty(),"short_drop_candidate":short_drop,"status":"pass" if failures.is_empty() else "rejected"}
+	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"rendered":not render_dir.is_empty(),"short_drop_candidate":short_drop,"follow_contact_candidate":follow_contact,"status":"pass" if failures.is_empty() else "rejected"}
 	var file := FileAccess.open(OS.get_environment("TERRAIN_STUDY_OUT"),FileAccess.WRITE)
 	if file!=null:
 		file.store_string(JSON.stringify(report,"  "))
