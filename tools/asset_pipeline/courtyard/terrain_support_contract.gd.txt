@@ -127,11 +127,59 @@ func _run() -> void:
 	_box(Vector3(0,.49,0),Vector3(2,.1,2))
 	await physics_frame
 	_check(not _sample(_foot(0,.45)).get("supported",false),"Reject support too far above physical floor reference")
+	await _short_drop_contract()
 	await _weighted_leg()
 	fixture.queue_free()
 	await physics_frame
 	await physics_frame
 	_finish()
+
+## Geometry and state-machine fixtures; actual airborne physics and native
+## animation are independently exercised by the exact imported-human replay.
+func _drop(reference: float, grounded: bool, jumped: bool=false, recent_step: bool=false, vertical_speed: float=-1.0, gait: String="walk", delta: float=1.0/60.0) -> bool:
+	return bool(probe.call("visual_grounded_for_short_drop",actor,reference,grounded,jumped,recent_step,Vector3(1.65,0,0),vertical_speed,gait,delta))
+
+func _short_drop_contract() -> void:
+	await _reset()
+	_box(Vector3(0,-.2,0),Vector3(4,.4,4))
+	await physics_frame
+	var before := actor.global_transform
+	probe.call("reset_short_drop")
+	_check(not _drop(.10,false),"Airborne spawn cannot acquire a short-drop animation")
+	_check(_drop(.10,true),"Physical grounded state retained")
+	for i in range(6):
+		_check(_drop(.09-float(i)*.01,false),"Verified shallow support preserves gait during bounded drop")
+	_check(actor.global_transform.is_equal_approx(before),"Short-drop animation classification never moves actor")
+	_check(_drop(.02,false),"Seventh short-drop tick remains inside time bound")
+	_check(not _drop(.01,false),"Eighth airborne tick exceeds 120ms bound")
+	_check(not _drop(.01,false),"Expired episode cannot reacquire mid-air")
+	_drop(.10,true)
+	_check(not _drop(.09,false,true),"Explicit jump cannot be classified as shallow descent")
+	_check(not _drop(.08,false),"Jump cannot reacquire short drop")
+	_drop(.10,true)
+	_check(not _drop(.09,false,false,true),"Recent physical step-up cannot be hidden")
+	_drop(.10,true)
+	_check(not _drop(.09,false,false,false,.2),"Rising actor cannot be classified as descending")
+	_drop(.10,true)
+	_check(not _drop(.09,false,false,false,-3.0),"Fast fall cannot preserve walking")
+	_drop(.10,true)
+	_check(not _drop(.09,false,false,false,-1.0,"idle"),"Stationary state cannot enter moving short-drop animation")
+	_drop(.31,true)
+	_check(not _drop(.30,false),"Deep unsupported fall rejected")
+	await _reset()
+	_box(Vector3(-.6,-.2,0),Vector3(1.2,.4,3))
+	await physics_frame
+	probe.call("reset_short_drop")
+	_drop(.10,true)
+	_check(not _drop(.09,false),"Incomplete lower footprint cannot mask a gap")
+	await _reset()
+	var tilt := deg_to_rad(20.0)
+	var normal := Vector3(-sin(tilt),cos(tilt),0)
+	_box(-normal*.2,Vector3(4,.4,4),tilt)
+	await physics_frame
+	probe.call("reset_short_drop")
+	_drop(.10,true)
+	_check(not _drop(.09,false),"Tilted support is not a verified level short drop")
 
 ## Actual weighted samples and a two-leg skeleton, not ankle-height proxies.
 ## Both legs are bent enough to permit a small, length-preserving correction.

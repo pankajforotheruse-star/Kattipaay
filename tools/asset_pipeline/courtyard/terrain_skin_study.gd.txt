@@ -13,6 +13,7 @@ var actor: CharacterBody3D
 var avatar: RefCounted
 var support := Support.new()
 var temporal := OS.get_environment("TERRAIN_STUDY_MODE")!="instant"
+var short_drop := OS.get_environment("TERRAIN_STUDY_SHORT_DROP")=="1"
 var failures: Array[String] = []
 var phases: Dictionary = {}
 var checks := 0
@@ -143,6 +144,7 @@ func _clear() -> void:
 func _setup(name: String, ramp: bool, reverse: bool, mixed: bool = false) -> bool:
 	await _clear()
 	support.reset_temporal()
+	support.reset_short_drop()
 	fixture=Node3D.new()
 	root.add_child(fixture)
 	if not render_dir.is_empty():
@@ -240,6 +242,8 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	var rejected := 0
 	var grounded_ticks := 0
 	var stepped := 0
+	var last_step_tick := -1000
+	var short_drop_ticks := 0
 	var bone_checks := 0
 	var reasons: Dictionary = {}
 	var worst_transition: Dictionary = {}
@@ -261,7 +265,9 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
 		actor.move_and_slide()
 		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
-			stepped+=int(Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT)))
+			if Step.try_step_after_slide(actor,before,Vector3(flat.x*DT,0,flat.z*DT)):
+				stepped+=1
+				last_step_tick=tick
 		var velocity := (actor.position-before)/DT
 		velocity.y=0.0
 		grounded=actor.is_on_floor()
@@ -272,7 +278,11 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			stats["ticks"]+=1
 			stats["grounded"]+=int(grounded)
 			sections[section]=stats
-		if not avatar.driver.update_directional(DT,velocity,actor.rotation.y,grounded,false,false):
+		var animation_grounded := grounded
+		if short_drop:
+			animation_grounded=support.visual_grounded_for_short_drop(actor,actor.global_position.y-.85,grounded,false,tick-last_step_tick<=10,velocity,(actor.position.y-before.y)/DT,avatar.driver.state,DT)
+			short_drop_ticks+=int(animation_grounded and not grounded)
+		if not avatar.driver.update_directional(DT,velocity,actor.rotation.y,animation_grounded,false,false):
 			_check(false,name+": authored driver failed")
 			return
 		avatar.visual.position.y=avatar.base_visual_y
@@ -296,7 +306,7 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			return
 		_check(actor.global_transform.is_equal_approx(physical),name+": IK never moves physical actor")
 		var candidate_pose := _rotations()
-		tick_trace.append({"tick":tick,"position":[actor.position.x,actor.position.y,actor.position.z],"grounded":grounded,"accepted":result["accepted"],"state":avatar.driver.state})
+		tick_trace.append({"tick":tick,"position":[actor.position.x,actor.position.y,actor.position.z],"grounded":grounded,"animation_grounded":animation_grounded,"accepted":result["accepted"],"state":avatar.driver.state})
 		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
 		var frame_peak := _max_step(previous_corrected,candidate_pose)
 		if mixed and minf(absf(actor.position.x),absf(actor.position.x-2.0))<=.35:
@@ -360,7 +370,7 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
-	phases[name]={"ticks":ticks,"tick_trace":tick_trace,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
+	phases[name]={"ticks":ticks,"tick_trace":tick_trace,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"short_drop_ticks":short_drop_ticks,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
 	_check(grounded_ticks>=(165 if mixed else 90),name+": grounded coverage")
@@ -378,6 +388,13 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	if temporal and name=="step_down_18cm":
 		_check(raw_penetration-corrected_penetration>=.005,name+": reduce existing severe peak penetration by at least 5mm")
 	_check(corrected_peak<=raw_peak+.15,name+": no excessive pose discontinuity")
+	if short_drop:
+		if name=="step_down_18cm":
+			_check(short_drop_ticks==6,name+": all six actual shallow airborne ticks retain walking")
+			for sample in tick_trace:
+				_check(sample["state"]!="air" and sample["state"]!="land",name+": no jump-style state on shallow descent")
+		else:
+			_check(short_drop_ticks==0,name+": non-descent route unchanged")
 
 func _run() -> void:
 	await _phase("uphill_20deg",true,false)
@@ -387,7 +404,7 @@ func _run() -> void:
 	await _phase("mixed_up_flat_ramp_flat",true,false,true)
 	await _phase("mixed_down_flat_ramp_flat",true,true,true)
 	await _clear()
-	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"rendered":not render_dir.is_empty(),"status":"pass" if failures.is_empty() else "rejected"}
+	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"rendered":not render_dir.is_empty(),"short_drop_candidate":short_drop,"status":"pass" if failures.is_empty() else "rejected"}
 	var file := FileAccess.open(OS.get_environment("TERRAIN_STUDY_OUT"),FileAccess.WRITE)
 	if file!=null:
 		file.store_string(JSON.stringify(report,"  "))

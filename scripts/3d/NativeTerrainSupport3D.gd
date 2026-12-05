@@ -346,3 +346,71 @@ func classify_ground(actor: CharacterBody3D, reference_y: float) -> String:
 	if absf(low-reference_y)>.012 or absf(high-reference_y)>.012:
 		return "unknown"
 	return "flat"
+
+## Isolated animation-only short-drop candidate. This never changes body
+## velocity, transforms, gravity, collision state or foot-IK eligibility.
+## Once an airborne episode is rejected it cannot be reacquired mid-air.
+const SHORT_DROP_MAX_HEIGHT := .20
+const SHORT_DROP_MAX_TIME := .12
+const SHORT_DROP_GAITS := ["walk","jog","backward","strafe_left","strafe_right","forward_left","forward_right","backward_left","backward_right"]
+var drop_last_grounded := false
+var drop_active := false
+var drop_last_ground_y := 0.0
+var drop_start_y := 0.0
+var drop_elapsed := 0.0
+
+func reset_short_drop() -> void:
+	drop_last_grounded=false
+	drop_active=false
+	drop_last_ground_y=0.0
+	drop_start_y=0.0
+	drop_elapsed=0.0
+
+func _short_drop_support(actor: CharacterBody3D, reference_y: float, planar: Vector3) -> bool:
+	var forward := planar.normalized()
+	var lateral := Vector3(-forward.z,0,forward.x)
+	var center := Vector3(actor.global_position.x,reference_y,actor.global_position.z)
+	var low := INF
+	var high := -INF
+	var space := actor.get_world_3d().direct_space_state
+	for offset in [Vector3.ZERO,forward*.18,lateral*.16,-lateral*.16]:
+		var point: Vector3 = center+offset
+		var ray := PhysicsRayQueryParameters3D.create(point+Vector3.UP*.02,point-Vector3.UP*SHORT_DROP_MAX_HEIGHT,actor.collision_mask,[actor.get_rid()])
+		ray.collide_with_areas=false
+		ray.hit_from_inside=false
+		var hit := space.intersect_ray(ray)
+		if hit.is_empty() or not hit["collider"] is StaticBody3D:
+			return false
+		var normal: Vector3 = hit["normal"]
+		var at: Vector3 = hit["position"]
+		if not normal.is_finite() or not at.is_finite() or normal.y<.98 or at.y>reference_y+.003 or drop_start_y-at.y>SHORT_DROP_MAX_HEIGHT or drop_start_y-at.y<.005:
+			return false
+		low=minf(low,at.y)
+		high=maxf(high,at.y)
+	return high-low<=.008
+
+func visual_grounded_for_short_drop(actor: CharacterBody3D, reference_y: float, grounded: bool, jumped: bool, recent_step: bool, velocity: Vector3, vertical_speed: float, gait: String, delta: float) -> bool:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not is_finite(reference_y) or not velocity.is_finite() or not is_finite(vertical_speed) or not is_finite(delta) or delta<=0.0 or delta>.034 or jumped:
+		reset_short_drop()
+		return grounded
+	if grounded:
+		drop_last_grounded=true
+		drop_last_ground_y=reference_y
+		drop_active=false
+		drop_elapsed=0.0
+		return true
+	var was_grounded := drop_last_grounded
+	drop_last_grounded=false
+	if was_grounded:
+		drop_start_y=drop_last_ground_y
+		drop_elapsed=0.0
+		drop_active=true
+	var planar := Vector3(velocity.x,0,velocity.z)
+	if not drop_active or recent_step or not gait in SHORT_DROP_GAITS or planar.length()<.24 or vertical_speed>.01 or vertical_speed< -2.4:
+		drop_active=false
+		return false
+	drop_elapsed+=delta
+	if drop_elapsed>SHORT_DROP_MAX_TIME or not _short_drop_support(actor,reference_y,planar):
+		drop_active=false
+		return false
+	return true
