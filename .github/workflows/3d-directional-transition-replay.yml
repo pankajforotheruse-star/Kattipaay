@@ -28,6 +28,13 @@ jobs:
           run-id: 47523680377
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/prior-qualification
+      - name: Fetch exact previously qualified combined motion report
+        uses: actions/download-artifact@v4
+        with:
+          name: directional-transition-replay
+          run-id: 47529532694
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-combined
       - name: Verify source provenance and replay in Godot 4.4
         shell: bash
         run: |
@@ -106,6 +113,21 @@ jobs:
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$combined/replay.log"
           python3 tools/asset_pipeline/animations/check_combined_motion.py "$prior/camera-relative-lab/lab-report.json" "$out/lab-report.json" "$combined/lab-report.json" "$combined/comparison.json" | tee "$combined/comparison.log"
           grep -Fq 'COMBINED_MOTION_QUALITY: PASS' "$combined/comparison.log"
+          python3 - "$RUNNER_TEMP/prior-combined" "$combined" <<'PY'
+          import json,pathlib,sys
+          prior,now=map(pathlib.Path,sys.argv[1:])
+          assert (prior/'revision.txt').read_text().strip()=='9ad804d7c4d80c4e8181f772d127165e71f83719'
+          a,b=[json.loads(p.read_text())['camera_relative_review'] for p in (prior/'combined/lab-report.json',now/'lab-report.json')]
+          assert a['states']==b['states'] and a['ticks']==b['ticks']==1890
+          assert a['lock_attempts']==b['lock_attempts'] and a['lock_accepted']==b['lock_accepted'] and a['lock_rejected']==b['lock_rejected']
+          for name,x in a['phases'].items():
+              y=b['phases'][name]
+              for k in ('near_floor_samples','lock_attempts','lock_accepted','lock_rejected','settled_ticks'):
+                  assert x[k]==y[k],(name,k,x[k],y[k])
+              for k in ('mean_toe_drift_mps','same_sample_raw_mean_mps','max_local_bone_step_rad'):
+                  assert abs(x[k]-y[k])<.0001,(name,k,x[k],y[k])
+          print('CONTACT_REFACTOR_PARITY: PASS')
+          PY
       - name: Install same software rendering dependencies as asset qualification
         shell: bash
         run: |

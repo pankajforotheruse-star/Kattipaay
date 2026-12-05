@@ -176,3 +176,64 @@ func smooth_rotation_correction(previous: Quaternion, desired: Quaternion, delta
 	if angle<=EPS:
 		return goal
 	return start.slerp(goal,minf(1.0,4.8*minf(delta,0.1)/angle)).normalized()
+
+## Retain the proven backward-only correction across animation ticks. reset()
+## resets contact anchors only (including the original phase-fixture reset).
+## Clear this dictionary on explicit rig replacement/teleport by caller.
+var previous_corrections: Dictionary = {}
+
+func apply_backward_contact(rig: Skeleton3D, contact: RefCounted, chains: Array[Vector3i], raw_toes: Array[Vector3], raw_sole: Vector2, floor_y: float, allowed_contact: bool, delta: float) -> Dictionary:
+	var lock_attempts := 0
+	var lock_accepted := 0
+	var lock_rejected := 0
+	for side in range(2):
+		var chain: Vector3i = chains[side]
+		var raw_rotations: Dictionary = {}
+		var raw_foot := rig.get_bone_global_pose(chain.z)
+		for bone in [chain.x,chain.y,chain.z]:
+			raw_rotations[bone]=rig.get_bone_pose_rotation(bone)
+		var offset := contact_offset(side,raw_toes[side],raw_sole[side],floor_y,allowed_contact)
+		var target_corrections: Dictionary = {}
+		if offset.length()>0.000001 and apply_leg(rig,chain,offset):
+			for bone in raw_rotations:
+				var raw: Quaternion = raw_rotations[bone]
+				target_corrections[bone]=(raw.inverse()*rig.get_bone_pose_rotation(bone)).normalized()
+		for bone in raw_rotations:
+			rig.set_bone_pose_rotation(bone,raw_rotations[bone])
+		var candidate_corrections: Dictionary = {}
+		var has_correction := false
+		for bone in raw_rotations:
+			var raw: Quaternion = raw_rotations[bone]
+			var previous: Quaternion = previous_corrections.get(bone,Quaternion.IDENTITY)
+			var desired: Quaternion = target_corrections.get(bone,Quaternion.IDENTITY)
+			var correction := smooth_rotation_correction(previous,desired,delta)
+			candidate_corrections[bone]=correction
+			has_correction=has_correction or correction.angle_to(Quaternion.IDENTITY)>0.00001
+			rig.set_bone_pose_rotation(bone,(raw*correction).normalized())
+		rig.force_update_all_bone_transforms()
+		if not has_correction:
+			for bone in candidate_corrections:
+				previous_corrections[bone]=Quaternion.IDENTITY
+			if offset.length()>0.000001:
+				lock_attempts+=1
+				lock_rejected+=1
+			continue
+		lock_attempts+=1
+		var candidate_sole := contact.sole_heights()
+		var candidate_foot := rig.get_bone_global_pose(chain.z)
+		var foot_angle := raw_foot.basis.orthonormalized().get_rotation_quaternion().angle_to(candidate_foot.basis.orthonormalized().get_rotation_quaternion())
+		var shift := rig.global_basis*(candidate_foot.origin-raw_foot.origin)
+		if not candidate_sole.is_finite() or floor_y-minf(candidate_sole.x,candidate_sole.y)>=0.012 or foot_angle>0.10 or absf(shift.y)>0.012 or shift.length()>0.121:
+			# Reject a physically implausible partial correction.
+			# A resulting discontinuity is counted by the unchanged
+			# full-route pose-step gate, never hidden from QA.
+			for bone in raw_rotations:
+				rig.set_bone_pose_rotation(bone,raw_rotations[bone])
+				previous_corrections[bone]=Quaternion.IDENTITY
+			rig.force_update_all_bone_transforms()
+			lock_rejected+=1
+		else:
+			for bone in candidate_corrections:
+				previous_corrections[bone]=candidate_corrections[bone]
+			lock_accepted+=1
+	return {"attempts":lock_attempts,"accepted":lock_accepted,"rejected":lock_rejected,"sole_heights":contact.sole_heights()}

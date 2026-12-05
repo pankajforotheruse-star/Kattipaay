@@ -445,7 +445,6 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	var lock_profile := OS.get_environment("MOTION_FOOT_LOCK_PROFILE")
 	var smooth_backward := lock_profile=="backward_smooth_v2"
 	var lock_enabled := lock_profile=="bounded_v1" or smooth_backward
-	var previous_corrections: Dictionary = {}
 	var foot_lock := FootLock.new()
 	var chains: Array[Vector3i] = [
 		Vector3i(_bone("leftupleg"),_bone("leftleg"),foot_indices[0]),
@@ -576,57 +575,11 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 				# the contact band. Do not mask that stride-shape defect with
 				# IK; qualify backward contact independently first.
 				var backward_contact := actor.is_on_floor() and speed>0.14 and driver.state=="backward" and actual.normalized().dot(basis*Vector3.BACK)>=0.98
-				for side in range(2):
-					var chain: Vector3i = chains[side]
-					var raw_rotations: Dictionary = {}
-					var raw_foot := skeleton.get_bone_global_pose(chain.z)
-					for bone in [chain.x,chain.y,chain.z]:
-						raw_rotations[bone]=skeleton.get_bone_pose_rotation(bone)
-					var offset := foot_lock.contact_offset(side,raw_toes[side],raw_sole[side],ground_height,backward_contact)
-					var target_corrections: Dictionary = {}
-					if offset.length()>0.000001 and foot_lock.apply_leg(skeleton,chain,offset):
-						for bone in raw_rotations:
-							var raw: Quaternion = raw_rotations[bone]
-							target_corrections[bone]=(raw.inverse()*skeleton.get_bone_pose_rotation(bone)).normalized()
-					for bone in raw_rotations:
-						skeleton.set_bone_pose_rotation(bone,raw_rotations[bone])
-					var candidate_corrections: Dictionary = {}
-					var has_correction := false
-					for bone in raw_rotations:
-						var raw: Quaternion = raw_rotations[bone]
-						var previous: Quaternion = previous_corrections.get(bone,Quaternion.IDENTITY)
-						var desired: Quaternion = target_corrections.get(bone,Quaternion.IDENTITY)
-						var correction := foot_lock.smooth_rotation_correction(previous,desired,STEP)
-						candidate_corrections[bone]=correction
-						has_correction=has_correction or correction.angle_to(Quaternion.IDENTITY)>0.00001
-						skeleton.set_bone_pose_rotation(bone,(raw*correction).normalized())
-					skeleton.force_update_all_bone_transforms()
-					if not has_correction:
-						for bone in candidate_corrections:
-							previous_corrections[bone]=Quaternion.IDENTITY
-						if offset.length()>0.000001:
-							lock_attempts+=1
-							lock_rejected+=1
-						continue
-					lock_attempts+=1
-					var candidate_sole := contact.sole_heights()
-					var candidate_foot := skeleton.get_bone_global_pose(chain.z)
-					var foot_angle := raw_foot.basis.orthonormalized().get_rotation_quaternion().angle_to(candidate_foot.basis.orthonormalized().get_rotation_quaternion())
-					var shift := skeleton.global_basis*(candidate_foot.origin-raw_foot.origin)
-					if not candidate_sole.is_finite() or ground_height-minf(candidate_sole.x,candidate_sole.y)>=0.012 or foot_angle>0.10 or absf(shift.y)>0.012 or shift.length()>0.121:
-						# Reject a physically implausible partial correction.
-						# A resulting discontinuity is counted by the unchanged
-						# full-route pose-step gate, never hidden from QA.
-						for bone in raw_rotations:
-							skeleton.set_bone_pose_rotation(bone,raw_rotations[bone])
-							previous_corrections[bone]=Quaternion.IDENTITY
-						skeleton.force_update_all_bone_transforms()
-						lock_rejected+=1
-					else:
-						for bone in candidate_corrections:
-							previous_corrections[bone]=candidate_corrections[bone]
-						lock_accepted+=1
-				sole=contact.sole_heights()
+				var correction := foot_lock.apply_backward_contact(skeleton,contact,chains,raw_toes,raw_sole,ground_height,backward_contact,STEP)
+				lock_attempts+=int(correction["attempts"])
+				lock_accepted+=int(correction["accepted"])
+				lock_rejected+=int(correction["rejected"])
+				sole=correction["sole_heights"]
 			elif lock_enabled:
 				var allowed_contact: bool = actor.is_on_floor() and speed>0.14 and driver.state in ["walk","backward","strafe_left","strafe_right"]
 				var saved: Dictionary = {}
