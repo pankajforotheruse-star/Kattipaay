@@ -203,6 +203,15 @@ jobs:
           grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
           test "$(find "$out" -maxdepth 1 -name 'review-*.jpg' -size +0c | wc -l)" -eq 6
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/"*.log; then exit 1; fi
+      - name: Profile weighted sole contact and gait cycle shape
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$ASSET_PROBE_DIR/directional-combined"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python-expr 'import sys,unittest; sys.path.insert(0,"tools/asset_pipeline/animations"); result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_gait_contact_profile")); assert result.wasSuccessful()' 2>&1 | tee "$out/gait-profile-tests.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/gait_contact_profile.py -- "$out/combined-candidate.glb" "$out/gait-contact-profile.json" 2>&1 | tee "$out/gait-contact-profile.log"
+          grep -Fq 'GAIT_CONTACT_PROFILE: PASS (measurement only)' "$out/gait-contact-profile.log"
+          test -s "$out/gait-contact-profile.json"
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
