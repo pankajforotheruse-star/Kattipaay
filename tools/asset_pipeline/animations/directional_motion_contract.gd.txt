@@ -137,6 +137,19 @@ func _run() -> void:
 			var angle := PI*0.375+(0.01 if tick%2==0 else -0.01)
 			var v := Vector3(sin(angle),0,-cos(angle))*1.65
 			_check(_direction_tick(driver,v,0.0) and driver.state=="forward_right","Expanded sector boundary hysteresis")
+		# Exact accepted-velocity sequence from the reproduced left-to-
+		# forward-right reversal (47527157321). Two one-tick headings
+		# must not interrupt a still-settling standing animation.
+		for tick in range(24):
+			_direction_tick(driver,Vector3.LEFT*1.65,0.0)
+		_check(driver.state=="strafe_left","Reversal starts on left gait")
+		for v in [Vector3(-1.095672,0,-0.229597),Vector3(-0.541344,0,-0.459223),Vector3(0.012983,0,-0.68882)]:
+			_check(_direction_tick(driver,v,0.0) and driver.state=="strafe_left","Transient accepted heading does not restart crossfade")
+		for v in [Vector3(0.444127,0,-0.867405),Vector3(0.875271,0,-1.046004),Vector3(1.166726,0,-1.166725)]:
+			_check(_direction_tick(driver,v,0.0) and driver.state in ["strafe_left","forward_right"],"Reversal avoids transient intermediate gait")
+		for tick in range(3):
+			_direction_tick(driver,Vector3(1,0,-1).normalized()*1.65,0.0)
+		_check(driver.state=="forward_right","Stable new heading acquired within six ticks")
 		_check(_direction_tick(driver,Vector3.ZERO,0.0) and driver.state=="idle","Expanded wall-stop idle")
 		_check(_direction_tick(driver,Vector3(1,0,-1).normalized()*.95,0.0,true,true) and driver.state=="crouch_walk","Crouch overrides diagonal")
 		_check(_direction_tick(driver,Vector3(1,0,-1),0.0,false,false,true) and driver.state=="takeoff","Jump overrides diagonal")
