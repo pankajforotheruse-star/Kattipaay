@@ -106,7 +106,7 @@ func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: b
 ## Requires coherent support, verifies actual skin clearance after the solve,
 ## and rolls back any unsuccessful change. No orientation alignment,
 ## pelvis movement, temporal smoothing or unsupported-edge planting yet.
-func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCounted, solver: RefCounted, chains: Array[Vector3i], grounded: bool, reference_y: float) -> Dictionary:
+func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCounted, solver: RefCounted, chains: Array[Vector3i], grounded: bool, reference_y: float, allow_partial_penetration: bool = false) -> Dictionary:
 	var feet: Array[Dictionary] = []
 	var accepted := 0
 	if not is_instance_valid(rig) or not is_instance_valid(contact) or not is_instance_valid(solver) or chains.size()!=2:
@@ -133,27 +133,42 @@ func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCount
 		var saved: Array[Quaternion] = []
 		for bone in [chain.x,chain.y,chain.z]:
 			saved.append(rig.get_bone_pose_rotation(bone))
-		if not bool(solver.call("apply_vertical_leg",rig,chain,offset)):
-			item["reason"]="unreachable_leg"
-			continue
-		var evaluated: Array = contact.call("sole_world_points")
-		var corrected: Dictionary = {}
-		if evaluated.size()==2:
-			corrected=sample_foot(actor,evaluated[side],grounded,reference_y)
-		var same_support := false
-		if corrected.get("supported",false):
-			var normal: Vector3 = corrected["normal"]
-			var old_normal: Vector3 = raw["normal"]
-			same_support=normal.dot(old_normal)>=NORMAL_COHERENCE and absf(float(corrected["height"])-float(raw["height"]))<=0.004
-		if not same_support or absf(float(corrected.get("clearance",INF))-TARGET_CLEARANCE)>0.003:
+		# A deeply penetrating authored foot can require more than the
+		# allowed 12cm lift, or exceed the analytic leg's reachable target.
+		# For temporal IK only, search a bounded set of smaller upward
+		# targets rather than discard every safe partial improvement.
+		# The original exact-contact API remains strict by default.
+		var partial_allowed := allow_partial_penetration and float(raw["clearance"])< -CONTACT_BAND and offset>0.0
+		var fractions: Array[float] = [1.0,.75,.5,.25] if partial_allowed else [1.0]
+		for fraction in fractions:
+			var requested := offset*fraction
+			if not bool(solver.call("apply_vertical_leg",rig,chain,requested)):
+				item["reason"]="unreachable_leg"
+				continue
+			var evaluated: Array = contact.call("sole_world_points")
+			var corrected: Dictionary = {}
+			if evaluated.size()==2:
+				corrected=sample_foot(actor,evaluated[side],grounded,reference_y)
+			var same_support := false
+			if corrected.get("supported",false):
+				var normal: Vector3 = corrected["normal"]
+				var old_normal: Vector3 = raw["normal"]
+				same_support=normal.dot(old_normal)>=NORMAL_COHERENCE and absf(float(corrected["height"])-float(raw["height"]))<=0.004
+			var clearance := float(corrected.get("clearance",INF))
+			var exact := absf(clearance-TARGET_CLEARANCE)<=0.003
+			var partial := partial_allowed and clearance<=TARGET_CLEARANCE+.003 and clearance-float(raw["clearance"])>=.003
+			if same_support and (exact or partial):
+				item.erase("reason")
+				item["accepted"]=true
+				item["partial_target"]=not exact
+				item["requested_offset"]=requested
+				item["corrected_clearance"]=clearance
+				accepted+=1
+				break
 			for i in range(3):
 				rig.set_bone_pose_rotation(chain[i],saved[i])
 			rig.force_update_all_bone_transforms()
 			item["reason"]="weighted_clearance_rejected"
-			continue
-		item["accepted"]=true
-		item["corrected_clearance"]=corrected["clearance"]
-		accepted+=1
 	return {"feet":feet,"accepted":accepted}
 
 ## Experimental stateful additive IK. The previous instantaneous solve
@@ -197,7 +212,7 @@ func correct_vertical_temporal(actor: CharacterBody3D, rig: Skeleton3D, contact:
 				reset_temporal()
 				return {"feet":[],"accepted":0}
 			authored[bone]=rig.get_bone_pose_rotation(bone)
-	var target := correct_vertical(actor,rig,contact,solver,chains,grounded,reference_y)
+	var target := correct_vertical(actor,rig,contact,solver,chains,grounded,reference_y,true)
 	var feet: Array = target["feet"]
 	if feet.size()!=2:
 		reset_temporal()

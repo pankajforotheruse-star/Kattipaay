@@ -194,6 +194,8 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	var corrected_error := 0.0
 	var raw_penetration := 0.0
 	var corrected_penetration := 0.0
+	var partial_targets := 0
+	var worst_penetration: Dictionary = {}
 	var contact_count := 0
 	var supported := 0
 	var unsupported := 0
@@ -279,6 +281,9 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			contact_count+=1
 			var raw: float = item["clearance"]
 			var corrected: float = item.get("corrected_clearance",raw)
+			partial_targets+=int(item.get("partial_target",false))
+			if -corrected>corrected_penetration:
+				worst_penetration={"tick":tick,"actor_y":actor.position.y,"item":item.duplicate(true)}
 			raw_error+=absf(raw-Support.TARGET_CLEARANCE)
 			corrected_error+=absf(corrected-Support.TARGET_CLEARANCE)
 			if mixed:
@@ -308,7 +313,7 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
-	phases[name]={"ticks":ticks,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
+	phases[name]={"ticks":ticks,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"partial_targets":partial_targets,"worst_penetration":worst_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
 	_check(grounded_ticks>=(165 if mixed else 90),name+": grounded coverage")
@@ -323,6 +328,8 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 	_check(contact_count>=20 and accepted>=5,name+": real weighted correction coverage")
 	_check(improvement>=.10,name+": at least 10% same-sample clearance improvement")
 	_check(corrected_penetration<=raw_penetration+.001,name+": no new penetration")
+	if temporal and name=="step_down_18cm":
+		_check(raw_penetration-corrected_penetration>=.005,name+": reduce existing severe peak penetration by at least 5mm")
 	_check(corrected_peak<=raw_peak+.15,name+": no excessive pose discontinuity")
 
 func _run() -> void:

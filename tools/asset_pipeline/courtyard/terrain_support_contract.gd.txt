@@ -232,6 +232,26 @@ func _weighted_leg() -> void:
 	var airborne: Dictionary = probe.call("correct_vertical_temporal",actor,rig,contact,solver,chains,false,0.0,1.0/60.0)
 	_check(int(airborne.get("accepted",0))==0 and rig.get_bone_global_pose(5).is_equal_approx(fresh),"Airborne temporal correction fails closed")
 	probe.call("reset_temporal")
+	# Lower the authored hip while keeping real limb lengths. The right
+	# sole now requires more than the allowed 12cm vertical correction.
+	rig.reset_bone_poses()
+	rig.set_bone_pose_position(3,rig.get_bone_pose_position(3)+Vector3.DOWN*.085)
+	rig.force_update_all_bone_transforms()
+	var deep_pose := rig.get_bone_global_pose(5)
+	var strict: Dictionary = probe.call("correct_vertical",actor,rig,contact,solver,chains,true,0.0)
+	var strict_feet: Array = strict.get("feet",[])
+	_check(strict_feet.size()==2 and not strict_feet[1].get("accepted",false),"Strict solve still rejects impossible exact clearance")
+	_check(rig.get_bone_global_pose(5).is_equal_approx(deep_pose),"Strict rejection restores deeply penetrating foot")
+	var partial: Dictionary = probe.call("correct_vertical",actor,rig,contact,solver,chains,true,0.0,true)
+	var partial_feet: Array = partial.get("feet",[])
+	_check(partial_feet.size()==2 and partial_feet[1].get("accepted",false) and partial_feet[1].get("partial_target",false),"Deep penetration admits safe bounded partial target")
+	if partial_feet.size()==2:
+		var raw: float = partial_feet[1].get("clearance",0.0)
+		var corrected: float = partial_feet[1].get("corrected_clearance",0.0)
+		_check(raw< -.12 and corrected>raw+.003 and corrected<=.007,"Partial target improves actual weighted clearance without overshoot")
+	var shift := rig.global_basis*(rig.get_bone_global_pose(5).origin-deep_pose.origin)
+	_check(shift.is_finite() and shift.length()<=.121 and shift.y>0.0,"Partial target preserves bounded upward displacement")
+	_check(actor.global_transform.is_equal_approx(before),"Deep penetration solve leaves physics unchanged")
 
 func _finish() -> void:
 	if failures.is_empty():
