@@ -7,6 +7,7 @@ on:
       - 'tools/asset_pipeline/**'
       - 'scripts/3d/NativeLocomotion3D.gd'
       - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/NativeFootLock3D.gd'
       - 'scripts/3d/VillageShoulderCamera3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
   workflow_dispatch:
@@ -217,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$ASSET_PROBE_DIR/motion-lab"
-          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/VillageShoulderCamera3D.gd "$ASSET_PROBE_PROJECT/"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/VillageShoulderCamera3D.gd scripts/3d/NativeFootLock3D.gd "$ASSET_PROBE_PROJECT/"
           cp tools/asset_pipeline/animations/locomotion_lab.gd.txt "$ASSET_PROBE_PROJECT/locomotion_lab.gd"
           set +e
           UAL_GLB="$ASSET_PROBE_DIR/pipeline-probe.glb" MOTION_LAB_OUT="$ASSET_PROBE_DIR/motion-lab" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd > "$ASSET_PROBE_DIR/motion-lab/negative.log" 2>&1
@@ -331,6 +332,65 @@ jobs:
           rm -rf "$project/.godot"
           (cd "$ASSET_PROBE_DIR" && zip -qr courtyard-study.zip playable-courtyard)
           test -s "$ASSET_PROBE_DIR/courtyard-study.zip"
+      - name: A/B qualify bounded flat-foot IK on the real combined character
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          out="$ASSET_PROBE_DIR/foot-lock-lab"
+          mkdir -p "$out"
+          UAL_GLB="$ASSET_PROBE_DIR/directional-combined/combined-candidate.glb" MOTION_DIRECTION_PROFILE=camera_relative MOTION_FOOT_LOCK_PROFILE=bounded_v1 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$out/lab.log"
+          grep -Fq 'CAMERA_RELATIVE_REVIEW:' "$out/lab.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$out/lab.log"; then exit 1; fi
+          test "$(find "$out" -name 'camera-relative-*.png' -size +0c | wc -l)" -eq 378
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$out/camera-relative-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/camera-relative-review.mp4"
+          test -s "$out/camera-relative-review.mp4"
+          python3 - "$ASSET_PROBE_DIR" <<'PY'
+          import json, math, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          before, after = [json.loads((root / p / 'lab-report.json').read_text())['camera_relative_review'] for p in ('camera-relative-lab','foot-lock-lab')]
+          a,b = before['phases'],after['phases']
+          errors=[]
+          def check(ok, reason):
+              if not ok: errors.append(reason)
+          check(not before['foot_lock_enabled'] and after['foot_lock_enabled'],'Incorrect A/B profile')
+          check(before['ticks']==after['ticks']==1890 and before['bone_checks']==after['bone_checks'],'Incomplete route')
+          check(before['states']==after['states'],'Animation state coverage changed')
+          check(abs(before['peak_speed']-after['peak_speed'])<0.001,'Physical peak speed changed')
+          check(set(a)==set(b),'Different phases')
+          check(after['max_penetration_m']<0.012,'Floor penetration')
+          check(after['lock_accepted']>0 and after['lock_attempts']==after['lock_accepted']+after['lock_rejected'],'No valid foot-lock coverage')
+          details={}
+          for name in sorted(a.keys()&b.keys()):
+              x,y=a[name],b[name]
+              check(math.dist(x['net_displacement'],y['net_displacement'])<0.003,'Physical displacement changed: '+name)
+              check(x['settled_ticks']==y['settled_ticks'],'Settled motion changed: '+name)
+              check(x['near_floor_samples']==y['near_floor_samples'],'Raw contact mask changed: '+name)
+              check(y['max_local_bone_step_rad']<=x['max_local_bone_step_rad']+0.15,'Excessive IK bone-step delta: '+name)
+              details[name]={'samples':x['near_floor_samples'],'baseline_mean_mps':x['mean_toe_drift_mps'],'candidate_mean_mps':y['mean_toe_drift_mps'],'candidate_same_sample_raw_mean_mps':y['same_sample_raw_mean_mps'],'accepted':y['lock_accepted'],'rejected':y['lock_rejected']}
+          def weighted(phases, names, key):
+              count=sum(phases[n]['near_floor_samples'] for n in names)
+              if not count: raise ValueError('Missing matched contact samples')
+              return sum(phases[n][key]*phases[n]['near_floor_samples'] for n in names)/count
+          cardinal=[n for n in a if n.startswith(('backward_yaw_','left_yaw_','right_yaw_'))]
+          forward=[n for n in a if n.startswith('forward_yaw_')]
+          x=weighted(a,cardinal,'mean_toe_drift_mps')
+          y=weighted(b,cardinal,'mean_toe_drift_mps')
+          raw=weighted(b,cardinal,'same_sample_raw_mean_mps')
+          f0=weighted(a,forward,'mean_toe_drift_mps')
+          f1=weighted(b,forward,'mean_toe_drift_mps')
+          check(abs(raw-x)<0.02,'Candidate raw drift differs from baseline')
+          check(y<=0.85*x,'Target cardinal drift must improve at least 15%')
+          check(f1<=1.10*f0,'Forward drift regressed more than 10%')
+          report={'status':'pass' if not errors else 'rejected','baseline_cardinal_mean_mps':x,'candidate_cardinal_mean_mps':y,'same_sample_raw_mean_mps':raw,'relative_improvement':1-y/max(x,1e-9),'forward_baseline_mps':f0,'forward_candidate_mps':f1,'attempts':after['lock_attempts'],'accepted':after['lock_accepted'],'rejected':after['lock_rejected'],'phases':details,'failures':errors}
+          (root/'foot-lock-comparison.json').write_text(json.dumps(report,indent=2))
+          print('FOOT_LOCK_COMPARISON',json.dumps(report))
+          if errors:
+              raise SystemExit('Foot-lock candidate rejected: '+ '; '.join(errors))
+          print('FOOT_LOCK_QUALITY: PASS')
+          PY
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@v4

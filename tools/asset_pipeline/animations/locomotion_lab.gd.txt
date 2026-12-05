@@ -3,6 +3,7 @@ extends SceneTree
 const Motion := preload("res://NativeLocomotion3D.gd")
 const Motor := preload("res://VillageLocomotion3D.gd")
 const Contact := preload("res://NativeFootContact3D.gd")
+const FootLock := preload("res://NativeFootLock3D.gd")
 const Shoulder := preload("res://VillageShoulderCamera3D.gd")
 const STEP := 1.0 / 60.0
 var failures: Array[String] = []
@@ -437,6 +438,16 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	if not driver.install_directional(driver.player):
 		failures.append("Combined directional library rejected")
 		return {}
+	var lock_enabled := OS.get_environment("MOTION_FOOT_LOCK_PROFILE")=="bounded_v1"
+	var foot_lock := FootLock.new()
+	var chains: Array[Vector3i] = [
+		Vector3i(_bone("leftupleg"),_bone("leftleg"),foot_indices[0]),
+		Vector3i(_bone("rightupleg"),_bone("rightleg"),foot_indices[1])]
+	if lock_enabled:
+		for chain in chains:
+			if mini(chain.x,mini(chain.y,chain.z))<0 or skeleton.get_bone_parent(chain.y)!=chain.x or skeleton.get_bone_parent(chain.z)!=chain.y:
+				failures.append("Foot-lock candidate missing anatomical chain")
+				return {}
 	actor.position = Vector3(0,0.86,3.0)
 	actor.velocity = Vector3.ZERO
 	_stance(false)
@@ -464,7 +475,11 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	var peak := 0.0
 	var max_penetration := 0.0
 	var states := {}
+	var total_attempts := 0
+	var total_accepted := 0
+	var total_rejected := 0
 	for phase in phases:
+		foot_lock.reset()
 		var yaw: float = phase["yaw"]
 		var requested: Vector3 = phase["local"]
 		var blocked: bool = phase["blocked"]
@@ -485,9 +500,14 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 		var settled := 0
 		var slip_count := 0
 		var slip_sum := 0.0
+		var raw_slip_sum := 0.0
+		var lock_attempts := 0
+		var lock_accepted := 0
+		var lock_rejected := 0
 		var signed_slip_sum := 0.0
 		var slip_max := 0.0
 		var prev_toes: Array[Vector3] = []
+		var prev_raw_toes: Array[Vector3] = []
 		var prev_sole := Vector2(INF,INF)
 		var prev_eligible := false
 		var prev_pose: Array[Quaternion] = []
@@ -529,6 +549,44 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 			if not sole.is_finite():
 				failures.append("Camera-relative nonfinite sole")
 				return {}
+			# Classify contact on the unmodified grounded pose for both
+			# candidates. Never select only the easy post-IK samples.
+			var raw_sole := sole
+			var raw_toes: Array[Vector3] = []
+			for side in range(2):
+				raw_toes.append(skeleton.global_transform*skeleton.get_bone_global_pose(foot_indices[side+2]).origin)
+			if lock_enabled:
+				var allowed_contact: bool = actor.is_on_floor() and speed>0.14 and driver.state in ["walk","backward","strafe_left","strafe_right"]
+				var saved: Dictionary = {}
+				var tick_accepted := 0
+				for side in range(2):
+					var offset := foot_lock.contact_offset(side,raw_toes[side],raw_sole[side],ground_height,allowed_contact)
+					if offset.length()<=0.000001:
+						continue
+					lock_attempts+=1
+					var chain: Vector3i = chains[side]
+					for bone in [chain.x,chain.y,chain.z]:
+						saved[bone]=skeleton.get_bone_pose_rotation(bone)
+					if foot_lock.apply_leg(skeleton,chain,offset):
+						tick_accepted+=1
+					else:
+						lock_rejected+=1
+				if tick_accepted>0:
+					sole=contact.sole_heights()
+					# Reject a visual solution that causes penetration. The
+					# physics body and camera are never repositioned for IK.
+					if not sole.is_finite() or ground_height-minf(sole.x,sole.y)>=0.012:
+						for bone in saved:
+							skeleton.set_bone_pose_rotation(bone,saved[bone])
+						skeleton.force_update_all_bone_transforms()
+						sole=contact.sole_heights()
+						foot_lock.reset()
+						lock_rejected+=tick_accepted
+					else:
+						lock_accepted+=tick_accepted
+			if not sole.is_finite():
+				failures.append("Foot-lock produced invalid sole sample")
+				return {}
 			if actor.is_on_floor():
 				max_penetration = maxf(max_penetration,ground_height-minf(sole.x,sole.y))
 			var toes: Array[Vector3] = []
@@ -537,15 +595,19 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 			var steady: bool = tick>=35 and not blocked and requested.length_squared()>0.1 and actor.is_on_floor() and absf(speed-Motion.WALK_SPEED)<0.05 and driver.state in phase["allowed"]
 			if steady and prev_eligible:
 				for side in range(2):
-					if sole[side]<=ground_height+0.025 and prev_sole[side]<=ground_height+0.025:
+					if raw_sole[side]<=ground_height+0.025 and prev_sole[side]<=ground_height+0.025:
 						var drift := (toes[side]-prev_toes[side])/STEP
 						drift.y=0.0
+						var raw_drift := (raw_toes[side]-prev_raw_toes[side])/STEP
+						raw_drift.y=0.0
 						slip_count+=1
+						raw_slip_sum+=raw_drift.length()
 						slip_sum+=drift.length()
 						signed_slip_sum+=drift.dot(expected_world)
 						slip_max=maxf(slip_max,drift.length())
 			prev_toes=toes
-			prev_sole=sole
+			prev_raw_toes=raw_toes
+			prev_sole=raw_sole
 			prev_eligible=steady
 			var next_pose: Array[Quaternion] = []
 			for i in range(skeleton.get_bone_count()):
@@ -580,7 +642,11 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 		metrics[name]={"settled_ticks":settled,"net_displacement":[net.x,net.y,net.z],
 			"near_floor_samples":slip_count,"mean_toe_drift_mps":slip_sum/maxi(1,slip_count),
 			"signed_toe_drift_mps":signed_slip_sum/maxi(1,slip_count),"max_toe_drift_mps":slip_max,
-			"max_local_bone_step_rad":max_pose_delta}
+			"max_local_bone_step_rad":max_pose_delta,"same_sample_raw_mean_mps":raw_slip_sum/maxi(1,slip_count),
+			"lock_attempts":lock_attempts,"lock_accepted":lock_accepted,"lock_rejected":lock_rejected}
+		total_attempts+=lock_attempts
+		total_accepted+=lock_accepted
+		total_rejected+=lock_rejected
 		_require(settled>=18,"Camera-relative phase did not settle: "+name)
 		if blocked:
 			_require(actor.position.x<4.0,"Directional wall blocked actor")
@@ -597,7 +663,9 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	_require(max_penetration<0.012,"Camera-relative residual sole penetration exceeds 12mm")
 	for mode in ["walk","backward","strafe_left","strafe_right","idle"]:
 		_require(int(states.get(mode,0))>0,"Camera-relative state missing: "+mode)
-	var report := {"profile":"four_authored_directions_with_hysteresis","ticks":count,"bone_checks":samples,
+	_require(not lock_enabled or (total_attempts>0 and total_accepted>0 and total_attempts==total_accepted+total_rejected),"Foot-lock experiment not exercised")
+	var report := {"profile":"four_authored_directions_with_hysteresis","foot_lock_enabled":lock_enabled,
+		"lock_attempts":total_attempts,"lock_accepted":total_accepted,"lock_rejected":total_rejected,"ticks":count,"bone_checks":samples,
 		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
 	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(report))
 	return report
