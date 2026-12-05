@@ -139,7 +139,11 @@ func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCount
 		# targets rather than discard every safe partial improvement.
 		# The original exact-contact API remains strict by default.
 		var partial_allowed := allow_partial_penetration and float(raw["clearance"])< -CONTACT_BAND and offset>0.0
-		var fractions: Array[float] = [1.0,.75,.5,.25] if partial_allowed else [1.0]
+		var fractions: Array[float] = [1.0]
+		if partial_allowed:
+			fractions.append(.75)
+			fractions.append(.5)
+			fractions.append(.25)
 		for fraction in fractions:
 			var requested := offset*fraction
 			if not bool(solver.call("apply_vertical_leg",rig,chain,requested)):

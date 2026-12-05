@@ -247,7 +247,10 @@ func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
 			_check(absf(lowest-heights[side])<.00001,name+": actual weighted sole parity")
 		var physical := actor.global_transform
 		var result := support.correct_vertical_temporal(actor,avatar.skeleton,avatar.contact,avatar.foot_lock,avatar.leg_chains,grounded,actor.global_position.y-.85,DT) if temporal else support.correct_vertical(actor,avatar.skeleton,avatar.contact,avatar.foot_lock,avatar.leg_chains,grounded,actor.global_position.y-.85)
-		_check(result["feet"].size()==2,name+": candidate reports both feet")
+		var valid_report: bool = result.get("feet",[]).size()==2
+		_check(valid_report,name+": candidate reports both feet")
+		if not valid_report:
+			return
 		_check(actor.global_transform.is_equal_approx(physical),name+": IK never moves physical actor")
 		var candidate_pose := _rotations()
 		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
