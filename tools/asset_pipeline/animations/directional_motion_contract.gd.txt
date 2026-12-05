@@ -5,6 +5,7 @@ const Motion := preload("res://NativeLocomotion3D.gd")
 const STEP := 1.0/60.0
 const BASE_CLIPS := ["idle_loop","walk_loop","jog_fwd_loop","crouch_idle_loop","crouch_fwd_loop","jump_start","jump_loop","jump_land"]
 const DIRECTION_CLIPS := ["walking_backwards","running_strafe_left","running_strafe_right"]
+const DIAGONAL_CLIPS := ["walk_forward_left","walk_forward_right","walk_backward_left","walk_backward_right"]
 var failures: Array[String] = []
 var checks := 0
 
@@ -16,7 +17,7 @@ func _check(ok: bool, message: String) -> void:
 	if not ok:
 		failures.append(message)
 
-func _fixture(directional: bool, duplicate: bool = false) -> AnimationPlayer:
+func _fixture(directional: bool, duplicate: bool = false, eight_way: bool = false) -> AnimationPlayer:
 	var holder := Node3D.new()
 	root.add_child(holder)
 	var pose := Node3D.new()
@@ -28,6 +29,8 @@ func _fixture(directional: bool, duplicate: bool = false) -> AnimationPlayer:
 	var names: Array = BASE_CLIPS.duplicate()
 	if directional:
 		names.append_array(DIRECTION_CLIPS)
+	if eight_way:
+		names.append_array(DIAGONAL_CLIPS)
 	for key in names:
 		var clip := Animation.new()
 		clip.length = 1.0
@@ -107,6 +110,45 @@ func _run() -> void:
 	_check(not _direction_tick(driver,Vector3.RIGHT,INF),"Reject invalid heading")
 	_check(driver.install(legacy) and driver.clips.size()==8,"Explicit reinstall restores legacy profile")
 	_check(not _direction_tick(driver,Vector3.LEFT,0.0),"Directional update rejected on legacy install")
+	_check(driver.has_method("install_eight_way"),"Missing explicit fifteen-clip install API")
+	if driver.has_method("install_eight_way"):
+		var expanded := _fixture(true,false,true)
+		var expanded_duplicate := _fixture(true,true,true)
+		_check(not bool(driver.call("install_eight_way",full)),"Reject missing diagonal clip set")
+		_check(not bool(driver.call("install_eight_way",expanded_duplicate)),"Reject duplicate in expanded library")
+		_check(bool(driver.call("install_eight_way",expanded)),"Accept complete fifteen-clip library")
+		_check(driver.clips.size()==15,"All fifteen states mapped")
+		_check(driver.get("lateral_walk_profile")==true,"Expanded library uses authored stance rate")
+		var dirs: Array[Vector3] = [Vector3.FORWARD,Vector3(1,0,-1).normalized(),Vector3.RIGHT,Vector3(1,0,1).normalized(),Vector3.BACK,Vector3(-1,0,1).normalized(),Vector3.LEFT,Vector3(-1,0,-1).normalized()]
+		var names := ["walk","forward_right","strafe_right","backward_right","backward","backward_left","strafe_left","forward_left"]
+		for yaw in [0.0,PI*0.5,-PI*0.75]:
+			var basis := Basis(Vector3.UP,yaw)
+			for i in range(dirs.size()):
+				for tick in range(24):
+					_check(_direction_tick(driver,basis*dirs[i]*1.65,yaw),"Expanded accepted directional tick")
+				_check(driver.state==names[i],"Expanded direction at heading %.3f: expected %s got %s"%[yaw,names[i],driver.state])
+				_check(driver.player.get_animation(driver.clips[driver.state]).loop_mode==Animation.LOOP_LINEAR,"Expanded gait loops")
+		for tick in range(90):
+			_direction_tick(driver,Vector3(1,0,-1).normalized()*1.65,0.0)
+		_check(absf(driver.rate-1.65/0.9612)<0.001,"Diagonal playback uses measured authored speed")
+		# Jitter around the right/forward-right sector boundary must not
+		# alternate the selected gait every frame.
+		for tick in range(30):
+			var angle := PI*0.375+(0.01 if tick%2==0 else -0.01)
+			var v := Vector3(sin(angle),0,-cos(angle))*1.65
+			_check(_direction_tick(driver,v,0.0) and driver.state=="forward_right","Expanded sector boundary hysteresis")
+		_check(_direction_tick(driver,Vector3.ZERO,0.0) and driver.state=="idle","Expanded wall-stop idle")
+		_check(_direction_tick(driver,Vector3(1,0,-1).normalized()*.95,0.0,true,true) and driver.state=="crouch_walk","Crouch overrides diagonal")
+		_check(_direction_tick(driver,Vector3(1,0,-1),0.0,false,false,true) and driver.state=="takeoff","Jump overrides diagonal")
+		for tick in range(20):
+			_direction_tick(driver,Vector3(1,0,-1),0.0,false)
+		_check(driver.state=="air","Expanded airborne motion")
+		_check(_direction_tick(driver,Vector3(-1,0,1),0.0,true) and driver.state=="land","Expanded landing overrides diagonal")
+		for tick in range(30):
+			_direction_tick(driver,Vector3(-1,0,1),0.0)
+		_check(driver.state=="backward_left","Expanded diagonal resumes after landing")
+		_check(driver.install_directional(full) and driver.clips.size()==11,"Reinstall restores four-direction profile")
+		_check(_direction_tick(driver,Vector3(1,0,-1),0.0) and driver.state in ["walk","strafe_right"],"Four-direction selection remains available")
 	_finish()
 
 func _finish() -> void:
