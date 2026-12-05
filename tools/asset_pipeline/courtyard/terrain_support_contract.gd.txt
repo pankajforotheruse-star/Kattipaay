@@ -121,10 +121,80 @@ func _run() -> void:
 	_box(Vector3(0,.49,0),Vector3(2,.1,2))
 	await physics_frame
 	_check(not _sample(_foot(0,.45)).get("supported",false),"Reject support too far above physical floor reference")
+	await _weighted_leg()
 	fixture.queue_free()
 	await physics_frame
 	await physics_frame
 	_finish()
+
+## Actual weighted samples and a two-leg skeleton, not ankle-height proxies.
+## Both legs are bent enough to permit a small, length-preserving correction.
+func _weighted_leg() -> void:
+	await _reset()
+	_box(Vector3(-.6,-.2,0),Vector3(1.2,.4,3))
+	_box(Vector3(.6,-.14,0),Vector3(1.2,.4,3))
+	await physics_frame
+	var contact := preload("res://NativeFootContact3D.gd").new()
+	var solver := preload("res://NativeFootLock3D.gd").new()
+	_check(contact.has_method("sole_world_points"),"Weighted world sole API")
+	_check(solver.has_method("apply_vertical_leg"),"Bounded vertical leg API")
+	_check(probe.has_method("correct_vertical"),"Independent terrain correction API")
+	if not contact.has_method("sole_world_points") or not solver.has_method("apply_vertical_leg") or not probe.has_method("correct_vertical"):
+		return
+	var rig := Skeleton3D.new()
+	fixture.add_child(rig)
+	var mesh := MeshInstance3D.new()
+	fixture.add_child(mesh)
+	for name in ["LeftHip","LeftKnee","LeftFoot","RightHip","RightKnee","RightFoot"]:
+		rig.add_bone(name)
+	var chains: Array[Vector3i] = [Vector3i(0,1,2),Vector3i(3,4,5)]
+	for side in range(2):
+		var chain: Vector3i = chains[side]
+		var x := -.20 if side==0 else .20
+		rig.set_bone_parent(chain.y,chain.x)
+		rig.set_bone_parent(chain.z,chain.y)
+		rig.set_bone_rest(chain.x,Transform3D(Basis.IDENTITY,Vector3(x,.80,0)))
+		rig.set_bone_rest(chain.y,Transform3D(Basis.IDENTITY,Vector3(0,-.35,-.12)))
+		rig.set_bone_rest(chain.z,Transform3D(Basis.IDENTITY,Vector3(0,-.35,.12)))
+	rig.reset_bone_poses()
+	rig.force_update_all_bone_transforms()
+	contact.skeleton=rig
+	for side in range(2):
+		var chain: Vector3i = chains[side]
+		for dx in [-.045,0.0,.045]:
+			for dz in [-.10,0.0,.10]:
+				var p := Vector3(dx,-.094,dz)
+				contact.samples.append({"mesh":mesh,"points":[p],"joints":[chain.z],"weights":[1.0],"total":1.0,"side":side})
+	var pts: Array = contact.call("sole_world_points")
+	_check(pts.size()==2 and pts[0].size()==9 and pts[1].size()==9,"Independent weighted vertex sets")
+	var heights := contact.sole_heights()
+	_check(absf(pts[0][0].y-heights.x)<.00001 and absf(pts[1][0].y-heights.y)<.00001,"World vertices agree with existing sole heights")
+	var before := actor.global_transform
+	var foot_before := rig.get_bone_global_pose(5)
+	var left_before := rig.get_bone_global_pose(2)
+	var upper := rig.get_bone_global_pose(3).origin.distance_to(rig.get_bone_global_pose(4).origin)
+	var lower := rig.get_bone_global_pose(4).origin.distance_to(foot_before.origin)
+	var report: Dictionary = probe.call("correct_vertical",actor,rig,contact,solver,chains,true,0.0)
+	var sides: Array = report.get("feet",[])
+	_check(sides.size()==2,"Both feet reported independently")
+	if sides.size()!=2:
+		return
+	_check(sides[1].get("accepted",false),"Raised foot corrected on step")
+	_check(absf(float(sides[1].get("corrected_clearance",INF))-.004)<.002,"Actual weighted sole reaches support")
+	_check(rig.get_bone_global_pose(2).is_equal_approx(left_before),"Other supported foot unchanged")
+	_check(actor.global_transform.is_equal_approx(before),"Physical actor unchanged")
+	var h := rig.get_bone_global_pose(3).origin
+	var k := rig.get_bone_global_pose(4).origin
+	var a := rig.get_bone_global_pose(5)
+	_check(absf(h.distance_to(k)-upper)<.00001 and absf(k.distance_to(a.origin)-lower)<.00001,"Actual thigh/calf lengths preserved")
+	_check(a.basis.is_equal_approx(foot_before.basis),"Authored foot orientation preserved")
+	_check(not bool(solver.call("apply_leg",rig,chains[1],Vector3(0,.02,0))),"Legacy flat solver still rejects vertical requests")
+	var unchanged := rig.get_bone_global_pose(5)
+	_check(not bool(solver.call("apply_vertical_leg",rig,chains[1],.25)),"Out-of-range vertical correction rejected")
+	_check(rig.get_bone_global_pose(5).is_equal_approx(unchanged),"Rejected correction restores pose")
+	var air: Dictionary = probe.call("correct_vertical",actor,rig,contact,solver,chains,false,0.0)
+	_check(int(air.get("accepted",0))==0,"Airborne correction disabled")
+	_check(rig.get_bone_global_pose(5).is_equal_approx(unchanged),"Airborne pose untouched")
 
 func _finish() -> void:
 	if failures.is_empty():
