@@ -24,7 +24,7 @@ func _run() -> void:
 		_finish()
 		return
 	var solver: RefCounted = script.new()
-	for method in ["solve_leg","contact_offset","reset","apply_leg"]:
+	for method in ["solve_leg","contact_offset","reset","apply_leg","smooth_rotation_correction"]:
 		_check(solver.has_method(method),"Missing foot lock method: "+method)
 	if not failures.is_empty():
 		_finish()
@@ -81,6 +81,27 @@ func _run() -> void:
 	offset=solver.call("contact_offset",0,toe+Vector3(0.8,0,0),0.004,0.0,true)
 	_check(offset.is_zero_approx(),"Landing does not retain previous anchor")
 	solver.call("reset")
+	# Bound correction changes relative to the fresh animation pose, not
+	# the previous final pose. This preserves natural authored animation.
+	var previous := Quaternion.IDENTITY
+	var desired := Quaternion(Vector3.RIGHT,0.6)
+	var step := 1.0/60.0
+	for tick in range(12):
+		var next: Quaternion = solver.call("smooth_rotation_correction",previous,desired,step)
+		_check(next.is_normalized(),"Correction quaternion stays normalized")
+		_check(previous.angle_to(next)<=0.0801,"Correction onset bounded per tick")
+		_check(next.angle_to(desired)<=previous.angle_to(desired)+0.0001,"Correction converges")
+		previous=next
+	_check(previous.angle_to(desired)<0.0001,"Correction reaches target")
+	for tick in range(12):
+		var next: Quaternion = solver.call("smooth_rotation_correction",previous,Quaternion.IDENTITY,step)
+		_check(previous.angle_to(next)<=0.0801,"Correction release bounded per tick")
+		previous=next
+	_check(previous.angle_to(Quaternion.IDENTITY)<0.0001,"Correction fully releases")
+	var same: Quaternion = solver.call("smooth_rotation_correction",desired,-desired,step)
+	_check(same.angle_to(desired)<0.0001,"Opposite quaternion sign does not spin")
+	same=solver.call("smooth_rotation_correction",desired,Quaternion.IDENTITY,0.0)
+	_check(same.angle_to(desired)<0.0001,"Zero delta cannot change correction")
 	# Actual Skeleton3D integration: apply rotations, preserve physical actor
 	# transform and segment lengths even with a scaled/rotated rig.
 	var rig := Skeleton3D.new()
