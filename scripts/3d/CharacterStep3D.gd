@@ -17,24 +17,30 @@ static func _has_walkable_contact(actor: CharacterBody3D, collision: KinematicCo
 ## normal even though the actual surface immediately beyond that contact
 ## is horizontal. Verify that same collider at a tiny forward offset.
 ## Never use a distant ray as a substitute for the capsule sweep.
-static func _edge_support_height(actor: CharacterBody3D, collision: KinematicCollision3D, direction: Vector3) -> float:
+static func _edge_contact_height(actor: CharacterBody3D, collision: KinematicCollision3D, i: int, direction: Vector3) -> float:
 	var minimum_dot := cos(actor.floor_max_angle)
+	var n := collision.get_normal(i)
+	if n.y<=0.20 or n.y>=minimum_dot or n.dot(direction)>=-0.1:
+		return INF
+	var point := collision.get_position(i)
+	if not point.is_finite():
+		return INF
+	var witness := point+direction*.015
+	var query := PhysicsRayQueryParameters3D.create(witness+Vector3.UP*.04,witness-Vector3.UP*.025,actor.collision_mask,[actor.get_rid()])
+	var hit := actor.get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty() or hit["rid"]!=collision.get_collider_rid(i) or not hit["collider"] is StaticBody3D:
+		return INF
+	var normal: Vector3 = hit["normal"]
+	var at: Vector3 = hit["position"]
+	if normal.is_finite() and at.is_finite() and normal.y>=minimum_dot and absf(at.y-point.y)<=.012:
+		return at.y
+	return INF
+
+static func _edge_support_height(actor: CharacterBody3D, collision: KinematicCollision3D, direction: Vector3) -> float:
 	for i in range(collision.get_collision_count()):
-		var n := collision.get_normal(i)
-		if n.y<=0.20 or n.y>=minimum_dot or n.dot(direction)>=-0.1:
-			continue
-		var point := collision.get_position(i)
-		if not point.is_finite():
-			continue
-		var witness := point+direction*.015
-		var query := PhysicsRayQueryParameters3D.create(witness+Vector3.UP*.04,witness-Vector3.UP*.025,actor.collision_mask,[actor.get_rid()])
-		var hit := actor.get_world_3d().direct_space_state.intersect_ray(query)
-		if hit.is_empty() or hit["rid"]!=collision.get_collider_rid(i) or not hit["collider"] is StaticBody3D:
-			continue
-		var normal: Vector3 = hit["normal"]
-		var at: Vector3 = hit["position"]
-		if normal.is_finite() and at.is_finite() and normal.y>=minimum_dot and absf(at.y-point.y)<=.012:
-			return at.y
+		var height := _edge_contact_height(actor,collision,i,direction)
+		if is_finite(height):
+			return height
 	return INF
 
 ## Experimental incremental support-following route. Unlike the full-top
@@ -98,16 +104,33 @@ static func _has_static_level_top(actor: CharacterBody3D, landing: KinematicColl
 ## between distinct static collision surfaces (roof/bridge/ramp). Unlike
 ## ordinary continuous-slope travel, allow the bounded recovery sweep at
 ## that seam. Both support and landing remain actual capsule contacts.
-static func _has_static_surface_transition(actor: CharacterBody3D, support: KinematicCollision3D, landing: KinematicCollision3D) -> bool:
+static func _has_static_surface_transition(actor: CharacterBody3D, support: KinematicCollision3D, landing: KinematicCollision3D, direction: Vector3) -> bool:
 	var source_rids: Array[RID] = []
+	var source_edges: Array[RID] = []
 	var minimum_dot := cos(actor.floor_max_angle)
+	var immediate := support.get_travel().length()<=actor.safe_margin*2.0+.003
 	for i in range(support.get_collision_count()):
-		if support.get_collider(i) is StaticBody3D and support.get_normal(i).y>=minimum_dot:
-			source_rids.append(support.get_collider_rid(i))
-	if source_rids.is_empty():
+		if not support.get_collider(i) is StaticBody3D:
+			continue
+		var rid := support.get_collider_rid(i)
+		if support.get_normal(i).y>=minimum_dot:
+			source_rids.append(rid)
+		elif immediate and is_finite(_edge_contact_height(actor,support,i,direction)):
+			source_edges.append(rid)
+	if source_rids.is_empty() and source_edges.is_empty():
 		return false
 	for i in range(landing.get_collision_count()):
-		if landing.get_collider(i) is StaticBody3D and landing.get_normal(i).y>=minimum_dot and not source_rids.has(landing.get_collider_rid(i)):
+		if not landing.get_collider(i) is StaticBody3D:
+			continue
+		var rid := landing.get_collider_rid(i)
+		# A short acceleration-limited step can land on the rounded
+		# capsule's oblique contact with an inclined ramp lip. Require a
+		# nearby walkable witness on THAT collider; continue the same
+		# edge only while the source also has immediate verified contact.
+		# A continuous walkable face on the same RID remains native.
+		if source_rids.has(rid) and not source_edges.has(rid):
+			continue
+		if landing.get_normal(i).y>=minimum_dot or is_finite(_edge_contact_height(actor,landing,i,direction)):
 			return true
 	return false
 
@@ -139,7 +162,7 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
 		return false
 	if follow_contact and not _has_static_level_top(actor,landing,horizontal_motion.normalized()):
-		if not allow_surface_transition or not _has_static_surface_transition(actor,support,landing):
+		if not allow_surface_transition or not _has_static_surface_transition(actor,support,landing,horizontal_motion.normalized()):
 			return false
 	var walkable_landing := _has_walkable_contact(actor,landing)
 	var edge_height := INF

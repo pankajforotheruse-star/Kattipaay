@@ -179,6 +179,46 @@ func _shared_slope_parity(angle: float,speed: float,direction: float) -> void:
 	_check(moved.x*direction>.5 and moved.y*direction>.15 and candidate["floor_ticks"]>=38,name+": actual supported ramp traversal")
 	results[name]={"steps":candidate["steps"],"floor_ticks":candidate["floor_ticks"],"max_position_error_m":max_position_error,"max_velocity_error_mps":max_velocity_error,"floor_mismatches":floor_mismatches,"displacement":[moved.x,moved.y,moved.z]}
 
+## Approach the SIDE of a tilted static top at a short acceleration-
+## limited stride. This reproduces the roof bridge/ramp edge topology
+## independently of the live village route, with no route replanning.
+func _shared_inclined_lip(direction: float) -> void:
+	await _setup()
+	var tilt := deg_to_rad(15.0)
+	var ramp := _box(Vector3(direction*1.65,-.04,0),Vector3(2.7,.45,3.0))
+	ramp.rotation.x=tilt
+	actor.position=Vector3(-direction*.45,.86,0)
+	await _settle()
+	var origin := actor.position
+	var adapter := Step.new()
+	var steps := 0
+	var max_budget := 0.0
+	var unsupported := 0
+	var blocked_run := 0
+	var max_blocked := 0
+	for tick in range(120):
+		var supported := adapter.motor_supported(actor)
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*3.6,0,0),supported,DT)
+		actor.velocity=Vector3(flat.x,-.1 if supported else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
+		var before := actor.position
+		var result: Dictionary=adapter.advance_contact(actor,DT,false,_allow_position)
+		var travel := actor.position-before
+		max_budget=maxf(max_budget,Vector2(travel.x,travel.z).length()-flat.length()*DT)
+		steps+=int(result["stepped"])
+		unsupported+=int(not result["supported"])
+		blocked_run=blocked_run+1 if travel.x*direction<.002 and actor.is_on_wall() else 0
+		max_blocked=maxi(max_blocked,blocked_run)
+		if result["stepped"]:
+			_check(Step.has_immediate_support(actor,Vector3(direction,0,0)),"Inclined lip accepted step has immediate witness")
+		await physics_frame
+		if actor.position.x*direction>1.3:
+			break
+	var moved := actor.position-origin
+	var name := "shared_inclined_lip_"+str(direction)
+	_check(steps>0 and moved.x*direction>1.2 and moved.y>.10,name+": climbs actual tilted lip without route reset")
+	_check(unsupported==0 and max_blocked<30 and max_budget<=.002,name+": supported motion within original budget")
+	results[name]={"steps":steps,"displacement":[moved.x,moved.y,moved.z],"unsupported_ticks":unsupported,"max_blocked_ticks":max_blocked,"max_budget_excess_m":max_budget}
+
 ## Real walking off a ledge must become airborne, not manufacture a step
 ## or bridge an unsupported gap. A lower catch floor bounds the fixture.
 func _gap() -> void:
@@ -489,6 +529,8 @@ func _run() -> void:
 	await _shared_slope_parity(20.0,5.0,1.0)
 	await _shared_slope_parity(20.0,5.0,-1.0)
 	await _shared_slope_parity(35.0,5.0,1.0)
+	await _shared_inclined_lip(1.0)
+	await _shared_inclined_lip(-1.0)
 	print("TERRAIN_CONTRACT_REPORT: ",JSON.stringify(results))
 	fixture.queue_free()
 	await physics_frame
