@@ -49,13 +49,21 @@ func _clear() -> void:
 		await physics_frame
 		fixture=null
 
-func _setup(name: String, ramp: bool, reverse: bool) -> bool:
+func _setup(name: String, ramp: bool, reverse: bool, mixed: bool = false) -> bool:
 	await _clear()
 	support.reset_temporal()
 	fixture=Node3D.new()
 	root.add_child(fixture)
 	var slope := tan(deg_to_rad(20.0))
-	if ramp:
+	if mixed:
+		# Continuous walkable surface: lower flat -> 2m ramp -> upper flat.
+		# Top faces meet exactly, with no fabricated ground under the ramp.
+		var tilt := deg_to_rad(20.0)
+		var n := Vector3(-sin(tilt),cos(tilt),0)
+		_box(Vector3(-2,-.2,0),Vector3(4,.4,4))
+		_box(Vector3(1,slope,0)-n*.20,Vector3(2.0/cos(tilt),.4,4),tilt)
+		_box(Vector3(4,2.0*slope-.2,0),Vector3(4,.4,4))
+	elif ramp:
 		var tilt := deg_to_rad(20.0)
 		var n := Vector3(-sin(tilt),cos(tilt),0)
 		_box(-n*.20,Vector3(9,.4,4),tilt)
@@ -77,6 +85,9 @@ func _setup(name: String, ramp: bool, reverse: bool) -> bool:
 	if not ramp:
 		x=1.2 if reverse else -.7
 	var ground := x*slope if ramp else (.18 if reverse else 0.0)
+	if mixed:
+		x=3.2 if reverse else -1.2
+		ground=2.0*slope if reverse else 0.0
 	actor.position=Vector3(x,ground+.86,0)
 	actor.rotation.y=-PI/2.0 if not reverse else PI/2.0
 	avatar=Avatar.new()
@@ -107,8 +118,8 @@ func _max_step(previous: Array[Quaternion], current: Array[Quaternion]) -> float
 		peak=maxf(peak,previous[i].angle_to(current[i]))
 	return peak
 
-func _phase(name: String,ramp: bool,reverse: bool) -> void:
-	if not await _setup(name,ramp,reverse):
+func _phase(name: String,ramp: bool,reverse: bool,mixed: bool = false) -> void:
+	if not await _setup(name,ramp,reverse,mixed):
 		return
 	var initial := actor.position
 	var direction := -1.0 if reverse else 1.0
@@ -131,7 +142,11 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 	var reasons: Dictionary = {}
 	var worst_transition: Dictionary = {}
 	var max_additive_step := 0.0
-	for tick in range(120):
+	var ticks := 220 if mixed else 120
+	var sections: Dictionary = {}
+	var seam_peak := 0.0
+	var seam_samples := 0
+	for tick in range(ticks):
 		var grounded := actor.is_on_floor()
 		var before := actor.position
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*1.65,0,0),grounded,DT)
@@ -143,6 +158,12 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		velocity.y=0.0
 		grounded=actor.is_on_floor()
 		grounded_ticks+=int(grounded)
+		var section := "lower" if actor.position.x<0.0 else ("upper" if actor.position.x>2.0 else "ramp")
+		if mixed:
+			var stats: Dictionary = sections.get(section,{"ticks":0,"grounded":0,"contacts":0,"accepted":0,"raw_error":0.0,"corrected_error":0.0})
+			stats["ticks"]+=1
+			stats["grounded"]+=int(grounded)
+			sections[section]=stats
 		if not avatar.driver.update_directional(DT,velocity,actor.rotation.y,grounded,false,false):
 			_check(false,name+": authored driver failed")
 			return
@@ -166,6 +187,9 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		var candidate_pose := _rotations()
 		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
 		var frame_peak := _max_step(previous_corrected,candidate_pose)
+		if mixed and minf(absf(actor.position.x),absf(actor.position.x-2.0))<=.35:
+			seam_samples+=1
+			seam_peak=maxf(seam_peak,frame_peak)
 		if previous_raw.size()==raw_pose.size() and previous_corrected.size()==candidate_pose.size():
 			for i in range(candidate_pose.size()):
 				var old_additive := (previous_raw[i].inverse()*previous_corrected[i]).normalized()
@@ -194,6 +218,12 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 			var corrected: float = item.get("corrected_clearance",raw)
 			raw_error+=absf(raw-Support.TARGET_CLEARANCE)
 			corrected_error+=absf(corrected-Support.TARGET_CLEARANCE)
+			if mixed:
+				var stats: Dictionary = sections[section]
+				stats["contacts"]+=1
+				stats["accepted"]+=int(item.get("accepted",false))
+				stats["raw_error"]+=absf(raw-Support.TARGET_CLEARANCE)
+				stats["corrected_error"]+=absf(corrected-Support.TARGET_CLEARANCE)
 			raw_penetration=maxf(raw_penetration,-raw)
 			corrected_penetration=maxf(corrected_penetration,-corrected)
 			if not item.get("accepted",false) and absf(float(item["vertical_offset"]))>.003:
@@ -207,10 +237,18 @@ func _phase(name: String,ramp: bool,reverse: bool) -> void:
 		await physics_frame
 	var moved := actor.position-initial
 	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
-	phases[name]={"ticks":120,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
+	phases[name]={"ticks":ticks,"sections":sections,"seam_peak_step_rad":seam_peak,"seam_samples":seam_samples,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak,"max_additive_step_rad":max_additive_step,"worst_transition":worst_transition}
 	_check(moved.x*direction>1.0,name+": physical route traversed")
 	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
-	_check(grounded_ticks>=90,name+": grounded coverage")
+	_check(grounded_ticks>=(165 if mixed else 90),name+": grounded coverage")
+	if mixed:
+		_check(moved.x*direction>4.4 and absf(absf(moved.y)-2.0*tan(deg_to_rad(20.0)))<.05,name+": crosses both seams and reaches opposite plateau")
+		_check(sections.size()==3 and seam_samples>=20,name+": visits both flats and ramp continuously")
+		for key in ["lower","ramp","upper"]:
+			var stats: Dictionary = sections.get(key,{})
+			_check(int(stats.get("ticks",0))>=15 and int(stats.get("grounded",0))>=int(stats.get("ticks",0))*.85,name+": grounded section "+key)
+			_check(int(stats.get("contacts",0))>=10,name+": weighted contact coverage "+key)
+		_check(seam_peak<=raw_peak+.15,name+": seam continuity within original limit")
 	_check(contact_count>=20 and accepted>=5,name+": real weighted correction coverage")
 	_check(improvement>=.10,name+": at least 10% same-sample clearance improvement")
 	_check(corrected_penetration<=raw_penetration+.001,name+": no new penetration")
@@ -221,6 +259,8 @@ func _run() -> void:
 	await _phase("downhill_20deg",true,true)
 	await _phase("step_up_18cm",false,false)
 	await _phase("step_down_18cm",false,true)
+	await _phase("mixed_up_flat_ramp_flat",true,false,true)
+	await _phase("mixed_down_flat_ramp_flat",true,true,true)
 	await _clear()
 	var report := {"profile":"temporal_additive_weighted_skin_candidate" if temporal else "same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"status":"pass" if failures.is_empty() else "rejected"}
 	var file := FileAccess.open(OS.get_environment("TERRAIN_STUDY_OUT"),FileAccess.WRITE)
