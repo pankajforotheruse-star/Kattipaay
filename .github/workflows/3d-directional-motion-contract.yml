@@ -6,6 +6,10 @@ on:
       - '.github/workflows/3d-directional-motion-contract.yml'
       - 'scripts/3d/NativeLocomotion3D.gd'
       - 'tools/asset_pipeline/animations/directional_motion_contract.gd.txt'
+      - 'tools/asset_pipeline/animations/locomotion_lab.gd.txt'
+      - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/VillageLocomotion3D.gd'
+      - 'scripts/3d/VillageShoulderCamera3D.gd'
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +31,11 @@ jobs:
           chmod +x "$godot"
           p="$RUNNER_TEMP/native-directional"
           printf '%s\n' 'config_version=5' '[application]' 'config/name="Native directional contract"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
-          cp scripts/3d/NativeLocomotion3D.gd "$p/"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$p/"
+          cp tools/asset_pipeline/animations/locomotion_lab.gd.txt "$p/locomotion_lab.gd"
+          timeout 45s "$godot" --headless --path "$p" --check-only --script res://locomotion_lab.gd 2>&1 | tee "$p/lab-parse.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:' "$p/lab-parse.log"
+          echo "NATIVE_LAB_PARSE: PASS"
           cp tools/asset_pipeline/animations/directional_motion_contract.gd.txt "$p/contract.gd"
           timeout 45s "$godot" --headless --path "$p" --script res://contract.gd 2>&1 | tee "$p/contract.log"
           grep -Fq 'NATIVE_DIRECTIONAL_CONTRACT: PASS' "$p/contract.log"
@@ -36,6 +44,8 @@ jobs:
         if: always()
         with:
           name: directional-motion-contract
-          path: ${{ runner.temp }}/native-directional/contract.log
+          path: |
+            ${{ runner.temp }}/native-directional/contract.log
+            ${{ runner.temp }}/native-directional/lab-parse.log
           if-no-files-found: warn
           retention-days: 14
