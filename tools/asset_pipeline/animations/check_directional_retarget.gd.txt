@@ -54,16 +54,19 @@ func _run() -> void:
 	_require(rest_height>0.00001,"Degenerate torso rest height")
 	var player := players[0] as AnimationPlayer
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	var expected := EXPECTED.duplicate()
+	if OS.get_environment("DIRECTIONAL_EIGHT_WAY")=="1":
+		expected.append_array(["walk_forward_left","walk_forward_right","walk_backward_left","walk_backward_right"])
 	var clips := {}
 	for name in player.get_animation_list():
 		var key := String(name).get_file().to_lower().trim_prefix("cg_")
-		if key in EXPECTED:
+		if key in expected:
 			_require(not clips.has(key),"Duplicate directional clip: "+key)
 			clips[key] = name
-	_require(clips.size()==EXPECTED.size(),"Incomplete directional clip set")
+	_require(clips.size()==expected.size(),"Incomplete directional clip set")
 	var report := {}
 	var checks := 0
-	for key in EXPECTED:
+	for key in expected:
 		if not clips.has(key):
 			continue
 		var animation := player.get_animation(clips[key])

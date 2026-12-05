@@ -148,6 +148,7 @@ func _run() -> void:
 			_direction_tick(driver,Vector3(-1,0,1),0.0)
 		_check(driver.state=="backward_left","Expanded diagonal resumes after landing")
 		_check(driver.install_directional(full) and driver.clips.size()==11,"Reinstall restores four-direction profile")
+		_check(driver.get("lateral_walk_profile")==false,"Expanded calibration cannot leak into original library")
 		_check(_direction_tick(driver,Vector3(1,0,-1),0.0) and driver.state in ["walk","strafe_right"],"Four-direction selection remains available")
 	_finish()
 

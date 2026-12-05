@@ -430,15 +430,15 @@ func _directional_review(output: String, capture: bool) -> Dictionary:
 	print("DIRECTIONAL_REVIEW: ",JSON.stringify(report))
 	return report
 
-## Isolated full-character route for the optional eleven-clip profile.
-## The camera heading and body facing stay independent of travel. Eight
-## requested directions exercise four authored clips and diagonal hysteresis;
-## this is not a claim of phase-synchronized diagonal animation.
+## Identical physical route for both the original eleven-clip and expanded
+## fifteen-clip profiles. Discrete gait crossfades are not a continuous blend space.
 func _camera_relative_review(output: String, capture: bool) -> Dictionary:
-	if not driver.install_directional(driver.player):
+	var eight_way := OS.get_environment("MOTION_DIRECTION_PROFILE")=="eight_way"
+	var installed := driver.install_eight_way(driver.player) if eight_way else driver.install_directional(driver.player)
+	if not installed:
 		failures.append("Combined directional library rejected")
 		return {}
-	driver.lateral_walk_profile = OS.get_environment("MOTION_LATERAL_PROFILE")=="authored_walk_v1"
+	driver.lateral_walk_profile = eight_way or OS.get_environment("MOTION_LATERAL_PROFILE")=="authored_walk_v1"
 	var lock_profile := OS.get_environment("MOTION_FOOT_LOCK_PROFILE")
 	var smooth_backward := lock_profile=="backward_smooth_v2"
 	var lock_enabled := lock_profile=="bounded_v1" or smooth_backward
@@ -466,6 +466,11 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	var names := ["forward","backward","right","left","forward_right","back_left","forward_left","back_right","stop"]
 	var allowed := [["walk"],["backward"],["strafe_right"],["strafe_left"],["walk","strafe_right"],
 		["backward","strafe_left"],["walk","strafe_left"],["backward","strafe_right"],["idle"]]
+	if eight_way:
+		allowed[4]=["forward_right"]
+		allowed[5]=["backward_left"]
+		allowed[6]=["forward_left"]
+		allowed[7]=["backward_right"]
 	var phases: Array[Dictionary] = []
 	for heading in [0.0,PI*0.5]:
 		for i in range(directions.size()):
@@ -724,7 +729,10 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	for mode in ["walk","backward","strafe_left","strafe_right","idle"]:
 		_require(int(states.get(mode,0))>0,"Camera-relative state missing: "+mode)
 	_require(not lock_enabled or (total_attempts>0 and total_accepted>0 and total_attempts==total_accepted+total_rejected),"Foot-lock experiment not exercised")
-	var report := {"profile":"four_authored_directions_with_hysteresis","lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
+	if eight_way:
+		for mode in ["forward_left","forward_right","backward_left","backward_right"]:
+			_require(int(states.get(mode,0))>0,"Expanded directional state missing: "+mode)
+	var report := {"profile":"eight_authored_directions_with_hysteresis" if eight_way else "four_authored_directions_with_hysteresis","eight_way_enabled":eight_way,"lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
 		"lock_attempts":total_attempts,"lock_accepted":total_accepted,"lock_rejected":total_rejected,"ticks":count,"bone_checks":samples,
 		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
 	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(report))
@@ -782,7 +790,7 @@ func _run() -> void:
 	if shoulder_review and failures.is_empty():
 		directional = await _directional_review(output,capture)
 	var camera_relative: Dictionary = {}
-	if OS.get_environment("MOTION_DIRECTION_PROFILE")=="camera_relative" and failures.is_empty():
+	if OS.get_environment("MOTION_DIRECTION_PROFILE") in ["camera_relative","eight_way"] and failures.is_empty():
 		camera_relative=await _camera_relative_review(output,capture)
 	var report := {"camera_relative_review":camera_relative,"directional_review":directional,"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "walk_calibration_v3":driver.walk_calibration_v3, "walk_contact_samples":walk_contact_samples, "walk_slip_mean_mps":walk_slip_sum/maxi(1,walk_contact_samples), "walk_signed_slip_mean_mps":walk_signed_slip_sum/maxi(1,walk_contact_samples), "walk_slip_max_mps":walk_slip_max, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)

@@ -13,11 +13,11 @@ from retarget_math import resolve_bones, body_frame, select_clip_name
 args=sys.argv[sys.argv.index("--")+1:]
 out=pathlib.Path(args[0]).resolve()
 profile=args[1] if len(args)>1 else "ual"
-if profile not in ("ual","kaykit","combined"): raise RuntimeError("Unknown render profile")
-if profile=="combined":
+if profile not in ("ual","kaykit","combined","diagonal"): raise RuntimeError("Unknown render profile")
+if profile in ("combined","diagonal"):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.render.fps=30
-    if bpy.ops.import_scene.gltf(filepath=str(out/"combined-candidate.glb"))!={"FINISHED"}:
+    if bpy.ops.import_scene.gltf(filepath=str(out/("diagonal-walk-candidate.glb" if profile=="diagonal" else "combined-candidate.glb")))!={"FINISHED"}:
         raise RuntimeError("Combined GLB import failed")
 else:
     bpy.ops.wm.open_mainfile(filepath=str(out/"retarget-candidate.blend"),load_ui=False)
@@ -76,7 +76,7 @@ scene.render.film_transparent=False
 tracks={t.name:t for t in rig.animation_data.nla_tracks}
 rig.animation_data.action=None
 actions=list(bpy.data.actions)
-if profile=="combined":
+if profile in ("combined","diagonal"):
     rig.animation_data_clear()
     rig.animation_data_create()
 poses=(("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
@@ -84,9 +84,11 @@ poses=(("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
        ("Crouch_Fwd_Loop",.25),("Jump_Start",.75),("Jump_Loop",.5),("Jump_Land",.3))
 if profile in ("kaykit","combined"):
     poses=tuple((name,fraction) for name in ("Walking_Backwards","Running_Strafe_Left","Running_Strafe_Right") for fraction in (.25,.75))
+if profile=="diagonal":
+    poses=tuple((name,fraction) for name in ("Walk_Forward_Left","Walk_Forward_Right","Walk_Backward_Left","Walk_Backward_Right") for fraction in (.25,.75))
 for clip,fraction in poses:
     name="CG_"+clip
-    if profile=="combined":
+    if profile in ("combined","diagonal"):
         exact=select_clip_name([a.name for a in actions],name)
         action=next(a for a in actions if a.name==exact)
         rig.animation_data.action=action

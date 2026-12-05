@@ -87,6 +87,8 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 	player.stop()
 	clips = found
 	directional_enabled = enable_directional
+	if eight_way_enabled and not enable_diagonal:
+		lateral_walk_profile = false
 	eight_way_enabled = enable_diagonal
 	if enable_diagonal:
 		lateral_walk_profile = true

@@ -241,6 +241,13 @@ jobs:
           "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/author_diagonal_gait.py -- "$ASSET_PROBE_DIR/lateral-walk/lateral-walk-candidate.glb" "$out" 2>&1 | tee "$out/authoring.log"
           grep -Fq 'DIAGONAL_WALK_AUTHORING: PASS (offline candidate)' "$out/authoring.log"
           test -s "$out/diagonal-walk-profile.json"
+          DIRECTIONAL_EIGHT_WAY=1 DIRECTIONAL_ARM_MASK=1 UAL_GLB="$out/diagonal-walk-candidate.glb" UAL_REPORT="$out/godot-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_directional_retarget.gd 2>&1 | tee "$out/godot.log"
+          grep -Fq 'DIRECTIONAL_RETARGET: PASS clips=7' "$out/godot.log"
+          UAL_GLB="$out/diagonal-walk-candidate.glb" UAL_REPORT="$out/core-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_retarget.gd 2>&1 | tee "$out/core.log"
+          grep -Fq 'UAL_GODOT: PASS' "$out/core.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$out" diagonal 2>&1 | tee "$out/render.log"
+          grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 8 poses' "$out/render.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/"*.log; then exit 1; fi
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
@@ -438,15 +445,15 @@ jobs:
               raise SystemExit('Foot-lock candidate rejected: '+ '; '.join(errors))
           print('FOOT_LOCK_QUALITY: PASS')
           PY
-      - name: A/B qualify authored lateral gait through actual camera-relative input
+      - name: A/B qualify authored eight-direction gait through actual camera-relative input
         shell: bash
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
-          out="$ASSET_PROBE_DIR/lateral-walk-lab"
+          out="$ASSET_PROBE_DIR/eight-way-lab"
           mkdir -p "$out"
-          UAL_GLB="$ASSET_PROBE_DIR/lateral-walk/lateral-walk-candidate.glb" MOTION_DIRECTION_PROFILE=camera_relative MOTION_LATERAL_PROFILE=authored_walk_v1 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
+          UAL_GLB="$ASSET_PROBE_DIR/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
           grep -Fq 'NATIVE_LAB: PASS' "$out/lab.log"
           grep -Fq 'CAMERA_RELATIVE_REVIEW:' "$out/lab.log"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$out/lab.log"; then exit 1; fi
@@ -456,15 +463,16 @@ jobs:
           python3 - "$ASSET_PROBE_DIR" <<'PY'
           import json, math, pathlib, sys
           root=pathlib.Path(sys.argv[1])
-          before,after=[json.loads((root/p/'lab-report.json').read_text())['camera_relative_review'] for p in ('camera-relative-lab','lateral-walk-lab')]
+          before,after=[json.loads((root/p/'lab-report.json').read_text())['camera_relative_review'] for p in ('camera-relative-lab','eight-way-lab')]
           a,b=before['phases'],after['phases']
           errors=[]
           def check(ok,message):
               if not ok: errors.append(message)
-          check(not before['lateral_walk_profile'] and after['lateral_walk_profile'],'Wrong lateral A/B profiles')
+          check(not before['eight_way_enabled'] and after['eight_way_enabled'] and not before['lateral_walk_profile'] and after['lateral_walk_profile'],'Wrong eight-way A/B profiles')
           check(not before['foot_lock_enabled'] and not after['foot_lock_enabled'],'Isolate authored gait from foot locking')
           check(before['ticks']==after['ticks']==1890 and before['bone_checks']==after['bone_checks'],'Incomplete movement')
-          check(before['states']==after['states'],'State coverage changed')
+          check(sum(before['states'].values())==sum(after['states'].values())==1890,'State tick coverage changed')
+          check(set(after['states'])=={'idle','walk','backward','strafe_left','strafe_right','forward_left','forward_right','backward_left','backward_right'},'Incomplete expanded state coverage')
           check(abs(before['peak_speed']-after['peak_speed'])<.001,'Physical speed changed')
           check(set(a)==set(b),'Different phases')
           check(after['max_penetration_m']<.012,'Floor penetration')
@@ -480,14 +488,17 @@ jobs:
                   # coverage as well as less drift; do not compare a sparse subset.
                   check(y['near_floor_samples']>=max(20,x['near_floor_samples']),'Insufficient lateral contact: '+n)
                   check(y['mean_toe_drift_mps']<=.70*x['mean_toe_drift_mps'],'Lateral drift must improve >=30%: '+n)
+              elif n.startswith(('forward_left_yaw_','forward_right_yaw_','back_left_yaw_','back_right_yaw_')):
+                  check(y['near_floor_samples']>=max(20,x['near_floor_samples']),'Insufficient diagonal contact: '+n)
+                  check(y['mean_toe_drift_mps']<=.85*x['mean_toe_drift_mps'],'Diagonal drift must improve >=15%: '+n)
               elif x['near_floor_samples']>0:
                   check(y['mean_toe_drift_mps']<=1.10*x['mean_toe_drift_mps'],'Other gait regressed >10%: '+n)
               phases[n]={'baseline_samples':x['near_floor_samples'],'candidate_samples':y['near_floor_samples'],'baseline_mean_mps':x['mean_toe_drift_mps'],'candidate_mean_mps':y['mean_toe_drift_mps'],'baseline_pose_step_rad':x['max_local_bone_step_rad'],'candidate_pose_step_rad':y['max_local_bone_step_rad']}
           report={'status':'pass' if not errors else 'rejected','phases':phases,'failures':errors}
-          (root/'lateral-walk-comparison.json').write_text(json.dumps(report,indent=2))
-          print('LATERAL_WALK_COMPARISON',json.dumps(report))
-          if errors: raise SystemExit('Authored lateral candidate rejected: '+ '; '.join(errors))
-          print('LATERAL_WALK_QUALITY: PASS')
+          (root/'eight-way-comparison.json').write_text(json.dumps(report,indent=2))
+          print('EIGHT_WAY_COMPARISON',json.dumps(report))
+          if errors: raise SystemExit('Authored eight-way candidate rejected: '+ '; '.join(errors))
+          print('EIGHT_WAY_QUALITY: PASS')
           PY
       - name: Preserve qualification evidence
         if: always()
