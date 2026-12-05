@@ -8,13 +8,19 @@ import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
-from retarget_math import resolve_bones, body_frame
+from retarget_math import resolve_bones, body_frame, select_clip_name
 
 args=sys.argv[sys.argv.index("--")+1:]
 out=pathlib.Path(args[0]).resolve()
 profile=args[1] if len(args)>1 else "ual"
-if profile not in ("ual","kaykit"): raise RuntimeError("Unknown render profile")
-bpy.ops.wm.open_mainfile(filepath=str(out/"retarget-candidate.blend"),load_ui=False)
+if profile not in ("ual","kaykit","combined"): raise RuntimeError("Unknown render profile")
+if profile=="combined":
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.fps=30
+    if bpy.ops.import_scene.gltf(filepath=str(out/"combined-candidate.glb"))!={"FINISHED"}:
+        raise RuntimeError("Combined GLB import failed")
+else:
+    bpy.ops.wm.open_mainfile(filepath=str(out/"retarget-candidate.blend"),load_ui=False)
 scene=bpy.context.scene
 rigs=[obj for obj in scene.objects if obj.type=="ARMATURE"]
 if len(rigs)!=1: raise RuntimeError("Expected one candidate rig")
@@ -69,17 +75,31 @@ scene.render.image_settings.quality=80
 scene.render.film_transparent=False
 tracks={t.name:t for t in rig.animation_data.nla_tracks}
 rig.animation_data.action=None
+actions=list(bpy.data.actions)
+if profile=="combined":
+    rig.animation_data_clear()
+    rig.animation_data_create()
 poses=(("Idle_Loop",.25),("Walk_Loop",.25),("Walk_Loop",.75),
        ("Jog_Fwd_Loop",.25),("Crouch_Idle_Loop",.5),
        ("Crouch_Fwd_Loop",.25),("Jump_Start",.75),("Jump_Loop",.5),("Jump_Land",.3))
-if profile=="kaykit":
+if profile in ("kaykit","combined"):
     poses=tuple((name,fraction) for name in ("Walking_Backwards","Running_Strafe_Left","Running_Strafe_Right") for fraction in (.25,.75))
 for clip,fraction in poses:
     name="CG_"+clip
-    if name not in tracks: raise RuntimeError("Missing review clip "+name)
-    for t in tracks.values(): t.mute=t.name!=name
-    strip=tracks[name].strips[0]
-    time=strip.frame_start+(strip.frame_end-strip.frame_start)*fraction
+    if profile=="combined":
+        exact=select_clip_name([a.name for a in actions],name)
+        action=next(a for a in actions if a.name==exact)
+        rig.animation_data.action=action
+        if len(action.slots)!=1:
+            raise RuntimeError("Expected one action slot: "+exact)
+        rig.animation_data.action_slot=action.slots[0]
+        start,end=map(float,action.frame_range)
+        time=start+(end-start)*fraction
+    else:
+        if name not in tracks: raise RuntimeError("Missing review clip "+name)
+        for t in tracks.values(): t.mute=t.name!=name
+        strip=tracks[name].strips[0]
+        time=strip.frame_start+(strip.frame_end-strip.frame_start)*fraction
     scene.frame_set(math.floor(time),subframe=time-math.floor(time))
     bpy.context.view_layer.update()
     path=out/f"review-{clip}-{int(fraction*100):02d}.jpg"

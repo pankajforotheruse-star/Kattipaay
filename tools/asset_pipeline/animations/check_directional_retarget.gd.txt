@@ -10,6 +10,13 @@ func _require(ok: bool, message: String) -> void:
 	if not ok:
 		failures.append(message)
 
+func _bone(rig: Skeleton3D, key: String) -> int:
+	for i in range(rig.get_bone_count()):
+		var name := String(rig.get_bone_name(i)).to_lower().replace("mixamorig","").replace(":","").replace("_","")
+		if name==key:
+			return i
+	return -1
+
 func _run() -> void:
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
@@ -33,6 +40,18 @@ func _run() -> void:
 		quit(1)
 		return
 	var rig := rigs[0] as Skeleton3D
+	var arm_masked := OS.get_environment("DIRECTIONAL_ARM_MASK")=="1"
+	var hips := _bone(rig,"hips")
+	var head := _bone(rig,"head")
+	var arms: Array[int] = [_bone(rig,"leftarm"),_bone(rig,"leftforearm"),_bone(rig,"rightarm"),_bone(rig,"rightforearm")]
+	if hips<0 or head<0 or arms.has(-1):
+		push_error("DIRECTIONAL_RETARGET: missing body landmarks")
+		model.queue_free()
+		await process_frame
+		quit(1)
+		return
+	var rest_height := rig.get_bone_global_rest(hips).origin.distance_to(rig.get_bone_global_rest(head).origin)
+	_require(rest_height>0.00001,"Degenerate torso rest height")
 	var player := players[0] as AnimationPlayer
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	var clips := {}
@@ -58,10 +77,16 @@ func _run() -> void:
 		var moved := {}
 		var seam := 0.0
 		var position_seam := 0.0
+		var arm_down_min := 1.0
 		for sample in range(31):
 			player.seek(animation.length*float(sample)/30.0,true)
 			player.advance(0.0)
 			rig.force_update_all_bone_transforms()
+			var up := (rig.get_bone_global_pose(head).origin-rig.get_bone_global_pose(hips).origin).normalized()
+			for side in range(2):
+				var upper := (rig.get_bone_global_pose(arms[side*2+1]).origin-rig.get_bone_global_pose(arms[side*2]).origin).normalized()
+				_require(up.length()>0.99 and upper.length()>0.99,"Degenerate body landmark")
+				arm_down_min=minf(arm_down_min,-up.dot(upper))
 			for i in range(rig.get_bone_count()):
 				var q := rig.get_bone_pose_rotation(i)
 				var pose := rig.get_bone_global_pose(i)
@@ -83,7 +108,10 @@ func _run() -> void:
 				break
 		_require(moved.size()>=8,"Directional clip lacks skeletal motion: "+key)
 		_require(seam<=0.06,"Rotation seam exceeds tolerance: "+key)
-		report[key]={"duration_s":animation.length,"moving_bones":moved.size(),"rotation_seam_rad":seam,"rig_space_position_seam":position_seam}
+		_require(position_seam/maxf(rest_height,0.00001)<=0.005,"Position seam exceeds 0.5% torso height: "+key)
+		if arm_masked:
+			_require(arm_down_min>=0.60,"Upper-arm pose too spread: "+key)
+		report[key]={"duration_s":animation.length,"moving_bones":moved.size(),"rotation_seam_rad":seam,"rig_space_position_seam":position_seam,"arm_down_min":arm_down_min,"arm_masked":arm_masked}
 		player.stop()
 		if not failures.is_empty():
 			break

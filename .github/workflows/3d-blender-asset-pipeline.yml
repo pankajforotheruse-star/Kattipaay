@@ -188,6 +188,23 @@ jobs:
           "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$out" kaykit 2>&1 | tee "$out/render.log"
           grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
           printf '%s\n' 'KayKit Character Animations Free 1.1 — Kay Lousberg, CC0' 'Source and license: https://kaylousberg.itch.io/kaykit-character-animations' 'Candidate retarget only; target wardrobe licensing remains in repository THIRD_PARTY_NOTICES.md.' > "$out/LICENSE-NOTICES.md"
+      - name: Compose isolated 11-clip candidate with controlled human arm pose
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/asset_pipeline/animations -p 'test_compose_directional_library.py' -v
+          out="$ASSET_PROBE_DIR/directional-combined"
+          mkdir -p "$out"
+          python3 tools/asset_pipeline/animations/compose_directional_library.py "$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" "$ASSET_PROBE_DIR/directional-retarget/retarget-candidate.glb" "$out" | tee "$out/composition.log"
+          grep -Fq 'DIRECTIONAL_COMPOSITION: PASS' "$out/composition.log"
+          DIRECTIONAL_ARM_MASK=1 UAL_GLB="$out/combined-candidate.glb" UAL_REPORT="$out/godot-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_directional_retarget.gd 2>&1 | tee "$out/godot.log"
+          grep -Fq 'DIRECTIONAL_RETARGET: PASS clips=3' "$out/godot.log"
+          UAL_GLB="$out/combined-candidate.glb" UAL_REPORT="$out/core-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_retarget.gd 2>&1 | tee "$out/core.log"
+          grep -Fq 'UAL_GODOT: PASS' "$out/core.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$out" combined 2>&1 | tee "$out/render.log"
+          grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
+          test "$(find "$out" -maxdepth 1 -name 'review-*.jpg' -size +0c | wc -l)" -eq 6
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/"*.log; then exit 1; fi
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
