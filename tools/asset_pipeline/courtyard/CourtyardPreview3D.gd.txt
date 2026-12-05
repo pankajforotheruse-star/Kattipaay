@@ -19,6 +19,9 @@ var direction_settled: Dictionary = {}
 var direction_grounded_ticks := 0
 var direction_jump_ticks := 0
 var direction_peak_pose := 0.0
+var direction_peak_event: Dictionary = {}
+var direction_prior_state := ""
+var direction_pose_peaks: Dictionary = {}
 var direction_previous_pose: Array[Quaternion] = []
 var direction_penetration := 0.0
 var direction_phase_origin := Vector3.ZERO
@@ -383,17 +386,25 @@ func _directional_qa(speed: float, jumped: bool) -> void:
 			_fail("Directional courtyard invalid bone")
 			return
 		if direction_previous_pose.size()==avatar.skeleton.get_bone_count():
-			direction_peak_pose=maxf(direction_peak_pose,direction_previous_pose[i].angle_to(q))
+			var angle := direction_previous_pose[i].angle_to(q)
+			if angle>float(direction_pose_peaks.get(state,0.0)):
+				direction_pose_peaks[state]=angle
+			if angle>direction_peak_pose:
+				direction_peak_pose=angle
+				direction_peak_event={"tick":tick,"bone":String(avatar.skeleton.get_bone_name(i)),"prior_state":direction_prior_state,"state":state,
+					"step_rad":angle,"clip_s":avatar.driver.player.current_animation_position,"state_elapsed_s":avatar.driver.elapsed,
+					"rate":avatar.driver.rate,"speed_mps":speed,"grounded":actor.is_on_floor(),"snapshot_elapsed_s":avatar.driver.snapshot_elapsed}
 		current_pose.append(q)
 		checks+=1
 	direction_previous_pose=current_pose
+	direction_prior_state=state
 	if tick%5==0 and DisplayServer.get_name()!="headless":
 		_capture(tick/5-1)
 	if tick!=720:
 		return
 	var report := {"profile":"eight_way_snapshot_backward_contact","ticks":tick,"bone_checks":checks,"states":direction_states,
 		"settled":direction_settled,"displacements_m":direction_displacements,"peak_speed_mps":peak_speed,"wall_block":reached_wall,
-		"jump_count":direction_jump_ticks,"grounded_ticks":direction_grounded_ticks,"max_pose_step_rad":direction_peak_pose,"max_sole_penetration_m":direction_penetration,
+		"jump_count":direction_jump_ticks,"grounded_ticks":direction_grounded_ticks,"max_pose_step_rad":direction_peak_pose,"peak_pose_event":direction_peak_event,"pose_peaks_by_state":direction_pose_peaks,"max_sole_penetration_m":direction_penetration,
 		"lock_attempts":avatar.lock_attempts,"lock_accepted":avatar.lock_accepted,"lock_rejected":avatar.lock_rejected,
 		"framing":framing_counts,"settled_aim_checks":settled_aim_checks,"settled_aim_framed":settled_aim_framed}
 	var file := FileAccess.open(evidence.path_join("directional-courtyard-report.json"),FileAccess.WRITE)
