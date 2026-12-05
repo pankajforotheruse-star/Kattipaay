@@ -284,6 +284,119 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 	_check(engine_airborne_ticks==0,name+": native floor state remains grounded")
 	_check(unsupported_step_ticks==0,name+": no unsupported accepted sweep")
 
+## Shared candidate is exercised separately from the already-qualified
+## incremental fixtures. These routes use real collision and the same
+## transaction API proposed for both controllers, not a mock floor flag.
+func _allow_position(_position: Vector3) -> bool:
+	return true
+
+func _shared_motor_route(label: String,direction: float,speed: float,height: float) -> void:
+	await _setup()
+	_box(Vector3(direction*2.155,height*.5,0),Vector3(3.69,height,4))
+	actor.position=Vector3(-direction*.7,.86,0)
+	await _settle()
+	var adapter := Step.new()
+	var motor := Motor.new()
+	var origin := actor.position
+	var steps := 0
+	var max_y := origin.y
+	var max_drop := 0.0
+	var max_budget := 0.0
+	var unsupported := 0
+	var native_air := 0
+	var blocked := 0
+	var jump_count := 0
+	var airborne := 0
+	var peak_jump_y := -INF
+	var reversed := false
+	var stop_position := Vector3.ZERO
+	var stage := "ascend"
+	var stage_tick := 0
+	var boundary := .01
+	for tick in range(360):
+		var before := actor.global_transform
+		var grounded := adapter.motor_supported(actor)
+		var wish := Vector3(direction*speed,0,0) if stage in ["ascend","blocked"] else (Vector3(-direction*1.65,0,0) if stage=="reverse" else Vector3.ZERO)
+		var flat := Motor.horizontal_velocity(actor.velocity,wish,grounded,DT)
+		var jumped := motor.take_jump(stage=="jump" and stage_tick<6,grounded)
+		jump_count+=int(jumped)
+		actor.velocity=Vector3(flat.x,Motor.JUMP_SPEED if jumped else (-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT),flat.z)
+		var permission: Callable = _allow_position
+		if stage=="blocked":
+			permission=func(p: Vector3) -> bool: return p.x*direction<=boundary
+		var result: Dictionary = adapter.advance_contact(actor,DT,jumped,permission)
+		_check(result["displacement"].is_equal_approx(actor.position-before.origin),label+": exact committed displacement")
+		_check(not jumped or not result["stepped"],label+": explicit jump never steps")
+		if stage=="blocked":
+			if not result["accepted"]:
+				blocked+=1
+				_check(actor.global_transform.is_equal_approx(before) and actor.velocity==Vector3.ZERO and not result["stepped"],label+": boundary rollback is atomic")
+				stage="ascend"
+				stage_tick=-1
+		elif stage=="ascend":
+			steps+=int(result["stepped"])
+			if result["stepped"]:
+				_check(Step.has_immediate_support(actor,Vector3(direction,0,0)),label+": shared accepted step has actual support")
+			unsupported+=int(not result["supported"])
+			native_air+=int(not result["native_floor"])
+			max_y=maxf(max_y,actor.position.y)
+			max_drop=maxf(max_drop,max_y-actor.position.y)
+			max_budget=maxf(max_budget,Vector2(actor.position.x-before.origin.x,actor.position.z-before.origin.z).length()-flat.length()*DT)
+			if blocked==0 and actor.position.x*direction>-.08:
+				stage="blocked"
+				stage_tick=-1
+			elif blocked>0 and actor.position.x*direction>1.3:
+				stage="stop"
+				stage_tick=-1
+		elif stage=="stop":
+			if stage_tick==25:
+				stop_position=actor.position
+			if stage_tick==40:
+				_check(actor.position.distance_to(stop_position)<.005 and adapter.motor_supported(actor),label+": stop settles on raised surface")
+				_check(absf(actor.position.y-origin.y-height)<.035,label+": correct raised height")
+				stage="reverse"
+				stage_tick=-1
+		elif stage=="reverse":
+			if stage_tick>=10 and actor.position.x*direction<stop_position.x*direction-.10:
+				reversed=true
+				stage="jump"
+				stage_tick=-1
+		elif stage=="jump":
+			airborne+=int(not result["supported"])
+			peak_jump_y=maxf(peak_jump_y,actor.position.y)
+			if stage_tick>12 and result["supported"]:
+				break
+		stage_tick+=1
+		await physics_frame
+	_check(blocked>0,label+": real territory denial exercised")
+	_check(steps>0 and max_drop<=.008 and max_budget<=.002 and unsupported==0 and native_air==0,label+": shared ascent continuity and budget")
+	_check(reversed and jump_count==1 and airborne>0 and peak_jump_y>origin.y+height+.30,label+": reversal and genuine jump exercised")
+	results[label]={"accepted_steps":steps,"max_ascent_drop_m":max_drop,"max_budget_excess_m":max_budget,"unsupported_ticks":unsupported,"native_airborne_ticks":native_air,"territory_rejections":blocked,"reversed":reversed,"jumps":jump_count,"airborne_ticks":airborne,"peak_jump_y":peak_jump_y}
+
+func _shared_gap() -> void:
+	await _setup(false)
+	_box(Vector3(-1,-.2,0),Vector3(2,.4,3))
+	_box(Vector3(2,-.2,0),Vector3(1.5,.4,3))
+	_box(Vector3(0,-1.5,0),Vector3(8,.4,6))
+	actor.position=Vector3(-.6,.86,0)
+	await _settle()
+	var adapter := Step.new()
+	var first_air := -1
+	var stepped := 0
+	var lowest := actor.position.y
+	for tick in range(90):
+		var grounded := adapter.motor_supported(actor)
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(1.65,0,0),grounded,DT)
+		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
+		var result: Dictionary = adapter.advance_contact(actor,DT,false,_allow_position)
+		stepped+=int(result["stepped"])
+		if not result["supported"] and first_air<0:
+			first_air=tick
+		lowest=minf(lowest,actor.position.y)
+		await physics_frame
+	_check(first_air>=0 and first_air<60 and stepped==0 and lowest<.2,"Shared motor never fabricates a step across unsupported gap")
+	results["shared_gap"]={"first_air_tick":first_air,"steps":stepped,"min_y":lowest}
+
 func _run() -> void:
 	await _setup()
 	await _settle()
@@ -314,6 +427,9 @@ func _run() -> void:
 	await _stance_case("tight_clearance",1.715,true)
 	await _stance_case("open_clearance",2.3,true)
 	await _slope(60.0,"slope_60deg",false)
+	await _shared_motor_route("shared_human_walk",1.0,1.65,.18)
+	await _shared_motor_route("shared_cpu_reverse",-1.0,5.0,.28)
+	await _shared_gap()
 	print("TERRAIN_CONTRACT_REPORT: ",JSON.stringify(results))
 	fixture.queue_free()
 	await physics_frame
