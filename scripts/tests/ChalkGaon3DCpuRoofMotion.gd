@@ -42,15 +42,42 @@ func _run() -> void:
 		_check(route_ok, "CPU obtains real rooftop route from nearby ground")
 		if route_ok:
 			var max_height: float = game.cpu_body.global_position.y
+			var stationary_ticks := 0
+			var max_stationary_ticks := 0
+			var diagnostics := 0
 			for frame in range(1600):
+				var before: Vector3 = game.cpu_body.global_position
 				game._physics_process(1.0 / 60.0)
 				if candidate:
 					_check(not game.cpu_contact_result.is_empty(),"Live rooftop tick uses shared transaction")
 					_check(Territory3D.can_enter(2,game.cpu_body.global_position,"SEARCHING",2),"Rooftop candidate respects actual territory")
 				max_height = maxf(max_height, game.cpu_body.global_position.y)
+				if candidate:
+					var body: CharacterBody3D = game.cpu_body
+					stationary_ticks=stationary_ticks+1 if body.global_position.distance_to(before)<.005 and body.is_on_wall() else 0
+					max_stationary_ticks=maxi(max_stationary_ticks,stationary_ticks)
+					if stationary_ticks==30 and diagnostics<5 and game.cpu_route_index<game.cpu_path.size():
+						diagnostics+=1
+						var goal: Vector3 = game.cpu_path[game.cpu_route_index]
+						var direction := Vector3(goal.x-body.global_position.x,0,goal.z-body.global_position.z).normalized()
+						var motion := direction*game.cpu_speed/60.0
+						var source := KinematicCollision3D.new()
+						var obstruction := KinematicCollision3D.new()
+						var landing := KinematicCollision3D.new()
+						var transform := body.global_transform
+						body.test_move(transform,Vector3.DOWN*.04,source,body.safe_margin,false,4)
+						body.test_move(transform,motion,obstruction,body.safe_margin,false,4)
+						var raised := transform.translated(Vector3.UP*.32)
+						var up_blocked := body.test_move(transform,Vector3.UP*.32)
+						var forward_blocked := body.test_move(raised,motion)
+						body.test_move(raised.translated(motion),Vector3.DOWN*.36,landing,body.safe_margin,false,4)
+						print("ROOF_SEAM_DIAGNOSTIC: ",JSON.stringify({"frame":frame,"route_index":game.cpu_route_index,"position":str(body.global_position),"goal":str(goal),"source":_contacts(source),"obstruction":_contacts(obstruction),"landing":_contacts(landing),"landing_travel":str(landing.get_travel()),"up_blocked":up_blocked,"forward_blocked":forward_blocked}))
 				await physics_frame
 				if game.cpu_roof_visits >= 1 and game.cpu_roof_return_count >= 1:
 					break
+			if candidate:
+				print("CPU_ROOF_STATIONARY: max_ticks=",max_stationary_ticks)
+				_check(max_stationary_ticks<75,"Candidate cannot remain obstructed for 1.25s")
 			_check(max_height > 3.1, "Actual CPU body physically ascends rooftop")
 			_check(game.cpu_roof_visits >= 1, "CPU physically reaches rooftop anchor")
 			_check(game.cpu_roof_return_count >= 1, "CPU physically descends via ramp")
@@ -70,3 +97,10 @@ func _run() -> void:
 func _check(ok: bool, label: String) -> void:
 	if not ok:
 		faults.append(label)
+
+func _contacts(collision: KinematicCollision3D) -> Array:
+	var contacts: Array = []
+	for i in range(collision.get_collision_count()):
+		var collider := collision.get_collider(i) as Node
+		contacts.append({"name":str(collider.name) if is_instance_valid(collider) else "unknown","rid":str(collision.get_collider_rid(i)),"normal":str(collision.get_normal(i)),"point":str(collision.get_position(i))})
+	return contacts

@@ -94,7 +94,24 @@ static func _has_static_level_top(actor: CharacterBody3D, landing: KinematicColl
 			return true
 	return false
 
-static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32, follow_contact: bool = false) -> bool:
+## A blocked native slide can encounter a real height/normal discontinuity
+## between distinct static collision surfaces (roof/bridge/ramp). Unlike
+## ordinary continuous-slope travel, allow the bounded recovery sweep at
+## that seam. Both support and landing remain actual capsule contacts.
+static func _has_static_surface_transition(actor: CharacterBody3D, support: KinematicCollision3D, landing: KinematicCollision3D) -> bool:
+	var source_rids: Array[RID] = []
+	var minimum_dot := cos(actor.floor_max_angle)
+	for i in range(support.get_collision_count()):
+		if support.get_collider(i) is StaticBody3D and support.get_normal(i).y>=minimum_dot:
+			source_rids.append(support.get_collider_rid(i))
+	if source_rids.is_empty():
+		return false
+	for i in range(landing.get_collision_count()):
+		if landing.get_collider(i) is StaticBody3D and landing.get_normal(i).y>=minimum_dot and not source_rids.has(landing.get_collider_rid(i)):
+			return true
+	return false
+
+static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32, follow_contact: bool = false, allow_surface_transition: bool = false) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false
 	if step_height <= MIN_RISE or absf(horizontal_motion.y) > 0.00001 or horizontal_motion.length_squared() < 0.00001:
@@ -122,7 +139,8 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
 		return false
 	if follow_contact and not _has_static_level_top(actor,landing,horizontal_motion.normalized()):
-		return false
+		if not allow_surface_transition or not _has_static_surface_transition(actor,support,landing):
+			return false
 	var walkable_landing := _has_walkable_contact(actor,landing)
 	var edge_height := INF
 	if not walkable_landing:
@@ -176,7 +194,9 @@ static func try_step_after_slide(actor: CharacterBody3D, start: Vector3, command
 	var before := actor.global_transform
 	var travelled := before.origin-start
 	var remaining := remaining_motion(commanded,travelled)
-	if not try_step(actor,remaining,step_height,follow_contact):
+	# Only the post-slide path can authorize nonlevel static seam recovery.
+	# The direct sweep still requires a static level top.
+	if not try_step(actor,remaining,step_height,follow_contact,follow_contact):
 		return false
 	var added := actor.global_position-before.origin
 	var consumed := Vector2(travelled.x,travelled.z).length()+Vector2(added.x,added.z).length()
