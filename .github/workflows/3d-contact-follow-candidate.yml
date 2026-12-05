@@ -1,0 +1,103 @@
+name: 3D shared contact-following controller qualification
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-contact-follow-candidate.yml'
+      - 'scripts/3d/CharacterStep3D.gd'
+      - 'scripts/3d/VillageEnvironment3D.gd'
+      - 'scripts/3d/GameWorld3D.gd'
+      - 'scripts/3d/VillageLocomotion3D.gd'
+      - 'scripts/3d/Territory3D.gd'
+      - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
+      - 'scripts/tests/ChalkGaon3DCpuRoofMotion.gd'
+      - 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd'
+      - 'tools/asset_pipeline/courtyard/contact_follow_match.gd.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install exact Godot 4.4 Stable and import project
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 180 'https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip' -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP"
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          chmod +x "$godot"
+          "$godot" --version | tee contact-version.log
+          grep -Fq '4.4.stable.official.4c311cbee' contact-version.log
+          cp tools/asset_pipeline/courtyard/contact_follow_match.gd.txt scripts/tests/ContactFollowMatchCandidate.gd
+          timeout 300s "$godot" --headless --path . --import --log-file contact-import.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' contact-import.log
+          git rev-parse HEAD > contact-revision.txt
+      - name: Actual dual-controller collision and territory contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 100s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file contact-live.log
+          grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' contact-live.log
+          ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-live.log
+      - name: Candidate enabled on actual CPU rooftop round trip
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 125s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DCpuRoofMotion.gd --log-file contact-roof.log -- --contact-follow-candidate
+          grep -Fq 'CPU_ROOF_CONTACT_FOLLOW: enabled=true' contact-roof.log
+          grep -Fq 'CHALK_GAON_3D_CPU_ROOF_MOTION: PASS' contact-roof.log
+          ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-roof.log
+      - name: Same-seed full-clock Normal match legacy and candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          for mode in legacy candidate; do
+            args=()
+            if [[ "$mode" == candidate ]]; then args+=(--contact-follow-candidate); fi
+            timeout 240s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ContactFollowMatchCandidate.gd --log-file "contact-match-$mode.log" -- --rounds=1 --difficulty=1 "${args[@]}"
+            grep -Fq 'CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS' "contact-match-$mode.log"
+            enabled=false
+            if [[ "$mode" == candidate ]]; then enabled=true; fi
+            grep -Fq "CONTACT_FOLLOW_MATCH: world=1 enabled=$enabled" "contact-match-$mode.log"
+            grep -Fq "CONTACT_FOLLOW_MATCH: PASS mode=$enabled" "contact-match-$mode.log"
+            ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-match-$mode.log"
+            report="$(find "$HOME/.local/share/godot/app_userdata" -name 'chalk_gaon_3d_scripted_balance_1.json' -type f -print -quit)"
+            test -n "$report" && test -s "$report"
+            cp "$report" "contact-match-$mode.json"
+          done
+          python3 - <<'PY'
+          import json
+          a=json.load(open('contact-match-legacy.json'))
+          b=json.load(open('contact-match-candidate.json'))
+          assert a['full_clock'] and b['full_clock']
+          assert len(a['matches'])==len(b['matches'])==1
+          old,new=a['matches'][0],b['matches'][0]
+          for k in ('seed','difficulty','profile','cpu_draw_target'):
+              assert old[k]==new[k],(k,old[k],new[k])
+          for m in (old,new):
+              assert m['human_marks']>0 and m['cpu_marks']>0
+              assert 0<=m['human_survivors']<=m['human_marks']
+              assert 0<=m['cpu_survivors']<=m['cpu_marks']
+          # Preserve outcomes and workload differences; do not assume one
+          # same-seed scripted match is sufficient evidence of balance.
+          fields=['result','human_marks','cpu_marks','cpu_draw_shortfall','cpu_draw_failures','cpu_search_cells','cpu_inspections','cpu_roof_visits']
+          print('CONTACT_FOLLOW_FULL_CLOCK: PASS',json.dumps({k:[old[k],new[k]] for k in fields}))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-follow-controller-evidence
+          path: |
+            contact-*.log
+            contact-*.json
+            contact-revision.txt
+          if-no-files-found: warn
+          retention-days: 14

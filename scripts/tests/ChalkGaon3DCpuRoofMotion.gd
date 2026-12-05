@@ -5,6 +5,9 @@ var faults: Array[String] = []
 func _initialize() -> void:
 	call_deferred("_run")
 func _run() -> void:
+	var candidate := "--contact-follow-candidate" in OS.get_cmdline_user_args()
+	if candidate:
+		ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	if packed == null:
 		push_error("CPU roof scene missing")
@@ -20,6 +23,9 @@ func _run() -> void:
 	game.searcher = 2
 	game.cpu_speed = 4.7
 	game.cpu_roof_attempted = true
+	if candidate:
+		_check(game.contact_follow_enabled,"Actual roof controller uses opt-in shared motor")
+		print("CPU_ROOF_CONTACT_FOLLOW: enabled=",game.contact_follow_enabled)
 	var base: Marker3D
 	for marker in game.get_children():
 		if marker is Marker3D and marker.name.begins_with("RampBase_") and marker.global_position.x < 0:
@@ -30,12 +36,17 @@ func _run() -> void:
 	else:
 		game.cpu_body.global_position = base.global_position + Vector3(0, 0, 1.3)
 		game.cpu_body.velocity = Vector3.ZERO
+		if candidate:
+			game._revalidate_contact_after_reposition()
 		var route_ok: bool = game._assign_physical_roof_route(game.human_nav)
 		_check(route_ok, "CPU obtains real rooftop route from nearby ground")
 		if route_ok:
 			var max_height: float = game.cpu_body.global_position.y
 			for frame in range(1600):
 				game._physics_process(1.0 / 60.0)
+				if candidate:
+					_check(not game.cpu_contact_result.is_empty(),"Live rooftop tick uses shared transaction")
+					_check(Territory3D.can_enter(2,game.cpu_body.global_position,"SEARCHING",2),"Rooftop candidate respects actual territory")
 				max_height = maxf(max_height, game.cpu_body.global_position.y)
 				await physics_frame
 				if game.cpu_roof_visits >= 1 and game.cpu_roof_return_count >= 1:

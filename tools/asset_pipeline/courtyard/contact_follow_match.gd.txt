@@ -1,0 +1,38 @@
+extends "res://scripts/tests/ChalkGaon3DScriptedMatchBatch.gd"
+## Reuse the full-clock deterministic match harness without changing its
+## existing balance-study defaults. Explicitly verify the live scene's
+## selected movement mode and record candidate use.
+var observed_worlds := 0
+var candidate_mode := false
+
+func _initialize() -> void:
+	candidate_mode="--contact-follow-candidate" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",candidate_mode)
+	node_added.connect(_observe_world)
+	super._initialize()
+
+func _observe_world(node: Node) -> void:
+	if not node.has_method("_revalidate_contact_after_reposition") or not node.has_method("acceptance_metrics"):
+		return
+	observed_worlds+=1
+	var enabled: bool = node.get("contact_follow_enabled")
+	if enabled!=candidate_mode:
+		push_error("CONTACT_FOLLOW_MATCH: wrong live mode")
+	print("CONTACT_FOLLOW_MATCH: world=",observed_worlds," enabled=",enabled)
+
+func _run() -> void:
+	await super._run()
+	if observed_worlds!=match_count or match_records.size()!=match_count:
+		push_error("CONTACT_FOLLOW_MATCH: missing actual match coverage")
+		quit(1)
+		return
+	var human_marks := 0
+	var cpu_marks := 0
+	for record in match_records:
+		human_marks+=int(record["human_marks"])
+		cpu_marks+=int(record["cpu_marks"])
+	if human_marks<=0 or cpu_marks<=0:
+		push_error("CONTACT_FOLLOW_MATCH: full-clock route did not exercise both actors' physical chalk")
+		quit(1)
+		return
+	print("CONTACT_FOLLOW_MATCH: PASS mode=",candidate_mode," worlds=",observed_worlds," human_marks=",human_marks," cpu_marks=",cpu_marks)
