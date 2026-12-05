@@ -1,0 +1,68 @@
+name: Terrain skin study - exact human asset
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-terrain-skin-replay.yml'
+      - 'tools/asset_pipeline/courtyard/terrain_skin_study.gd.txt'
+      - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
+      - 'scripts/3d/NativeTerrainSupport3D.gd'
+      - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/NativeFootLock3D.gd'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/VillageLocomotion3D.gd'
+      - 'scripts/3d/CharacterStep3D.gd'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  study:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-godot-qualification
+          run-id: 47528775267
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-qualification
+      - name: Evaluate exact weighted human skin on slopes and steps
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence"
+          mkdir -p "$p" "$out"
+          python3 - "$prior" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          assert (p/'playable-courtyard/BUILD_REVISION.txt').read_text().strip()=='1b6f130063dcd443cae51c385c6651acca95d49e'
+          assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
+          glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
+          report=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==report['asset_sha256']
+          print('TERRAIN_SKIN_SOURCE: PASS',report['asset_sha256'])
+          PY
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 100 'https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip' -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP"
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          chmod +x "$godot"
+          printf '%s\n' 'config_version=5' '[application]' 'config/name="Terrain skin study"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
+          cp scripts/3d/{NativeTerrainSupport3D,NativeFootContact3D,NativeFootLock3D,NativeLocomotion3D,VillageLocomotion3D,CharacterStep3D}.gd "$p/"
+          cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$p/CourtyardAvatarCandidate3D.gd"
+          cp tools/asset_pipeline/courtyard/terrain_skin_study.gd.txt "$p/terrain_skin_study.gd"
+          printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/study.json" timeout 150s "$godot" --headless --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/study.log"
+          grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/study.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/study.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terrain-skin-study
+          path: ${{ runner.temp }}/terrain-evidence/
+          if-no-files-found: warn
+          retention-days: 14

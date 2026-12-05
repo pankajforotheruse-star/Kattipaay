@@ -1,0 +1,222 @@
+extends SceneTree
+## Same-frame A/B measurement using the imported human skin on physical
+## terrain. Restore each authored pose after measuring the experimental IK;
+## this is deliberately not yet a stateful animation/IK integration.
+const Avatar := preload("res://CourtyardAvatarCandidate3D.gd")
+const Support := preload("res://NativeTerrainSupport3D.gd")
+const Step := preload("res://CharacterStep3D.gd")
+const Motor := preload("res://VillageLocomotion3D.gd")
+const DT := 1.0/60.0
+var fixture: Node3D
+var actor: CharacterBody3D
+var avatar: RefCounted
+var support := Support.new()
+var failures: Array[String] = []
+var phases: Dictionary = {}
+var checks := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, message: String) -> void:
+	checks+=1
+	if not ok:
+		failures.append(message)
+
+func _box(center: Vector3,size: Vector3,tilt: float=0.0) -> void:
+	var body := StaticBody3D.new()
+	body.collision_layer=1
+	body.collision_mask=0
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size=size
+	col.shape=shape
+	body.add_child(col)
+	fixture.add_child(body)
+	body.position=center
+	body.rotation.z=tilt
+
+func _clear() -> void:
+	if avatar!=null:
+		avatar.driver._clear_snapshot()
+		avatar.driver.player=null
+		avatar=null
+	if is_instance_valid(fixture):
+		fixture.queue_free()
+		await physics_frame
+		await physics_frame
+		fixture=null
+
+func _setup(name: String, ramp: bool, reverse: bool) -> bool:
+	await _clear()
+	fixture=Node3D.new()
+	root.add_child(fixture)
+	var slope := tan(deg_to_rad(20.0))
+	if ramp:
+		var tilt := deg_to_rad(20.0)
+		var n := Vector3(-sin(tilt),cos(tilt),0)
+		_box(-n*.20,Vector3(9,.4,4),tilt)
+	else:
+		_box(Vector3(0,-.2,0),Vector3(9,.4,4))
+		_box(Vector3(2.155,.09,0),Vector3(3.69,.18,4))
+	actor=CharacterBody3D.new()
+	actor.collision_layer=2
+	actor.collision_mask=1
+	actor.floor_snap_length=.35
+	var col := CollisionShape3D.new()
+	var shape := CapsuleShape3D.new()
+	shape.radius=.35
+	shape.height=1.7
+	col.shape=shape
+	actor.add_child(col)
+	fixture.add_child(actor)
+	var x := 1.5 if reverse else -1.5
+	if not ramp:
+		x=1.2 if reverse else -.7
+	var ground := x*slope if ramp else (.18 if reverse else 0.0)
+	actor.position=Vector3(x,ground+.86,0)
+	actor.rotation.y=-PI/2.0 if not reverse else PI/2.0
+	avatar=Avatar.new()
+	avatar.driver.phase_timing_v2=true
+	avatar.driver.walk_calibration_v3=true
+	if not avatar.install(actor,col,OS.get_environment("UAL_GLB"),true):
+		_check(false,name+": actual human rig import failed")
+		return false
+	await physics_frame
+	for i in range(40):
+		actor.velocity=Vector3(0,-.2 if actor.is_on_floor() else actor.velocity.y-Motor.GRAVITY*DT,0)
+		actor.move_and_slide()
+		await physics_frame
+	_check(actor.is_on_floor(),name+": grounded start")
+	return actor.is_on_floor()
+
+func _rotations() -> Array[Quaternion]:
+	var out: Array[Quaternion] = []
+	for i in range(avatar.skeleton.get_bone_count()):
+		out.append(avatar.skeleton.get_bone_pose_rotation(i))
+	return out
+
+func _max_step(previous: Array[Quaternion], current: Array[Quaternion]) -> float:
+	var peak := 0.0
+	if previous.size()!=current.size():
+		return peak
+	for i in range(current.size()):
+		peak=maxf(peak,previous[i].angle_to(current[i]))
+	return peak
+
+func _phase(name: String,ramp: bool,reverse: bool) -> void:
+	if not await _setup(name,ramp,reverse):
+		return
+	var initial := actor.position
+	var direction := -1.0 if reverse else 1.0
+	var previous_raw: Array[Quaternion] = []
+	var previous_corrected: Array[Quaternion] = []
+	var raw_peak := 0.0
+	var corrected_peak := 0.0
+	var raw_error := 0.0
+	var corrected_error := 0.0
+	var raw_penetration := 0.0
+	var corrected_penetration := 0.0
+	var contact_count := 0
+	var supported := 0
+	var unsupported := 0
+	var accepted := 0
+	var rejected := 0
+	var grounded_ticks := 0
+	var stepped := 0
+	var bone_checks := 0
+	var reasons: Dictionary = {}
+	for tick in range(120):
+		var grounded := actor.is_on_floor()
+		var before := actor.position
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*1.65,0,0),grounded,DT)
+		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
+		actor.move_and_slide()
+		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
+			stepped+=int(Step.try_step(actor,Vector3(flat.x*DT,0,0)))
+		var velocity := (actor.position-before)/DT
+		velocity.y=0.0
+		grounded=actor.is_on_floor()
+		grounded_ticks+=int(grounded)
+		if not avatar.driver.update_directional(DT,velocity,actor.rotation.y,grounded,false,false):
+			_check(false,name+": authored driver failed")
+			return
+		avatar.visual.position.y=avatar.base_visual_y
+		avatar.skeleton.force_update_all_bone_transforms()
+		var raw_pose := _rotations()
+		var points: Array = avatar.contact.sole_world_points()
+		var heights: Vector2 = avatar.contact.sole_heights()
+		if points.size()!=2 or points[0].is_empty() or points[1].is_empty():
+			_check(false,name+": missing weighted skin samples")
+			return
+		for side in range(2):
+			var lowest := INF
+			for p in points[side]:
+				lowest=minf(lowest,p.y)
+			_check(absf(lowest-heights[side])<.00001,name+": actual weighted sole parity")
+		var physical := actor.global_transform
+		var result := support.correct_vertical(actor,avatar.skeleton,avatar.contact,avatar.foot_lock,avatar.leg_chains,grounded,actor.global_position.y-.85)
+		_check(actor.global_transform.is_equal_approx(physical),name+": IK never moves physical actor")
+		var candidate_pose := _rotations()
+		raw_peak=maxf(raw_peak,_max_step(previous_raw,raw_pose))
+		corrected_peak=maxf(corrected_peak,_max_step(previous_corrected,candidate_pose))
+		previous_raw=raw_pose
+		previous_corrected=candidate_pose
+		accepted+=int(result["accepted"])
+		for item in result["feet"]:
+			if not item.get("supported",false):
+				unsupported+=1
+				var reason: String = item.get("reason","unknown")
+				reasons[reason]=int(reasons.get(reason,0))+1
+				continue
+			supported+=1
+			if not item.get("near_contact",false):
+				continue
+			contact_count+=1
+			var raw: float = item["clearance"]
+			var corrected: float = item.get("corrected_clearance",raw)
+			raw_error+=absf(raw-Support.TARGET_CLEARANCE)
+			corrected_error+=absf(corrected-Support.TARGET_CLEARANCE)
+			raw_penetration=maxf(raw_penetration,-raw)
+			corrected_penetration=maxf(corrected_penetration,-corrected)
+			if not item.get("accepted",false) and absf(float(item["vertical_offset"]))>.003:
+				rejected+=1
+		for i in range(candidate_pose.size()):
+			var q: Quaternion = candidate_pose[i]
+			_check(q.is_finite() and absf(q.length()-1.0)<.002,name+": finite normalized candidate bone")
+			bone_checks+=1
+			avatar.skeleton.set_bone_pose_rotation(i,raw_pose[i])
+		avatar.skeleton.force_update_all_bone_transforms()
+		await physics_frame
+	var moved := actor.position-initial
+	var improvement := 1.0-corrected_error/maxf(raw_error,.000001)
+	phases[name]={"ticks":120,"bone_checks":bone_checks,"grounded_ticks":grounded_ticks,"displacement":[moved.x,moved.y,moved.z],"step_count":stepped,"supported":supported,"unsupported":unsupported,"unsupported_reasons":reasons,"near_contacts":contact_count,"accepted":accepted,"rejected":rejected,"raw_mean_error_m":raw_error/maxi(1,contact_count),"corrected_mean_error_m":corrected_error/maxi(1,contact_count),"relative_improvement":improvement,"raw_max_penetration_m":raw_penetration,"corrected_max_penetration_m":corrected_penetration,"raw_peak_step_rad":raw_peak,"corrected_peak_step_rad":corrected_peak}
+	_check(moved.x*direction>1.0,name+": physical route traversed")
+	_check(moved.y*direction>(.25 if ramp else .10),name+": terrain height change")
+	_check(grounded_ticks>=90,name+": grounded coverage")
+	_check(contact_count>=20 and accepted>=5,name+": real weighted correction coverage")
+	_check(improvement>=.10,name+": at least 10% same-sample clearance improvement")
+	_check(corrected_penetration<=raw_penetration+.001,name+": no new penetration")
+	_check(corrected_peak<=raw_peak+.15,name+": no excessive pose discontinuity")
+
+func _run() -> void:
+	await _phase("uphill_20deg",true,false)
+	await _phase("downhill_20deg",true,true)
+	await _phase("step_up_18cm",false,false)
+	await _phase("step_down_18cm",false,true)
+	await _clear()
+	var report := {"profile":"same_frame_weighted_skin_vertical_candidate","phases":phases,"checks":checks,"failures":failures,"status":"pass" if failures.is_empty() else "rejected"}
+	var file := FileAccess.open(OS.get_environment("TERRAIN_STUDY_OUT"),FileAccess.WRITE)
+	if file!=null:
+		file.store_string(JSON.stringify(report,"  "))
+		file.close()
+	else:
+		failures.append("Unable to preserve actual terrain report")
+	print("TERRAIN_SKIN_STUDY: ",JSON.stringify(report))
+	if failures.is_empty():
+		print("TERRAIN_SKIN_QUALITY: PASS (headless same-frame study)")
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("TERRAIN_SKIN_STUDY: "+issue)
+		quit(1)
