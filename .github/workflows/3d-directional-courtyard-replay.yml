@@ -1,0 +1,92 @@
+name: Directional courtyard replay - qualified assets
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-directional-courtyard-replay.yml'
+      - 'tools/asset_pipeline/courtyard/*.gd.txt'
+      - 'scripts/3d/NativeFootLock3D.gd'
+      - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/VillageLocomotion3D.gd'
+      - 'scripts/3d/VillageShoulderCamera3D.gd'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-godot-qualification
+          run-id: 47528775267
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prior-qualification
+      - name: Mount exact qualified assets with current courtyard scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/directional-courtyard"
+          mkdir -p "$p"
+          python3 - "$prior" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          assert (p/'playable-courtyard/BUILD_REVISION.txt').read_text().strip()=='1b6f130063dcd443cae51c385c6651acca95d49e'
+          assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
+          glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
+          report=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==report['asset_sha256']
+          print('COURTYARD_REPLAY_SOURCE: PASS',report['asset_sha256'])
+          PY
+          cp "$prior/playable-courtyard/courtyard.glb" "$prior/playable-courtyard/courtyard-collision.json" "$p/"
+          cp "$prior/diagonal-walk/diagonal-walk-candidate.glb" "$p/character.glb"
+          cp tools/asset_pipeline/courtyard/project.godot.txt "$p/project.godot"
+          cp tools/asset_pipeline/courtyard/courtyard.tscn.txt "$p/courtyard.tscn"
+          cp tools/asset_pipeline/courtyard/CourtyardPreview3D.gd.txt "$p/CourtyardPreview3D.gd"
+          cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$p/CourtyardAvatarCandidate3D.gd"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$p/"
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 100 'https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip' -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+      - name: Exercise physical courtyard route headlessly
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/courtyard-replay"
+          mkdir -p "$out/headless"
+          printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
+          COURTYARD_QA_OUT="$out/headless" timeout 100s "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --headless --fixed-fps 60 --path "$RUNNER_TEMP/directional-courtyard" -- --courtyard-qa --courtyard-directional 2>&1 | tee "$out/headless/play.log"
+          grep -Fq 'DIRECTIONAL_COURTYARD: PASS' "$out/headless/play.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/headless/play.log"
+      - name: Install existing rendering dependencies
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
+      - name: Render the same courtyard route and preserve evidence
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/courtyard-replay"
+          mkdir -p "$out/rendered"
+          COURTYARD_QA_OUT="$out/rendered" timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path "$RUNNER_TEMP/directional-courtyard" -- --courtyard-qa --courtyard-directional 2>&1 | tee "$out/rendered/play.log"
+          grep -Fq 'DIRECTIONAL_COURTYARD: PASS' "$out/rendered/play.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/play.log"
+          test "$(find "$out/rendered" -name 'courtyard-*.png' -size +0c | wc -l)" -eq 144
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$out/rendered/courtyard-%03d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/rendered/courtyard-review.mp4"
+          test -s "$out/rendered/courtyard-review.mp4"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directional-courtyard-replay
+          path: ${{ runner.temp }}/courtyard-replay/
+          if-no-files-found: warn
+          retention-days: 14

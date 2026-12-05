@@ -2,6 +2,7 @@ extends Node3D
 ## Playable isolated exploration candidate. This is not a match or release scene.
 const Avatar := preload("res://CourtyardAvatarCandidate3D.gd")
 const Motor := preload("res://VillageLocomotion3D.gd")
+const Motion := preload("res://NativeLocomotion3D.gd")
 const Shoulder := preload("res://VillageShoulderCamera3D.gd")
 var avatar := Avatar.new()
 var motor := Motor.new()
@@ -230,7 +231,7 @@ func _physics_process(delta: float) -> void:
 	var basis := Basis(Vector3.UP,yaw)
 	var wish := basis * Vector3(direction.x,0,direction.y)
 	avatar._stance(Input.is_action_pressed("cg_crouch"))
-	var speed := NativeLocomotion3D.CROUCH_SPEED if avatar.crouched else (NativeLocomotion3D.JOG_SPEED if Input.is_action_pressed("cg_run") else NativeLocomotion3D.WALK_SPEED)
+	var speed := Motion.CROUCH_SPEED if avatar.crouched else (Motion.JOG_SPEED if Input.is_action_pressed("cg_run") else Motion.WALK_SPEED)
 	var grounded := actor.is_on_floor()
 	var flat := Motor.horizontal_velocity(actor.velocity,wish*speed,grounded,delta)
 	var jump := motor.take_jump(Input.is_action_pressed("cg_jump"),grounded and not avatar.crouched)
@@ -419,7 +420,7 @@ func _directional_qa(speed: float, jumped: bool) -> void:
 	if int(wall.get("wall_target_ticks",0))<10 or int(floor.get("floor_target_ticks",0))<30 or settled_aim_checks!=30 or settled_aim_framed<24:
 		_fail("Directional courtyard missing actual target or framing")
 		return
-	if not reached_wall or direction_jump_ticks!=1 or direction_grounded_ticks<600 or peak_speed>NativeLocomotion3D.WALK_SPEED+.02 or direction_penetration>=.012 or direction_peak_pose>.55 or avatar.lock_accepted<=0 or avatar.lock_attempts!=avatar.lock_accepted+avatar.lock_rejected or checks!=720*avatar.skeleton.get_bone_count():
+	if not reached_wall or direction_jump_ticks!=1 or direction_grounded_ticks<600 or peak_speed>Motion.WALK_SPEED+.02 or direction_penetration>=.012 or direction_peak_pose>.55 or avatar.lock_accepted<=0 or avatar.lock_attempts!=avatar.lock_accepted+avatar.lock_rejected or checks!=720*avatar.skeleton.get_bone_count():
 		_fail("Directional courtyard collision, pose, contact or action quality gate failed")
 		return
 	print("DIRECTIONAL_COURTYARD: PASS ticks=",tick," bone_checks=",checks)
