@@ -60,7 +60,7 @@ func _run() -> void:
 						diagnostics+=1
 						var goal: Vector3 = game.cpu_path[game.cpu_route_index]
 						var direction := Vector3(goal.x-body.global_position.x,0,goal.z-body.global_position.z).normalized()
-						var motion := direction*game.cpu_speed/60.0
+						var motion: Vector3 = direction*float(game.cpu_speed)/60.0
 						var source := KinematicCollision3D.new()
 						var obstruction := KinematicCollision3D.new()
 						var landing := KinematicCollision3D.new()
