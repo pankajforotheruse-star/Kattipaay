@@ -13,6 +13,7 @@ on:
       - 'scripts/tests/ChalkGaon3DCpuRoofMotion.gd'
       - 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd'
       - 'tools/asset_pipeline/courtyard/contact_follow_match.gd.txt'
+      - 'tools/asset_pipeline/courtyard/analyze_contact_follow_search.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -91,6 +92,23 @@ jobs:
           fields=['result','human_marks','cpu_marks','cpu_draw_shortfall','cpu_draw_failures','cpu_search_cells','cpu_inspections','cpu_roof_visits']
           print('CONTACT_FOLLOW_FULL_CLOCK: PASS',json.dumps({k:[old[k],new[k]] for k in fields}))
           PY
+      - name: Paired three-seed search coverage and obstruction diagnosis
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          for mode in legacy candidate; do
+            args=()
+            if [[ "$mode" == candidate ]]; then args+=(--contact-follow-candidate); fi
+            CONTACT_TRACE_OUT="$PWD/contact-search-$mode.json" timeout 360s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ContactFollowMatchCandidate.gd --log-file "contact-search-$mode.log" -- --rounds=3 --difficulty=1 "${args[@]}"
+            grep -Fq 'CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS' "contact-search-$mode.log"
+            ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-search-$mode.log"
+            test -s "contact-search-$mode.json"
+            report="$(find "$HOME/.local/share/godot/app_userdata" -name 'chalk_gaon_3d_scripted_balance_1.json' -type f -print -quit)"
+            test -n "$report" && test -s "$report"
+            cp "$report" "contact-search-match-$mode.json"
+          done
+          python3 tools/asset_pipeline/courtyard/analyze_contact_follow_search.py .
       - uses: actions/upload-artifact@v4
         if: always()
         with:

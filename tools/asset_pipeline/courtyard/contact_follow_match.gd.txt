@@ -4,21 +4,60 @@ extends "res://scripts/tests/ChalkGaon3DScriptedMatchBatch.gd"
 ## selected movement mode and record candidate use.
 var observed_worlds := 0
 var candidate_mode := false
+var world_ref: WeakRef
+var search_traces: Dictionary = {}
+var search_tick := 0
+var trace_seed := -1
 
 func _initialize() -> void:
 	candidate_mode="--contact-follow-candidate" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",candidate_mode)
 	node_added.connect(_observe_world)
+	physics_frame.connect(_record_search_tick)
 	super._initialize()
 
 func _observe_world(node: Node) -> void:
 	if not node.has_method("_revalidate_contact_after_reposition") or not node.has_method("acceptance_metrics"):
 		return
 	observed_worlds+=1
+	world_ref=weakref(node)
+	search_tick=0
+	trace_seed=-1
 	var enabled: bool = node.get("contact_follow_enabled")
 	if enabled!=candidate_mode:
 		push_error("CONTACT_FOLLOW_MATCH: wrong live mode")
 	print("CONTACT_FOLLOW_MATCH: world=",observed_worlds," enabled=",enabled)
+
+func _xyz(v: Vector3) -> Array:
+	return [v.x,v.y,v.z]
+
+## SceneTree.physics_frame fires before the body's next physics process:
+## these observations describe the preceding committed tick. Do not query
+## hidden chalk positions, modify game decisions or introduce extra ticks.
+func _record_search_tick() -> void:
+	if world_ref==null:
+		return
+	var game = world_ref.get_ref()
+	if not is_instance_valid(game) or not is_instance_valid(game.cpu_body) or not is_instance_valid(game.walker):
+		return
+	if game.phase!="SEARCHING" or game.searcher!=2 or game.phase_banner_seconds>0.0:
+		return
+	var seed: int=game.match_seed
+	if seed!=trace_seed:
+		trace_seed=seed
+		search_tick=0
+		search_traces[str(seed)]=[]
+	var cpu: CharacterBody3D=game.cpu_body
+	var human: CharacterBody3D=game.walker
+	var goal := Vector3.ZERO
+	var has_goal: bool=game.cpu_route_index<game.cpu_path.size()
+	if has_goal:
+		goal=game.cpu_path[game.cpu_route_index]
+	var actual: Vector3=cpu.get_meta("actual_planar_velocity",Vector3.ZERO)
+	var motor_result: Dictionary=game.cpu_contact_result
+	var record := {"tick":search_tick,"left":float(game.phase_left),"cpu":_xyz(cpu.global_position),"human":_xyz(human.global_position),"velocity":_xyz(cpu.velocity),"actual":_xyz(actual),"yaw":float(game.cpu_view_yaw),"floor":cpu.is_on_floor(),"wall":cpu.is_on_wall(),"supported":bool(motor_result.get("supported",cpu.is_on_floor())),"stepped":bool(motor_result.get("stepped",false)),"route_index":int(game.cpu_route_index),"route_size":int(game.cpu_path.size()),"goal":_xyz(goal),"has_goal":has_goal,"patrol":int(game.cpu_patrol_step),"roof_visits":int(game.cpu_roof_visits),"roof_returns":int(game.cpu_roof_return_count),"cells":int(game.cpu_search_cells.size()),"inspections":int(game.cpu_total_inspections),"repaths":int(game.cpu_repath_count),"hold":float(game.cpu_action_hold),"argument_delay":float(game.argument_delay),"stuck_timer":float(game.cpu_stuck_seconds),"step_attempts":int(game.cpu_step_attempts),"step_successes":int(game.cpu_step_successes)}
+	search_traces[str(seed)].append(record)
+	search_tick+=1
 
 func _run() -> void:
 	await super._run()
@@ -35,4 +74,13 @@ func _run() -> void:
 		push_error("CONTACT_FOLLOW_MATCH: full-clock route did not exercise both actors' physical chalk")
 		quit(1)
 		return
+	var trace_path := OS.get_environment("CONTACT_TRACE_OUT")
+	if not trace_path.is_empty():
+		var trace_file := FileAccess.open(trace_path,FileAccess.WRITE)
+		if trace_file==null or search_traces.size()!=match_count:
+			push_error("CONTACT_FOLLOW_MATCH: missing search trace coverage")
+			quit(1)
+			return
+		trace_file.store_string(JSON.stringify({"candidate":candidate_mode,"traces":search_traces}))
+		trace_file.close()
 	print("CONTACT_FOLLOW_MATCH: PASS mode=",candidate_mode," worlds=",observed_worlds," human_marks=",human_marks," cpu_marks=",cpu_marks)
