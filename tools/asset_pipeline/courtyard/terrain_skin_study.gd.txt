@@ -82,6 +82,39 @@ func _setup_render() -> void:
 	caption.add_theme_constant_override("shadow_offset_y",2)
 	layer.add_child(caption)
 
+## In Godot 4.4 the deferred skeleton notification uploads skin bind
+## matrices; force_update_all_bone_transforms only updates CPU poses.
+## Verify each actual imported skin RID before reading a rendered frame.
+## This is an isolated capture operation, never a gameplay animation path.
+func _render_skin_matches_pose() -> bool:
+	var seen: Array[RID] = []
+	for node in avatar.visual.find_children("*","MeshInstance3D",true,false):
+		var mesh := node as MeshInstance3D
+		if mesh==null or mesh.skin==null or not mesh.is_visible_in_tree():
+			continue
+		var reference := mesh.get_skin_reference()
+		if reference==null:
+			return false
+		var rid := reference.get_skeleton()
+		if not rid.is_valid():
+			return false
+		if seen.has(rid):
+			continue
+		seen.append(rid)
+		var skin := reference.get_skin()
+		if skin==null or RenderingServer.skeleton_get_bone_count(rid)!=skin.get_bind_count():
+			return false
+		for i in range(skin.get_bind_count()):
+			var named := skin.get_bind_name(i)
+			var bone := avatar.skeleton.find_bone(named) if not named.is_empty() else skin.get_bind_bone(i)
+			if bone<0 or bone>=avatar.skeleton.get_bone_count():
+				return false
+			var expected := avatar.skeleton.get_bone_global_pose(bone)*skin.get_bind_pose(i)
+			var actual := RenderingServer.skeleton_bone_get_transform(rid,i)
+			if not actual.is_finite() or not actual.is_equal_approx(expected):
+				return false
+	return not seen.is_empty()
+
 func _capture(name: String,tick: int,mode: String) -> void:
 	# Draw both actual poses without yielding extra physics frames.
 	# This isolated QA renderer must not change simulation cadence.
@@ -90,6 +123,11 @@ func _capture(name: String,tick: int,mode: String) -> void:
 	actor.force_update_transform()
 	camera.force_update_transform()
 	avatar.skeleton.force_update_all_bone_transforms()
+	# Deliver the documented deferred update explicitly before the draw.
+	# The 4.4-stable source confirms this notification uploads the skins.
+	avatar.skeleton.notification(Skeleton3D.NOTIFICATION_UPDATE_SKELETON)
+	RenderingServer.force_sync()
+	_check(_render_skin_matches_pose(),name+": renderer skin matrices match "+mode+" tick "+str(tick))
 	RenderingServer.force_draw(false,0.0)
 	RenderingServer.force_sync()
 	var img := root.get_texture().get_image()
