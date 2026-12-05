@@ -24,6 +24,8 @@ var searcher := HUMAN_ID
 var first_searcher := HUMAN_ID
 var search_number := 0
 var cpu_body: CharacterBody3D
+var cpu_step_motor := CharacterStep3D.new()
+var cpu_contact_result: Dictionary = {}
 var cpu_path := PackedVector3Array()
 var cpu_route_index := 0
 var cpu_wander_target := Vector3.ZERO
@@ -230,6 +232,8 @@ func _make_cpu_body() -> void:
 	avatar.opponent = true
 	cpu_body.add_child(avatar)
 	add_child(cpu_body)
+	if contact_follow_enabled:
+		cpu_step_motor.revalidate_contact(cpu_body)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if waiting_for_ready:
@@ -294,7 +298,8 @@ func _physics_process(delta: float) -> void:
 		player_input_seconds += delta
 	if cpu_body == null or phase == "RESULT":
 		return
-	if cpu_body.is_on_floor():
+	var bot_grounded := _cpu_motor_supported()
+	if bot_grounded:
 		cpu_body.velocity.y = -0.1
 	else:
 		cpu_body.velocity.y -= 17.5 * delta
@@ -305,31 +310,35 @@ func _physics_process(delta: float) -> void:
 	else:
 		_advance_bot()
 	var old_bot_position := cpu_body.global_position
-	var bot_grounded := cpu_body.is_on_floor()
-	# move_and_slide modifies velocity on wall impact. Capture the command
-	# first, otherwise the step solver and stuck watchdog see zero motion.
+	# Capture command before native collision recovery, for stuck detection.
 	var commanded_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
-	cpu_body.move_and_slide()
-	var slide_allowed := Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher)
-	if not slide_allowed:
-		cpu_body.global_position = old_bot_position
-		cpu_body.velocity = Vector3.ZERO
-	if phase == "SEARCHING" and searcher == CPU_ID:
-		var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
-		cpu_search_cells[grid_cell] = true
-	var moved := cpu_body.global_position - old_bot_position
-	var intended_motion := commanded_velocity * delta
-	if slide_allowed and bot_grounded and intended_motion.length() > 0.001 and (
-			cpu_body.is_on_wall() or Vector2(moved.x, moved.z).length() < intended_motion.length() * 0.75):
-		cpu_step_attempts += 1
-		if CharacterStep3D.try_step_after_slide(cpu_body, old_bot_position, intended_motion):
-			# The step helper moves the body after the ordinary territory check.
-			# Validate the final position too, never allowing a step across a boundary.
-			if Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):
-				cpu_step_successes += 1
-			else:
-				cpu_body.global_position = old_bot_position
-				cpu_body.velocity = Vector3.ZERO
+	if contact_follow_enabled:
+		cpu_contact_result=cpu_step_motor.advance_contact(cpu_body,delta,false,_cpu_position_allowed)
+		cpu_step_attempts+=int(cpu_contact_result["attempted"])
+		cpu_step_successes+=int(cpu_contact_result["stepped"])
+		if phase == "SEARCHING" and searcher == CPU_ID:
+			var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
+			cpu_search_cells[grid_cell] = true
+	else:
+		cpu_body.move_and_slide()
+		var slide_allowed := Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher)
+		if not slide_allowed:
+			cpu_body.global_position = old_bot_position
+			cpu_body.velocity = Vector3.ZERO
+		if phase == "SEARCHING" and searcher == CPU_ID:
+			var grid_cell := Vector2i(floori(cpu_body.global_position.x / 2.0), floori(cpu_body.global_position.z / 2.0))
+			cpu_search_cells[grid_cell] = true
+		var moved := cpu_body.global_position - old_bot_position
+		var intended_motion := commanded_velocity * delta
+		if slide_allowed and bot_grounded and intended_motion.length() > 0.001 and (
+				cpu_body.is_on_wall() or Vector2(moved.x, moved.z).length() < intended_motion.length() * 0.75):
+			cpu_step_attempts += 1
+			if CharacterStep3D.try_step_after_slide(cpu_body, old_bot_position, intended_motion):
+				if Territory3D.can_enter(CPU_ID, cpu_body.global_position, phase, searcher):
+					cpu_step_successes += 1
+				else:
+					cpu_body.global_position = old_bot_position
+					cpu_body.velocity = Vector3.ZERO
 	# Derive facing and perception from the accepted physical travel, not the
 	# requested route vector before collision/territory resolution.
 	var accepted_motion := (cpu_body.global_position - old_bot_position) / maxf(delta, 0.000001)
@@ -565,7 +574,7 @@ func _advance_bot() -> void:
 			cpu_route_index += 1
 		else:
 			var direction := horizontal.normalized()
-			var flat := VillageLocomotion3D.horizontal_velocity(cpu_body.velocity, direction * cpu_speed, cpu_body.is_on_floor(), get_physics_process_delta_time())
+			var flat := VillageLocomotion3D.horizontal_velocity(cpu_body.velocity, direction * cpu_speed, _cpu_motor_supported(), get_physics_process_delta_time())
 			cpu_body.velocity.x = flat.x
 			cpu_body.velocity.z = flat.z
 	else:
@@ -577,7 +586,7 @@ func _attempt_cpu_draw() -> bool:
 	# Each subsequent frame lays another checked part of the actual line.
 	if phase != "DRAWING" or drawn_cpu_count >= cpu_target or not cpu_nav.built or cpu_draw_travelling or is_instance_valid(cpu_pending_stroke):
 		return false
-	if not cpu_body.is_on_floor() or Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length() > CharacterRig3D.MOVING_SPEED:
+	if not _cpu_motor_supported() or Vector2(cpu_body.velocity.x, cpu_body.velocity.z).length() > CharacterRig3D.MOVING_SPEED:
 		return false
 	cpu_draw_attempts += 1
 	if cpu_contact_patch.is_empty():
@@ -932,6 +941,7 @@ func _advance_phase() -> void:
 		phase_left = configured_meeting_seconds
 		walker.global_position = Vector3(-2, 0.85, 0)
 		cpu_body.global_position = Vector3(2, 0.85, 0)
+		_revalidate_contact_after_reposition()
 		walker.velocity = Vector3.ZERO
 		cpu_body.velocity = Vector3.ZERO
 		yaw = -PI / 2.0
@@ -1006,6 +1016,7 @@ func _begin_search(who: int) -> void:
 	else:
 		walker.global_position = Vector3(-27, 0.85, 0)
 		cpu_body.global_position = Vector3(-3.5, 0.85, 0)
+	_revalidate_contact_after_reposition()
 	walker.velocity = Vector3.ZERO
 	cpu_body.velocity = Vector3.ZERO
 	yaw = -PI / 2.0 if who == HUMAN_ID else PI / 2.0
@@ -2068,6 +2079,7 @@ func _start_ready_match() -> void:
 	walker.velocity = Vector3.ZERO
 	cpu_body.global_position = Vector3(27, 0.85, 0)
 	cpu_body.velocity = Vector3.ZERO
+	_revalidate_contact_after_reposition()
 	yaw = 0.0
 	pitch = -0.14
 	_update_player_camera(0.0, true)
@@ -2078,6 +2090,19 @@ func _start_ready_match() -> void:
 	finish_button.hide()
 	_set_game_cursor()
 	message = "Draw on your side. Hide chalk to keep it safe."
+
+func _cpu_motor_supported() -> bool:
+	return cpu_step_motor.motor_supported(cpu_body) if contact_follow_enabled else cpu_body.is_on_floor()
+
+func _cpu_position_allowed(position: Vector3) -> bool:
+	return Territory3D.can_enter(CPU_ID,position,phase,searcher)
+
+func _revalidate_contact_after_reposition() -> void:
+	if contact_follow_enabled:
+		human_step_motor.revalidate_contact(walker)
+		cpu_step_motor.revalidate_contact(cpu_body)
+		human_contact_result.clear()
+		cpu_contact_result.clear()
 
 func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(HUMAN_ID, position, phase, searcher)

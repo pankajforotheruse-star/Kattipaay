@@ -35,6 +35,10 @@ var surface_material_cache: Dictionary = {}
 var soundscape: VillageSoundscape3D
 var performance_qa: AndroidPerformance3D
 var locomotion := VillageLocomotion3D.new()
+# Default-off until both actual controllers and full-match acceptance pass.
+var contact_follow_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_contact_follow_candidate",false))
+var human_step_motor := CharacterStep3D.new()
+var human_contact_result: Dictionary = {}
 var camera_eye_height: float:
 	get: return camera_rig.camera_eye_height
 	set(value): camera_rig.camera_eye_height = value
@@ -337,6 +341,8 @@ func _make_walker() -> void:
 	avatar.name = "HumanAvatar"
 	walker.add_child(avatar)
 	add_child(walker)
+	if contact_follow_enabled:
+		human_step_motor.revalidate_contact(walker)
 	camera = Camera3D.new()
 	camera.current = true
 	camera.near = 0.06
@@ -392,7 +398,7 @@ func _physics_process(delta: float) -> void:
 	var move := (right * direction.x - forward * direction.y)
 	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) else 5.0) * (0.5 if crouched else 1.0)
 	var desired := _desired_horizontal_motion(move, speed, delta)
-	var on_ground := walker.is_on_floor()
+	var on_ground := human_step_motor.motor_supported(walker) if contact_follow_enabled else walker.is_on_floor()
 	var flat := VillageLocomotion3D.horizontal_velocity(walker.velocity, desired, on_ground, delta)
 	walker.velocity.x = flat.x
 	walker.velocity.z = flat.z
@@ -407,15 +413,18 @@ func _physics_process(delta: float) -> void:
 	else:
 		walker.velocity.y -= VillageLocomotion3D.GRAVITY * delta
 	var before_move := walker.global_position
-	var walker_grounded := walker.is_on_floor()
-	var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
-	walker.move_and_slide()
-	var walker_motion := walker.global_position - before_move
-	if walker_grounded and not jump_now and _player_position_allowed(walker.global_position) and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
-		CharacterStep3D.try_step_after_slide(walker, before_move, commanded_motion)
-	if not _player_position_allowed(walker.global_position):
-		walker.global_position = before_move
-		walker.velocity = Vector3.ZERO
+	var walker_grounded := on_ground
+	if contact_follow_enabled:
+		human_contact_result=human_step_motor.advance_contact(walker,delta,jump_now,_player_position_allowed)
+	else:
+		var commanded_motion := Vector3(walker.velocity.x, 0, walker.velocity.z) * delta
+		walker.move_and_slide()
+		var walker_motion := walker.global_position - before_move
+		if walker_grounded and not jump_now and _player_position_allowed(walker.global_position) and Vector2(walker_motion.x, walker_motion.z).length() < 0.014 and desired.length_squared() > 0.1:
+			CharacterStep3D.try_step_after_slide(walker, before_move, commanded_motion)
+		if not _player_position_allowed(walker.global_position):
+			walker.global_position = before_move
+			walker.velocity = Vector3.ZERO
 	# The accepted displacement includes step resolution and territory rollback.
 	# Presentation must never animate a rejected or obstructed movement command.
 	var accepted_motion := (walker.global_position - before_move) / maxf(delta, 0.000001)

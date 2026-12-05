@@ -171,6 +171,13 @@ jobs:
           timeout 125s ./Godot_v4.4-stable_linux.x86_64 --headless --path . --script res://scripts/tests/ChalkGaon3DCpuRoofMotion.gd --log-file 3d-cpu-roof-motion.log
           grep -q 'CHALK_GAON_3D_CPU_ROOF_MOTION: PASS' 3d-cpu-roof-motion.log
           ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' 3d-cpu-roof-motion.log
+      - name: Opt-in actual human and CPU contact-following controller qualification
+        if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+        run: |
+          set -euo pipefail
+          timeout 100s ./Godot_v4.4-stable_linux.x86_64 --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file 3d-shared-terrain.log
+          grep -q 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' 3d-shared-terrain.log
+          ! grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' 3d-shared-terrain.log
       - name: Independent 3D round state smoke
         run: |
           set -euo pipefail
@@ -212,6 +219,7 @@ jobs:
             3d-migration-smoke.log
             3d-roof-physics.log
             3d-cpu-roof-motion.log
+            3d-shared-terrain.log
             3d-balance.log
             3d-parity.log
             3d-playtest-regression.log

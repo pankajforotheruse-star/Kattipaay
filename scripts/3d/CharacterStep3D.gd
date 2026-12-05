@@ -180,18 +180,25 @@ func _require_support_witness(actor: CharacterBody3D, direction: Vector3) -> voi
 	elif witness_direction.length_squared()<=.000001:
 		witness_direction=Vector3.FORWARD
 
-func _rollback_contact(actor: CharacterBody3D, before: Transform3D, direction: Vector3) -> Dictionary:
+## Explicit repositioning (round transitions, respawns) invalidates native
+## floor state too. Re-query actual support on the next motor tick.
+func revalidate_contact(actor: CharacterBody3D) -> void:
+	reset_contact_follow()
+	if is_instance_valid(actor) and actor.is_inside_tree():
+		_require_support_witness(actor,Vector3.FORWARD)
+
+func _rollback_contact(actor: CharacterBody3D, before: Transform3D, direction: Vector3, attempted: bool = false) -> Dictionary:
 	actor.global_transform=before
 	actor.velocity=Vector3.ZERO
 	_require_support_witness(actor,direction)
-	return {"accepted":false,"stepped":false,"supported":motor_supported(actor),"native_floor":actor.is_on_floor(),"displacement":Vector3.ZERO}
+	return {"accepted":false,"stepped":false,"attempted":attempted,"supported":motor_supported(actor),"native_floor":actor.is_on_floor(),"displacement":Vector3.ZERO}
 
 ## Caller sets velocity using motor_supported() and its existing controller.
 ## Permission callback evaluates the same actor-specific territory rule at
 ## the final position, including after any step. A rejected whole tick
 ## cannot contribute movement, step count, or stale support ownership.
 func advance_contact(actor: CharacterBody3D, delta: float, jumped: bool, position_allowed: Callable) -> Dictionary:
-	var invalid := {"accepted":false,"stepped":false,"supported":false,"native_floor":false,"displacement":Vector3.ZERO}
+	var invalid := {"accepted":false,"stepped":false,"attempted":false,"supported":false,"native_floor":false,"displacement":Vector3.ZERO}
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not actor.velocity.is_finite() or not is_finite(delta) or delta<=0.0 or delta>.1 or not position_allowed.is_valid():
 		return invalid
 	var before := actor.global_transform
@@ -199,7 +206,9 @@ func advance_contact(actor: CharacterBody3D, delta: float, jumped: bool, positio
 	var direction := motion.normalized()
 	var can_step := motor_supported(actor) and not jumped and actor.velocity.y<=.01 and motion.length()>.001
 	var stepped := false
+	var attempted := false
 	if can_step and try_step(actor,motion,.32,true):
+		attempted=true
 		var travel := actor.global_position-before.origin
 		if Vector2(travel.x,travel.z).length()<=motion.length()+.002 and has_immediate_support(actor,direction):
 			stepped=true
@@ -210,9 +219,10 @@ func advance_contact(actor: CharacterBody3D, delta: float, jumped: bool, positio
 		actor.move_and_slide()
 		reset_contact_follow()
 		if not bool(position_allowed.call(actor.global_position)):
-			return _rollback_contact(actor,before,direction)
+			return _rollback_contact(actor,before,direction,attempted)
 		var slide_travel := actor.global_position-before.origin
 		if can_step and (actor.is_on_wall() or Vector2(slide_travel.x,slide_travel.z).length()<motion.length()*.75):
+			attempted=true
 			var post_slide := actor.global_transform
 			if try_step_after_slide(actor,before.origin,motion,.32,true):
 				if has_immediate_support(actor,direction):
@@ -221,5 +231,5 @@ func advance_contact(actor: CharacterBody3D, delta: float, jumped: bool, positio
 				else:
 					actor.global_transform=post_slide
 	if not bool(position_allowed.call(actor.global_position)):
-		return _rollback_contact(actor,before,direction)
-	return {"accepted":true,"stepped":stepped,"supported":motor_supported(actor),"native_floor":actor.is_on_floor(),"displacement":actor.global_position-before.origin}
+		return _rollback_contact(actor,before,direction,attempted)
+	return {"accepted":true,"stepped":stepped,"attempted":attempted,"supported":motor_supported(actor),"native_floor":actor.is_on_floor(),"displacement":actor.global_position-before.origin}
