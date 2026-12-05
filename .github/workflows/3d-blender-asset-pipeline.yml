@@ -72,7 +72,27 @@ jobs:
           unzip -q godot-maintenance.zip
           chmod +x Godot_v4.4.1-stable_linux.x86_64
           echo "GODOT_MAINTENANCE_BIN=$PWD/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
-          VK_ICD_FILENAMES="$icd" XDG_RUNTIME_DIR="$runtime" xvfb-run -a vulkaninfo > "$ASSET_PROBE_DIR/courtyard-vulkan.txt" 2>&1
+          # A transient XCB connection failure must not silently skip the
+          # capability gate. Give each fresh Xvfb instance a bounded try,
+          # retain its own diagnostics and still fail closed after exhaustion.
+          vulkan_ready=0
+          for attempt in 1 2 3; do
+            log="$ASSET_PROBE_DIR/courtyard-vulkan-attempt-$attempt.txt"
+            server_log="$ASSET_PROBE_DIR/courtyard-xvfb-attempt-$attempt.txt"
+            if VK_ICD_FILENAMES="$icd" XDG_RUNTIME_DIR="$runtime" timeout 45s xvfb-run -a -e "$server_log" -s '-screen 0 640x480x24' vulkaninfo > "$log" 2>&1 && grep -q 'VK_KHR_surface' "$log"; then
+              cp "$log" "$ASSET_PROBE_DIR/courtyard-vulkan.txt"
+              vulkan_ready=1
+              break
+            fi
+            echo "::warning::Vulkan/Xvfb capability probe attempt $attempt failed"
+            tail -n 25 "$log" || true
+            if [[ -f "$server_log" ]]; then tail -n 25 "$server_log"; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep 2; fi
+          done
+          if [[ "$vulkan_ready" != 1 ]]; then
+            echo "::error::Vulkan/Xvfb capability probe failed after three attempts"
+            exit 1
+          fi
           grep -q 'VK_KHR_surface' "$ASSET_PROBE_DIR/courtyard-vulkan.txt"
       - name: Verify missing asset is rejected (negative control)
         shell: bash
