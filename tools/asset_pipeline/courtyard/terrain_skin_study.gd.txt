@@ -106,10 +106,10 @@ func _render_skin_matches_pose() -> bool:
 			return false
 		for i in range(skin.get_bind_count()):
 			var named := skin.get_bind_name(i)
-			var bone := avatar.skeleton.find_bone(named) if not named.is_empty() else skin.get_bind_bone(i)
+			var bone: int = avatar.skeleton.find_bone(named) if not named.is_empty() else skin.get_bind_bone(i)
 			if bone<0 or bone>=avatar.skeleton.get_bone_count():
 				return false
-			var expected := avatar.skeleton.get_bone_global_pose(bone)*skin.get_bind_pose(i)
+			var expected: Transform3D = avatar.skeleton.get_bone_global_pose(bone)*skin.get_bind_pose(i)
 			var actual := RenderingServer.skeleton_bone_get_transform(rid,i)
 			if not actual.is_finite() or not actual.is_equal_approx(expected):
 				return false
