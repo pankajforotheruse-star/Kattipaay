@@ -438,6 +438,7 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	if not driver.install_directional(driver.player):
 		failures.append("Combined directional library rejected")
 		return {}
+	driver.lateral_walk_profile = OS.get_environment("MOTION_LATERAL_PROFILE")=="authored_walk_v1"
 	var lock_profile := OS.get_environment("MOTION_FOOT_LOCK_PROFILE")
 	var smooth_backward := lock_profile=="backward_smooth_v2"
 	var lock_enabled := lock_profile=="bounded_v1" or smooth_backward
@@ -723,7 +724,7 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	for mode in ["walk","backward","strafe_left","strafe_right","idle"]:
 		_require(int(states.get(mode,0))>0,"Camera-relative state missing: "+mode)
 	_require(not lock_enabled or (total_attempts>0 and total_accepted>0 and total_attempts==total_accepted+total_rejected),"Foot-lock experiment not exercised")
-	var report := {"profile":"four_authored_directions_with_hysteresis","foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
+	var report := {"profile":"four_authored_directions_with_hysteresis","lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
 		"lock_attempts":total_attempts,"lock_accepted":total_accepted,"lock_rejected":total_rejected,"ticks":count,"bone_checks":samples,
 		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
 	print("CAMERA_RELATIVE_REVIEW: ",JSON.stringify(report))

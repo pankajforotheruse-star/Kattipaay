@@ -212,6 +212,25 @@ jobs:
           "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/gait_contact_profile.py -- "$out/combined-candidate.glb" "$out/gait-contact-profile.json" 2>&1 | tee "$out/gait-contact-profile.log"
           grep -Fq 'GAIT_CONTACT_PROFILE: PASS (measurement only)' "$out/gait-contact-profile.log"
           test -s "$out/gait-contact-profile.json"
+      - name: Author and validate a separate low-lift lateral walk library
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$ASSET_PROBE_DIR/lateral-walk"
+          mkdir -p "$out"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python-expr 'import sys,unittest; sys.path.insert(0,"tools/asset_pipeline/animations"); result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName("test_lateral_gait")); assert result.wasSuccessful()' 2>&1 | tee "$out/authoring-tests.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/author_lateral_gait.py -- "$ASSET_PROBE_DIR/directional-combined/combined-candidate.glb" "$out" 2>&1 | tee "$out/authoring.log"
+          grep -Fq 'LATERAL_WALK_AUTHORING: PASS (offline candidate)' "$out/authoring.log"
+          test -s "$out/lateral-walk-profile.json"
+          DIRECTIONAL_ARM_MASK=1 UAL_GLB="$out/lateral-walk-candidate.glb" UAL_REPORT="$out/godot-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_directional_retarget.gd 2>&1 | tee "$out/godot.log"
+          grep -Fq 'DIRECTIONAL_RETARGET: PASS clips=3' "$out/godot.log"
+          UAL_GLB="$out/lateral-walk-candidate.glb" UAL_REPORT="$out/core-report.json" "$GODOT_BIN" --headless --path "$ASSET_PROBE_PROJECT" --script res://check_retarget.gd 2>&1 | tee "$out/core.log"
+          grep -Fq 'UAL_GODOT: PASS' "$out/core.log"
+          cp "$out/lateral-walk-candidate.glb" "$out/combined-candidate.glb"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/render_retarget_review.py -- "$out" combined 2>&1 | tee "$out/render.log"
+          rm "$out/combined-candidate.glb"
+          grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/"*.log; then exit 1; fi
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
@@ -408,6 +427,57 @@ jobs:
           if errors:
               raise SystemExit('Foot-lock candidate rejected: '+ '; '.join(errors))
           print('FOOT_LOCK_QUALITY: PASS')
+          PY
+      - name: A/B qualify authored lateral gait through actual camera-relative input
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          out="$ASSET_PROBE_DIR/lateral-walk-lab"
+          mkdir -p "$out"
+          UAL_GLB="$ASSET_PROBE_DIR/lateral-walk/lateral-walk-candidate.glb" MOTION_DIRECTION_PROFILE=camera_relative MOTION_LATERAL_PROFILE=authored_walk_v1 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$out/lab.log"
+          grep -Fq 'CAMERA_RELATIVE_REVIEW:' "$out/lab.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$out/lab.log"; then exit 1; fi
+          test "$(find "$out" -name 'camera-relative-*.png' -size +0c | wc -l)" -eq 378
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$out/camera-relative-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$out/camera-relative-review.mp4"
+          test -s "$out/camera-relative-review.mp4"
+          python3 - "$ASSET_PROBE_DIR" <<'PY'
+          import json, math, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          before,after=[json.loads((root/p/'lab-report.json').read_text())['camera_relative_review'] for p in ('camera-relative-lab','lateral-walk-lab')]
+          a,b=before['phases'],after['phases']
+          errors=[]
+          def check(ok,message):
+              if not ok: errors.append(message)
+          check(not before['lateral_walk_profile'] and after['lateral_walk_profile'],'Wrong lateral A/B profiles')
+          check(not before['foot_lock_enabled'] and not after['foot_lock_enabled'],'Isolate authored gait from foot locking')
+          check(before['ticks']==after['ticks']==1890 and before['bone_checks']==after['bone_checks'],'Incomplete movement')
+          check(before['states']==after['states'],'State coverage changed')
+          check(abs(before['peak_speed']-after['peak_speed'])<.001,'Physical speed changed')
+          check(set(a)==set(b),'Different phases')
+          check(after['max_penetration_m']<.012,'Floor penetration')
+          phases={}
+          for n in sorted(a.keys()&b.keys()):
+              x,y=a[n],b[n]
+              check(math.dist(x['net_displacement'],y['net_displacement'])<.003,'Displacement changed: '+n)
+              check(x['settled_ticks']==y['settled_ticks'],'Settled ticks changed: '+n)
+              check(y['max_local_bone_step_rad']<=x['max_local_bone_step_rad']+.15,'Excessive pose step: '+n)
+              target=n.startswith(('left_yaw_','right_yaw_'))
+              if target:
+                  # A changed gait has a changed contact mask. Demand greater
+                  # coverage as well as less drift; do not compare a sparse subset.
+                  check(y['near_floor_samples']>=max(20,x['near_floor_samples']),'Insufficient lateral contact: '+n)
+                  check(y['mean_toe_drift_mps']<=.70*x['mean_toe_drift_mps'],'Lateral drift must improve >=30%: '+n)
+              elif x['near_floor_samples']>0:
+                  check(y['mean_toe_drift_mps']<=1.10*x['mean_toe_drift_mps'],'Other gait regressed >10%: '+n)
+              phases[n]={'baseline_samples':x['near_floor_samples'],'candidate_samples':y['near_floor_samples'],'baseline_mean_mps':x['mean_toe_drift_mps'],'candidate_mean_mps':y['mean_toe_drift_mps'],'baseline_pose_step_rad':x['max_local_bone_step_rad'],'candidate_pose_step_rad':y['max_local_bone_step_rad']}
+          report={'status':'pass' if not errors else 'rejected','phases':phases,'failures':errors}
+          (root/'lateral-walk-comparison.json').write_text(json.dumps(report,indent=2))
+          print('LATERAL_WALK_COMPARISON',json.dumps(report))
+          if errors: raise SystemExit('Authored lateral candidate rejected: '+ '; '.join(errors))
+          print('LATERAL_WALK_QUALITY: PASS')
           PY
       - name: Preserve qualification evidence
         if: always()
