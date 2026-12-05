@@ -13,6 +13,30 @@ static func _has_walkable_contact(actor: CharacterBody3D, collision: KinematicCo
 			return true
 	return false
 
+## A capsule can first touch the sharp lip of a real curb at an oblique
+## normal even though the actual surface immediately beyond that contact
+## is horizontal. Verify that same collider at a tiny forward offset.
+## Never use a distant ray as a substitute for the capsule sweep.
+static func _has_edge_support(actor: CharacterBody3D, collision: KinematicCollision3D, direction: Vector3) -> bool:
+	var minimum_dot := cos(actor.floor_max_angle)
+	for i in range(collision.get_collision_count()):
+		var n := collision.get_normal(i)
+		if n.y<=0.20 or n.y>=minimum_dot or n.dot(direction)>=-0.1:
+			continue
+		var point := collision.get_position(i)
+		if not point.is_finite():
+			continue
+		var witness := point+direction*.015
+		var query := PhysicsRayQueryParameters3D.create(witness+Vector3.UP*.04,witness-Vector3.UP*.025,actor.collision_mask,[actor.get_rid()])
+		var hit := actor.get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty() or hit["rid"]!=collision.get_collider_rid(i) or not hit["collider"] is StaticBody3D:
+			continue
+		var normal: Vector3 = hit["normal"]
+		var at: Vector3 = hit["position"]
+		if normal.is_finite() and at.is_finite() and normal.y>=minimum_dot and absf(at.y-point.y)<=.012:
+			return true
+	return false
+
 static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false
@@ -38,7 +62,7 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	var landing := KinematicCollision3D.new()
 	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
 		return false
-	if not _has_walkable_contact(actor,landing):
+	if not _has_walkable_contact(actor,landing) and not _has_edge_support(actor,landing,horizontal_motion.normalized()):
 		return false
 	var descent := landing.get_travel()
 	var achieved_rise := step_height+descent.y
