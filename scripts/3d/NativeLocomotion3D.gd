@@ -13,6 +13,9 @@ const DIRECTION_HYSTERESIS := 0.12
 const DIAGONAL_REQUIRED := {"forward_left":"walk_forward_left","forward_right":"walk_forward_right","backward_left":"walk_backward_left","backward_right":"walk_backward_right"}
 const EIGHT_WAY_HYSTERESIS := 0.045
 const EIGHT_WAY_BLEND := 0.24
+# Avoid nested crossfade restarts on transient acceleration headings.
+# Only standing visual selection is delayed; physics and action precedence are unchanged.
+const EIGHT_WAY_CONFIRM_SECONDS := 0.05
 const STANDING_GAITS := ["idle","walk","jog","backward","strafe_left","strafe_right","forward_left","forward_right","backward_left","backward_right"]
 # Unit playback stance estimates from the actual retargeted toe trajectories.
 # Provisional: source gait has a forward component during lateral travel.
@@ -49,6 +52,8 @@ var spawn_elapsed := 0.0
 var directional_enabled := false
 var lateral_walk_profile := false
 var eight_way_enabled := false
+var pending_gait := ""
+var pending_gait_seconds := 0.0
 
 func install(candidate: AnimationPlayer) -> bool:
 	return _install(candidate,false)
@@ -108,6 +113,8 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 	return true
 
 func _enter(next: String, blend: float = 0.16) -> void:
+	pending_gait = ""
+	pending_gait_seconds = 0.0
 	if next == state:
 		return
 	if eight_way_enabled and state in STANDING_GAITS and next in STANDING_GAITS:
@@ -169,6 +176,20 @@ func _eight_way_direction(local: Vector3) -> String:
 		best=previous
 	return ("jog" if jogging else "walk") if best=="forward" else best
 
+## Confirm a newly selected standing gait for a bounded interval. A rapid
+## reversal can cross multiple sectors in two or three physics ticks.
+## Do not repeatedly interrupt the AnimationPlayer's active crossfade.
+func _enter_standing(next: String, delta: float) -> void:
+	if not eight_way_enabled or next == state or next == "idle" or state == "idle" or not state in STANDING_GAITS:
+		_enter(next)
+		return
+	if next != pending_gait:
+		pending_gait = next
+		pending_gait_seconds = 0.0
+	pending_gait_seconds += delta
+	if pending_gait_seconds + 0.000001 >= EIGHT_WAY_CONFIRM_SECONDS:
+		_enter(next)
+
 func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool, jumped: bool, local: Vector3) -> bool:
 	if not is_instance_valid(player) or not is_finite(delta) or delta < 0.0 or not is_finite(planar_speed) or planar_speed < 0.0:
 		return false
@@ -201,7 +222,7 @@ func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool,
 		if crouched:
 			_enter("crouch_walk" if moving else "crouch_idle")
 		else:
-			_enter((_standing_direction(local) if directional_enabled else ("jog" if jogging else "walk")) if moving else "idle")
+			_enter_standing((_standing_direction(local) if directional_enabled else ("jog" if jogging else "walk")) if moving else "idle",delta)
 	var target_rate := 1.0
 	match state:
 		"walk":
