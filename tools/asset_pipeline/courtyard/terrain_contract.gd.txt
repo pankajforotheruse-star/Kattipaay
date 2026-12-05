@@ -124,6 +124,61 @@ func _slope(angle: float, name: String, expect_climb: bool, downhill: bool = fal
 	else:
 		_check(floor_ticks<10 or moved.y<.10,name+": steep slope is not a walkable floor")
 
+## Compare the entire real-body trace against the native motor on
+## a continuous slope. The curb candidate must not replace normal ramp
+## locomotion with manual transforms. Both runs begin independently.
+func _ramp_trace(angle: float,speed: float,direction: float,candidate: bool) -> Dictionary:
+	await _setup(false)
+	var tilt := deg_to_rad(angle)
+	var n := Vector3(-sin(tilt),cos(tilt),0)
+	_box(-n*.20,Vector3(10,.4,4),tilt)
+	var start_x := -direction*1.5
+	actor.position=Vector3(start_x,start_x*tan(tilt)+1.2,0)
+	await physics_frame
+	for i in range(75):
+		actor.velocity=Vector3(0,actor.velocity.y-Motor.GRAVITY*DT,0)
+		actor.move_and_slide()
+		await physics_frame
+	var origin := actor.position
+	var adapter := Step.new()
+	var trace: Array = []
+	var steps := 0
+	var floor_ticks := 0
+	for tick in range(40):
+		var supported := adapter.motor_supported(actor) if candidate else actor.is_on_floor()
+		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*speed,0,0),supported,DT)
+		actor.velocity=Vector3(flat.x,-.1 if supported else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
+		if candidate:
+			var move: Dictionary = adapter.advance_contact(actor,DT,false,_allow_position)
+			steps+=int(move["stepped"])
+		else:
+			actor.move_and_slide()
+		floor_ticks+=int(actor.is_on_floor())
+		trace.append({"position":actor.position,"velocity":actor.velocity,"floor":actor.is_on_floor()})
+		await physics_frame
+	return {"trace":trace,"steps":steps,"floor_ticks":floor_ticks,"displacement":actor.position-origin}
+
+func _shared_slope_parity(angle: float,speed: float,direction: float) -> void:
+	var baseline: Dictionary=await _ramp_trace(angle,speed,direction,false)
+	var candidate: Dictionary=await _ramp_trace(angle,speed,direction,true)
+	var name := "shared_ramp_"+str(angle)+"_"+str(speed)+"_"+str(direction)
+	var max_position_error := 0.0
+	var max_velocity_error := 0.0
+	var floor_mismatches := 0
+	for tick in range(baseline["trace"].size()):
+		var left: Dictionary=baseline["trace"][tick]
+		var right: Dictionary=candidate["trace"][tick]
+		var p: Vector3=left["position"]-right["position"]
+		var v: Vector3=left["velocity"]-right["velocity"]
+		max_position_error=maxf(max_position_error,p.length())
+		max_velocity_error=maxf(max_velocity_error,v.length())
+		floor_mismatches+=int(left["floor"]!=right["floor"])
+	_check(candidate["steps"]==0,name+": no artificial step on continuous walkable ramp")
+	_check(max_position_error<.0001 and max_velocity_error<.0001 and floor_mismatches==0,name+": exact native ramp trace parity")
+	var moved: Vector3=candidate["displacement"]
+	_check(moved.x*direction>.5 and moved.y*direction>.15 and candidate["floor_ticks"]>=38,name+": actual supported ramp traversal")
+	results[name]={"steps":candidate["steps"],"floor_ticks":candidate["floor_ticks"],"max_position_error_m":max_position_error,"max_velocity_error_mps":max_velocity_error,"floor_mismatches":floor_mismatches,"displacement":[moved.x,moved.y,moved.z]}
+
 ## Real walking off a ledge must become airborne, not manufacture a step
 ## or bridge an unsupported gap. A lower catch floor bounds the fixture.
 func _gap() -> void:
@@ -430,6 +485,10 @@ func _run() -> void:
 	await _shared_motor_route("shared_human_walk",1.0,1.65,.18)
 	await _shared_motor_route("shared_cpu_reverse",-1.0,5.0,.28)
 	await _shared_gap()
+	await _shared_slope_parity(20.0,1.65,1.0)
+	await _shared_slope_parity(20.0,5.0,1.0)
+	await _shared_slope_parity(20.0,5.0,-1.0)
+	await _shared_slope_parity(35.0,5.0,1.0)
 	print("TERRAIN_CONTRACT_REPORT: ",JSON.stringify(results))
 	fixture.queue_free()
 	await physics_frame

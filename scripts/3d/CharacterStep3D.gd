@@ -66,6 +66,34 @@ static func has_immediate_support(actor: CharacterBody3D, direction: Vector3) ->
 		return false
 	return _has_walkable_contact(actor,collision) or is_finite(_edge_support_height(actor,collision,direction.normalized()))
 
+## The incremental sweep is a curb solver, not a second slope motor.
+## Require the actual landing contact to belong to a static level top.
+## A rounded capsule can have an inclined contact normal at a sharp lip;
+## use a tiny same-collider witness there, not a distant ground ray.
+static func _has_static_level_top(actor: CharacterBody3D, landing: KinematicCollision3D, direction: Vector3) -> bool:
+	for i in range(landing.get_collision_count()):
+		if not landing.get_collider(i) is StaticBody3D:
+			continue
+		var point := landing.get_position(i)
+		var normal := landing.get_normal(i)
+		if not point.is_finite() or not normal.is_finite():
+			continue
+		if normal.y>=.999:
+			return true
+		if normal.y<=.20 or normal.dot(direction)>=-.1:
+			continue
+		var witness := point+direction*.015
+		var query := PhysicsRayQueryParameters3D.create(witness+Vector3.UP*.04,witness-Vector3.UP*.025,actor.collision_mask,[actor.get_rid()])
+		query.collide_with_areas=false
+		var hit := actor.get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty() or hit["rid"]!=landing.get_collider_rid(i):
+			continue
+		var top_normal: Vector3=hit["normal"]
+		var top: Vector3=hit["position"]
+		if top_normal.is_finite() and top.is_finite() and top_normal.y>=.999 and absf(top.y-point.y)<=.012:
+			return true
+	return false
+
 static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32, follow_contact: bool = false) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false
@@ -92,6 +120,8 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	# Require a positive supported rise, not just any floor below a ray.
 	var landing := KinematicCollision3D.new()
 	if not actor.test_move(advanced,Vector3.DOWN*(step_height+SUPPORT_PROBE),landing,actor.safe_margin,false,4):
+		return false
+	if follow_contact and not _has_static_level_top(actor,landing,horizontal_motion.normalized()):
 		return false
 	var walkable_landing := _has_walkable_contact(actor,landing)
 	var edge_height := INF
