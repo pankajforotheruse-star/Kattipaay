@@ -155,3 +155,106 @@ func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCount
 		item["corrected_clearance"]=corrected["clearance"]
 		accepted+=1
 	return {"feet":feet,"accepted":accepted}
+
+## Experimental stateful additive IK. The previous instantaneous solve
+## remains available as a baseline. Each call starts from a fresh authored
+## pose, never from last tick's corrected skeleton. State is rig-local.
+var temporal_rotations: Dictionary = {}
+var temporal_rig_id: int = 0
+
+func reset_temporal() -> void:
+	temporal_rotations.clear()
+	temporal_rig_id=0
+
+func correct_vertical_temporal(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCounted, solver: RefCounted, chains: Array[Vector3i], grounded: bool, reference_y: float, delta: float) -> Dictionary:
+	if not is_instance_valid(rig) or not is_instance_valid(contact) or not is_instance_valid(solver) or chains.size()!=2 or not is_finite(delta) or delta<=0.0:
+		reset_temporal()
+		return {"feet":[],"accepted":0}
+	if temporal_rig_id!=rig.get_instance_id():
+		reset_temporal()
+		temporal_rig_id=rig.get_instance_id()
+	var authored: Dictionary = {}
+	for chain in chains:
+		if mini(chain.x,mini(chain.y,chain.z))<0 or maxi(chain.x,maxi(chain.y,chain.z))>=rig.get_bone_count() or rig.get_bone_parent(chain.y)!=chain.x or rig.get_bone_parent(chain.z)!=chain.y:
+			reset_temporal()
+			return {"feet":[],"accepted":0}
+		for bone in [chain.x,chain.y,chain.z]:
+			if authored.has(bone):
+				reset_temporal()
+				return {"feet":[],"accepted":0}
+			authored[bone]=rig.get_bone_pose_rotation(bone)
+	var target := correct_vertical(actor,rig,contact,solver,chains,grounded,reference_y)
+	var feet: Array = target["feet"]
+	if feet.size()!=2:
+		reset_temporal()
+		return {"feet":[],"accepted":0}
+	var desired: Dictionary = {}
+	for bone in authored:
+		var raw: Quaternion = authored[bone]
+		desired[bone]=(raw.inverse()*rig.get_bone_pose_rotation(bone)).normalized()
+		rig.set_bone_pose_rotation(bone,raw)
+	rig.force_update_all_bone_transforms()
+	var accepted := 0
+	for side in range(2):
+		var chain := chains[side]
+		var item: Dictionary = feet[side]
+		var supported: bool = item.get("supported",false)
+		var near: bool = item.get("near_contact",false)
+		var target_accepted: bool = item.get("accepted",false)
+		item["accepted"]=false
+		item["instant_accepted"]=target_accepted
+		if supported:
+			item["corrected_clearance"]=item["clearance"]
+		var raw_foot := rig.get_bone_global_pose(chain.z)
+		var candidate: Dictionary = {}
+		var active := false
+		for bone in [chain.x,chain.y,chain.z]:
+			var previous: Quaternion = temporal_rotations.get(bone,Quaternion.IDENTITY)
+			var goal: Quaternion = desired[bone] if target_accepted else Quaternion.IDENTITY
+			var correction: Quaternion = solver.call("smooth_rotation_correction",previous,goal,delta)
+			candidate[bone]=correction
+			active=active or correction.angle_to(Quaternion.IDENTITY)>0.00001
+			var raw: Quaternion = authored[bone]
+			rig.set_bone_pose_rotation(bone,(raw*correction).normalized())
+		rig.force_update_all_bone_transforms()
+		var candidate_foot := rig.get_bone_global_pose(chain.z)
+		var shift := rig.global_basis*(candidate_foot.origin-raw_foot.origin)
+		var angle := raw_foot.basis.orthonormalized().get_rotation_quaternion().angle_to(candidate_foot.basis.orthonormalized().get_rotation_quaternion())
+		var valid := grounded and shift.is_finite() and shift.length()<=MAX_CORRECTION+.001 and Vector2(shift.x,shift.z).length()<=.025 and angle<=.10
+		var corrected: Dictionary = {}
+		if valid and active and supported:
+			var evaluated: Array = contact.call("sole_world_points")
+			if evaluated.size()==2:
+				corrected=sample_foot(actor,evaluated[side],grounded,reference_y)
+			valid=corrected.get("supported",false)
+			if valid:
+				var normal: Vector3 = corrected["normal"]
+				var old_normal: Vector3 = item["normal"]
+				var clearance: float = corrected["clearance"]
+				var raw_clearance: float = item["clearance"]
+				valid=normal.dot(old_normal)>=NORMAL_COHERENCE and absf(float(corrected["height"])-float(item["height"]))<=.008
+				valid=valid and clearance>=minf(0.0,raw_clearance)-.001
+				if near:
+					valid=valid and absf(clearance-TARGET_CLEARANCE)<=absf(raw_clearance-TARGET_CLEARANCE)+.001
+		elif active and not supported:
+			# Unsupported feet cannot acquire or retain a ground anchor.
+			# Only upward/neutral visual release is allowed; otherwise reset.
+			valid=valid and not target_accepted and shift.y>=-.002
+		if not valid:
+			for bone in candidate:
+				rig.set_bone_pose_rotation(bone,authored[bone])
+				temporal_rotations.erase(bone)
+			rig.force_update_all_bone_transforms()
+			if active:
+				item["temporal_reason"]="unsafe_partial_pose_reset"
+			continue
+		for bone in candidate:
+			temporal_rotations[bone]=candidate[bone]
+		if active and supported and not corrected.is_empty():
+			item["corrected_clearance"]=corrected["clearance"]
+			if near and absf(float(corrected["clearance"])-TARGET_CLEARANCE)<absf(float(item["clearance"])-TARGET_CLEARANCE)-.0001:
+				item["accepted"]=true
+				accepted+=1
+		elif active:
+			item["temporal_reason"]="unsupported_visual_release"
+	return {"feet":feet,"accepted":accepted}

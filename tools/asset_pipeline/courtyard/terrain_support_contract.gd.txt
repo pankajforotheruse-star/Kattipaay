@@ -195,6 +195,28 @@ func _weighted_leg() -> void:
 	var air: Dictionary = probe.call("correct_vertical",actor,rig,contact,solver,chains,false,0.0)
 	_check(int(air.get("accepted",0))==0,"Airborne correction disabled")
 	_check(rig.get_bone_global_pose(5).is_equal_approx(unchanged),"Airborne pose untouched")
+	# Fresh authored pose each tick, persistent temporal correction only.
+	probe.call("reset_temporal")
+	var prior: Array[Quaternion] = [Quaternion.IDENTITY,Quaternion.IDENTITY,Quaternion.IDENTITY]
+	var temporal_accepted := 0
+	for tick in range(15):
+		rig.reset_bone_poses()
+		rig.force_update_all_bone_transforms()
+		var temporal: Dictionary = probe.call("correct_vertical_temporal",actor,rig,contact,solver,chains,true,0.0,1.0/60.0)
+		temporal_accepted+=int(temporal.get("accepted",0))
+		for i in range(3):
+			var q := rig.get_bone_pose_rotation(3+i)
+			_check(prior[i].angle_to(q)<=.081,"Temporal additive rotation rate bounded")
+			prior[i]=q
+		_check(rig.get_bone_global_pose(2).is_equal_approx(left_before),"Temporal correction leaves other foot unchanged")
+		_check(actor.global_transform.is_equal_approx(before),"Temporal correction leaves physical actor unchanged")
+	_check(temporal_accepted>0,"Temporal correction improves weighted raised foot")
+	rig.reset_bone_poses()
+	rig.force_update_all_bone_transforms()
+	var fresh := rig.get_bone_global_pose(5)
+	var airborne: Dictionary = probe.call("correct_vertical_temporal",actor,rig,contact,solver,chains,false,0.0,1.0/60.0)
+	_check(int(airborne.get("accepted",0))==0 and rig.get_bone_global_pose(5).is_equal_approx(fresh),"Airborne temporal correction fails closed")
+	probe.call("reset_temporal")
 
 func _finish() -> void:
 	if failures.is_empty():
