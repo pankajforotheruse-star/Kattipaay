@@ -1,0 +1,41 @@
+name: Native directional motion contract
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-directional-motion-contract.yml'
+      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'tools/asset_pipeline/animations/directional_motion_contract.gd.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate opt-in directional animation contract in Godot 4.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/native-directional"
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 15 --max-time 100 'https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip' -o "$RUNNER_TEMP/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP"
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          chmod +x "$godot"
+          p="$RUNNER_TEMP/native-directional"
+          printf '%s\n' 'config_version=5' '[application]' 'config/name="Native directional contract"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
+          cp scripts/3d/NativeLocomotion3D.gd "$p/"
+          cp tools/asset_pipeline/animations/directional_motion_contract.gd.txt "$p/contract.gd"
+          timeout 45s "$godot" --headless --path "$p" --script res://contract.gd 2>&1 | tee "$p/contract.log"
+          grep -Fq 'NATIVE_DIRECTIONAL_CONTRACT: PASS' "$p/contract.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/contract.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directional-motion-contract
+          path: ${{ runner.temp }}/native-directional/contract.log
+          if-no-files-found: warn
+          retention-days: 14

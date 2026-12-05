@@ -1,0 +1,108 @@
+extends SceneTree
+## Deterministic public API contract for the optional 11-clip driver.
+## Independent of meshes, Blender and the full game world.
+const Motion := preload("res://NativeLocomotion3D.gd")
+const STEP := 1.0/60.0
+const BASE_CLIPS := ["idle_loop","walk_loop","jog_fwd_loop","crouch_idle_loop","crouch_fwd_loop","jump_start","jump_loop","jump_land"]
+const DIRECTION_CLIPS := ["walking_backwards","running_strafe_left","running_strafe_right"]
+var failures: Array[String] = []
+var checks := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, message: String) -> void:
+	checks += 1
+	if not ok:
+		failures.append(message)
+
+func _fixture(directional: bool, duplicate: bool = false) -> AnimationPlayer:
+	var holder := Node3D.new()
+	root.add_child(holder)
+	var pose := Node3D.new()
+	pose.name = "Pose"
+	holder.add_child(pose)
+	var player := AnimationPlayer.new()
+	holder.add_child(player)
+	var library := AnimationLibrary.new()
+	var names: Array = BASE_CLIPS.duplicate()
+	if directional:
+		names.append_array(DIRECTION_CLIPS)
+	for key in names:
+		var clip := Animation.new()
+		clip.length = 1.0
+		var track := clip.add_track(Animation.TYPE_VALUE)
+		clip.track_set_path(track,NodePath("Pose:position"))
+		clip.track_insert_key(track,0.0,Vector3.ZERO)
+		clip.track_insert_key(track,1.0,Vector3.ZERO)
+		library.add_animation("CG_"+String(key),clip)
+	player.add_animation_library("",library)
+	if duplicate:
+		var second := AnimationLibrary.new()
+		second.add_animation("CG_walking_backwards",library.get_animation("CG_walking_backwards").duplicate())
+		player.add_animation_library("duplicate",second)
+	return player
+
+func _direction_tick(driver: RefCounted, velocity: Vector3, yaw: float, grounded: bool = true, crouched: bool = false, jumped: bool = false) -> bool:
+	return bool(driver.call("update_directional",STEP,velocity,yaw,grounded,crouched,jumped))
+
+func _run() -> void:
+	var driver := Motion.new()
+	_check(driver.has_method("install_directional"),"Missing opt-in 11-clip install API")
+	_check(driver.has_method("update_directional"),"Missing accepted-velocity update API")
+	if not failures.is_empty():
+		_finish()
+		return
+	var legacy := _fixture(false)
+	var full := _fixture(true)
+	var duplicate := _fixture(true,true)
+	_check(driver.install(legacy),"Existing eight-clip installation remains valid")
+	_check(driver.update(STEP,1.65,true,false,false) and driver.state=="walk","Legacy speed-only walk unchanged")
+	_check(not bool(driver.call("install_directional",legacy)),"Reject missing directional clips")
+	_check(not bool(driver.call("install_directional",duplicate)),"Reject duplicate directional clip")
+	_check(bool(driver.call("install_directional",full)),"Accept complete eleven-clip library")
+	_check(driver.clips.size()==11,"All eleven states mapped")
+	for yaw in [0.0,PI*0.5,-PI*0.75]:
+		var basis := Basis(Vector3.UP,yaw)
+		var directions: Array[Vector3] = [Vector3.FORWARD,Vector3.BACK,Vector3.LEFT,Vector3.RIGHT]
+		var expected := ["walk","backward","strafe_left","strafe_right"]
+		for i in range(directions.size()):
+			var velocity := basis*directions[i]*1.65
+			for tick in range(24):
+				_check(_direction_tick(driver,velocity,yaw),"Accepted directional tick")
+			_check(driver.state==expected[i],"Cardinal motion at heading %.3f: expected %s got %s"%[yaw,expected[i],driver.state])
+			_check(driver.player.get_animation(driver.clips[driver.state]).loop_mode==Animation.LOOP_LINEAR,"Directional locomotion loops")
+	# Stable near a diagonal: do not thrash clips as small input noise changes.
+	_direction_tick(driver,Vector3.RIGHT*1.65,0.0)
+	for tick in range(40):
+		var velocity := Vector3(1.0,0.0,-(1.02 if tick%2==0 else 0.98)).normalized()*1.65
+		_check(_direction_tick(driver,velocity,0.0) and driver.state=="strafe_right","Hysteresis retains neighbouring gait near diagonal")
+	_check(_direction_tick(driver,Vector3.ZERO,0.0) and driver.state=="idle","No accepted displacement means idle")
+	_check(_direction_tick(driver,Vector3.LEFT*0.95,0.0,true,true) and driver.state=="crouch_walk","Crouch overrides directional standing gait")
+	_check(_direction_tick(driver,Vector3.ZERO,0.0,true,true) and driver.state=="crouch_idle","Stationary crouch preserved")
+	_check(_direction_tick(driver,Vector3.RIGHT*1.65,0.0,false,false,true) and driver.state=="takeoff","Jump overrides standing direction")
+	for tick in range(20):
+		_direction_tick(driver,Vector3.RIGHT*1.65,0.0,false)
+	_check(driver.state=="air","Airborne gait preserved")
+	_check(_direction_tick(driver,Vector3.LEFT*1.65,0.0,true) and driver.state=="land","Landing overrides direction")
+	for tick in range(30):
+		_direction_tick(driver,Vector3.LEFT*1.65,0.0)
+	_check(driver.state=="strafe_left","Standing direction resumes after landing")
+	_check(not _direction_tick(driver,Vector3(INF,0,0),0.0),"Reject invalid velocity")
+	_check(not _direction_tick(driver,Vector3.RIGHT,INF),"Reject invalid heading")
+	_check(driver.install(legacy) and driver.clips.size()==8,"Explicit reinstall restores legacy profile")
+	_check(not _direction_tick(driver,Vector3.LEFT,0.0),"Directional update rejected on legacy install")
+	_finish()
+
+func _finish() -> void:
+	for child in root.get_children():
+		child.queue_free()
+	await process_frame
+	await process_frame
+	if failures.is_empty():
+		print("NATIVE_DIRECTIONAL_CONTRACT: PASS checks=",checks)
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("NATIVE_DIRECTIONAL_CONTRACT: "+issue)
+		quit(1)
