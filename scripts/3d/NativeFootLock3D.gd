@@ -158,3 +158,21 @@ func apply_leg(rig: Skeleton3D, chain: Vector3i, world_offset: Vector3) -> bool:
 		rig.set_bone_pose_rotation(chain.z,saved[2])
 		rig.force_update_all_bone_transforms()
 	return ok
+
+## Smooth only the additive local IK correction relative to the authored
+## animation, never the complete pose. At 60 Hz this permits at most 0.08
+## rad of correction change per tick. The candidate must still pass actual
+## evaluated-pose and sole-clearance checks.
+func smooth_rotation_correction(previous: Quaternion, desired: Quaternion, delta: float) -> Quaternion:
+	if not previous.is_finite() or previous.length_squared()<=EPS:
+		return Quaternion.IDENTITY
+	var start := previous.normalized()
+	if not desired.is_finite() or desired.length_squared()<=EPS or not is_finite(delta) or delta<=0.0:
+		return start
+	var goal := desired.normalized()
+	if start.dot(goal)<0.0:
+		goal=-goal
+	var angle := start.angle_to(goal)
+	if angle<=EPS:
+		return goal
+	return start.slerp(goal,minf(1.0,4.8*minf(delta,0.1)/angle)).normalized()
