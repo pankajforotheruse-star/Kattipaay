@@ -350,7 +350,7 @@ jobs:
           cp tools/asset_pipeline/courtyard/courtyard.tscn.txt "$project/courtyard.tscn"
           cp tools/asset_pipeline/courtyard/CourtyardPreview3D.gd.txt "$project/CourtyardPreview3D.gd"
           cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$project/CourtyardAvatarCandidate3D.gd"
-          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$project/"
+          cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$project/"
           cp "$ASSET_PROBE_DIR/courtyard-art/courtyard.glb" "$ASSET_PROBE_DIR/courtyard-art/courtyard-collision.json" "$project/"
           cp "$ASSET_PROBE_DIR/retarget/retarget-candidate.glb" "$project/character.glb"
           cp assets/3d/production/THIRD_PARTY_NOTICES.md "$project/THIRD_PARTY_NOTICES.md"
@@ -501,6 +501,28 @@ jobs:
           if errors: raise SystemExit('Authored eight-way candidate rejected: '+ '; '.join(errors))
           print('EIGHT_WAY_QUALITY: PASS')
           PY
+      - name: Integrate expanded motion in a separate playable courtyard
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          project="$ASSET_PROBE_DIR/playable-directional-courtyard"
+          cp -a "$ASSET_PROBE_DIR/playable-courtyard" "$project"
+          cp "$ASSET_PROBE_DIR/diagonal-walk/diagonal-walk-candidate.glb" "$project/character.glb"
+          export COURTYARD_QA_OUT="$ASSET_PROBE_DIR/directional-courtyard-evidence"
+          mkdir -p "$COURTYARD_QA_OUT"
+          timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_MAINTENANCE_BIN" --audio-driver Dummy --rendering-method gl_compatibility --path "$project" --import 2>&1 | tee "$COURTYARD_QA_OUT/import.log"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|Parse Error|ObjectDB instances leaked|resources still in use|Leaked instance:' "$COURTYARD_QA_OUT/import.log"; then exit 1; fi
+          timeout 300s xvfb-run -a -s '-screen 0 1280x720x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path "$project" -- --courtyard-qa --courtyard-directional 2>&1 | tee "$COURTYARD_QA_OUT/play.log"
+          grep -Fq 'DIRECTIONAL_COURTYARD: PASS' "$COURTYARD_QA_OUT/play.log"
+          test "$(find "$COURTYARD_QA_OUT" -name 'courtyard-*.png' -size +0c | wc -l)" -eq 144
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$COURTYARD_QA_OUT/courtyard-%03d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$COURTYARD_QA_OUT/courtyard-review.mp4"
+          if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$COURTYARD_QA_OUT/play.log"; then exit 1; fi
+          rm -rf "$project/.godot"
+          printf '\nExpanded experimental profile: launch Godot 4.4 with --path . -- --courtyard-directional. Walking directions only qualified; directional running/crouch gait, terrain, and drawing remain experimental.\n' >> "$project/README.md"
+          (cd "$ASSET_PROBE_DIR" && zip -qr directional-courtyard-study.zip playable-directional-courtyard)
+          test -s "$ASSET_PROBE_DIR/directional-courtyard-study.zip"
       - name: Preserve qualification evidence
         if: always()
         uses: actions/upload-artifact@v4

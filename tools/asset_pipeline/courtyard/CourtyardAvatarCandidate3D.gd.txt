@@ -3,6 +3,7 @@ extends RefCounted
 ## Model mounting, skin verification and stance geometry for the isolated preview.
 const Motion := preload("res://NativeLocomotion3D.gd")
 const Contact := preload("res://NativeFootContact3D.gd")
+const FootLock := preload("res://NativeFootLock3D.gd")
 var actor: CharacterBody3D
 var collider: CollisionShape3D
 var visual: Node3D
@@ -13,8 +14,16 @@ var foot_indices: Array[int] = []
 var active_mesh_names: Array[String] = []
 var base_visual_y := 0.0
 var crouched := false
+var directional := false
+var foot_lock := FootLock.new()
+var leg_chains: Array[Vector3i] = []
+var last_contact: Dictionary = {}
+var lock_attempts := 0
+var lock_accepted := 0
+var lock_rejected := 0
 
-func install(body: CharacterBody3D, collision: CollisionShape3D, model_path: String) -> bool:
+func install(body: CharacterBody3D, collision: CollisionShape3D, model_path: String, expanded: bool = false) -> bool:
+	directional = expanded
 	actor = body
 	collider = collision
 	visual = Node3D.new()
@@ -27,6 +36,28 @@ func update(delta: float, speed: float, jumped: bool, floor_y: float) -> bool:
 	skeleton.force_update_all_bone_transforms()
 	var result := contact.apply(visual, base_visual_y, floor_y, actor.is_on_floor(), delta)
 	return is_finite(float(result["raw"])) and is_finite(float(result["corrected"]))
+
+## Isolated expanded profile. Only accepted physical motion drives the gait.
+## The proven backward correction is flat-ground only; terrain is a later gate.
+func update_directional(delta: float, velocity: Vector3, jumped: bool, floor_y: float) -> bool:
+	if not directional or not driver.update_directional(delta,velocity,actor.rotation.y,actor.is_on_floor(),crouched,jumped):
+		return false
+	skeleton.force_update_all_bone_transforms()
+	var result := contact.apply(visual,base_visual_y,floor_y,actor.is_on_floor(),delta)
+	var sole: Vector2 = result["sole_heights"]
+	if not sole.is_finite() or not is_finite(float(result["raw"])) or not is_finite(float(result["corrected"])):
+		return false
+	var toes: Array[Vector3] = []
+	for side in range(2):
+		toes.append(skeleton.global_transform*skeleton.get_bone_global_pose(foot_indices[side+2]).origin)
+	var eligible := actor.is_on_floor() and not crouched and velocity.length()>0.14 and driver.state=="backward" and velocity.normalized().dot(Basis(Vector3.UP,actor.rotation.y)*Vector3.BACK)>=0.98
+	var correction := foot_lock.apply_backward_contact(skeleton,contact,leg_chains,toes,sole,floor_y,eligible,delta)
+	lock_attempts+=int(correction["attempts"])
+	lock_accepted+=int(correction["accepted"])
+	lock_rejected+=int(correction["rejected"])
+	var corrected: Vector2 = correction["sole_heights"]
+	last_contact={"raw_sole":sole,"sole_heights":corrected,"raw_toes":toes}
+	return corrected.is_finite()
 
 func _bone(key: String) -> int:
 	for i in range(skeleton.get_bone_count()):
@@ -89,7 +120,13 @@ func _load_model(path: String) -> bool:
 	base_visual_y = visual.position.y
 	if not contact.install(skeleton, imported.find_children("*", "MeshInstance3D", true, false), foot_indices, actor.position.y - 0.85):
 		return false
-	return driver.install(players[0] as AnimationPlayer)
+	if not directional:
+		return driver.install(players[0] as AnimationPlayer)
+	leg_chains=[Vector3i(left,_bone("leftleg"),foot_indices[0]),Vector3i(right,_bone("rightleg"),foot_indices[1])]
+	for chain in leg_chains:
+		if mini(chain.x,mini(chain.y,chain.z))<0 or skeleton.get_bone_parent(chain.y)!=chain.x or skeleton.get_bone_parent(chain.z)!=chain.y:
+			return false
+	return driver.install_eight_way(players[0] as AnimationPlayer) and driver.enable_snapshot_blend(skeleton)
 
 func _stance(value: bool) -> void:
 	if value == crouched:

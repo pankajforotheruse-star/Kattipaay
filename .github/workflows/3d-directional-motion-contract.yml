@@ -9,6 +9,8 @@ on:
       - 'tools/asset_pipeline/animations/locomotion_lab.gd.txt'
       - 'tools/asset_pipeline/animations/flat_foot_lock_contract.gd.txt'
       - 'scripts/3d/NativeFootLock3D.gd'
+      - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
+      - 'tools/asset_pipeline/courtyard/CourtyardPreview3D.gd.txt'
       - 'scripts/3d/NativeFootContact3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
       - 'scripts/3d/VillageShoulderCamera3D.gd'
@@ -38,6 +40,11 @@ jobs:
           timeout 45s "$godot" --headless --path "$p" --check-only --script res://locomotion_lab.gd 2>&1 | tee "$p/lab-parse.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:' "$p/lab-parse.log"
           echo "NATIVE_LAB_PARSE: PASS"
+          cp tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt "$p/CourtyardAvatarCandidate3D.gd"
+          cp tools/asset_pipeline/courtyard/CourtyardPreview3D.gd.txt "$p/CourtyardPreview3D.gd"
+          timeout 45s "$godot" --headless --path "$p" --check-only --script res://CourtyardPreview3D.gd 2>&1 | tee "$p/courtyard-parse.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:' "$p/courtyard-parse.log"
+          echo "DIRECTIONAL_COURTYARD_PARSE: PASS"
           cp tools/asset_pipeline/animations/directional_motion_contract.gd.txt "$p/contract.gd"
           timeout 45s "$godot" --headless --path "$p" --script res://contract.gd 2>&1 | tee "$p/contract.log"
           grep -Fq 'NATIVE_DIRECTIONAL_CONTRACT: PASS' "$p/contract.log"
