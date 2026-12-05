@@ -441,6 +441,8 @@ func _tick_cpu_defender_sneak(delta: float) -> void:
 	var anchor := _choose_public_hiding_anchor()
 	var raw := _build_one_line_dict(anchor, _rng.randf_range(0.0, TAU),
 		_rng.randf_range(100.0, 160.0), _rng)
+	if raw.is_empty():
+		return
 	raw["sn"] = true
 	EventBus.emit(EventBus.EV_NETWORK_GHOST_LINES_PLACED, {
 		"lines": [raw],
@@ -551,8 +553,11 @@ func _build_line_dicts(anchor: Vector2, rng: RandomNumberGenerator = null) -> Ar
 		s1 = _clamp_to_cpu_zone(HidingRules.random_wall_anchor_for_zone(true, r))
 	if not live_solo and r.randf() < share:
 		s2 = _clamp_to_cpu_zone(HidingRules.random_wall_anchor_for_zone(true, r))
-	dicts.append(_build_one_line_dict(s1, angle1, r.randf_range(MIN_LINE_LENGTH, MAX_LINE_LENGTH), r))
-	dicts.append(_build_one_line_dict(s2, angle2, r.randf_range(MIN_LINE_LENGTH, MAX_LINE_LENGTH), r))
+	for candidate in [
+		_build_one_line_dict(s1, angle1, r.randf_range(MIN_LINE_LENGTH, MAX_LINE_LENGTH), r),
+		_build_one_line_dict(s2, angle2, r.randf_range(MIN_LINE_LENGTH, MAX_LINE_LENGTH), r)]:
+		if not candidate.is_empty():
+			dicts.append(candidate)
 	return dicts
 
 
@@ -618,7 +623,37 @@ func _build_one_line_dict(start: Vector2, angle: float, length: float, rng: Rand
 	# Commit A hiding: classify the finished stroke against the shared wall
 	# geometry (single rule, both sides) - the flag travels in the dict as "wc".
 	line.wall_concealed = HidingRules.is_wall_concealed(line.points)
-	return line.to_network_dict()
+	var packet := line.to_network_dict()
+	# Validate the actual quantized geometry that the receiver will see.
+	# Clamping, simplification and delta rounding can move a point across
+	# an obstruction boundary even when the uncompressed point was legal.
+	# A blocked candidate is not a valid stroke and must not consume quota.
+	if GameState.solo_vs_cpu and _game_world:
+		var cpu := _game_world.get_entity(2) as Node2D
+		if cpu == null or not _is_physical_solo_packet(packet, cpu.global_position):
+			return {}
+		var decoded := ChalkLine.new()
+		decoded.from_network_dict(packet)
+		packet["wc"] = HidingRules.is_wall_concealed(decoded.points)
+	return packet
+
+
+## Shared by ordinary placement and defender sneaks. Check final serialized
+## segments, not just the pre-compression control points.
+func _is_physical_solo_packet(packet: Dictionary, actor_pos: Vector2) -> bool:
+	var decoded := ChalkLine.new()
+	decoded.from_network_dict(packet)
+	if decoded.points.size() < 2 or decoded.get_total_length() < 0.5:
+		return false
+	for i in range(decoded.points.size() - 1):
+		var a := decoded.points[i]
+		var b := decoded.points[i + 1]
+		var count := maxi(1, int(ceil(a.distance_to(b) / 2.0)))
+		for j in range(count + 1):
+			var point := a.lerp(b, float(j) / float(count))
+			if not ZoneLayout.point_in_cpu_zone(point) or not HidingRules.can_reach_point(actor_pos, point):
+				return false
+	return true
 
 
 # ── Anchor computation per difficulty ────────────────────────────────────────

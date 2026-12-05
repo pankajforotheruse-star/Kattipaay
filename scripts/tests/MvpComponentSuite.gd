@@ -193,7 +193,46 @@ func _run() -> void:
 						"CPU reachable mark actor=%s point=%s d=%.1f" % [
 							str(cpu.global_position), str(point),
 							cpu.global_position.distance_to(point)])
-		print(PREFIX + "CPU_PHYSICAL_CHALK_REACH_OK")
+		# Deterministic stress of the transmitted representation, not just a
+		# dozen random samples. Retain the original random checks above.
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 20261205
+		var accepted := 0
+		var saved_position := cpu.global_position
+		var positions: Array[Vector2] = [saved_position, Vector2(300,1410),
+			Vector2(700,1470), Vector2(2390,1790), Vector2(10,1030)]
+		for actor_pos in positions:
+			cpu.global_position = actor_pos
+			for sample in range(160):
+				var anchor := ZoneLayout.clamp_to_cpu_zone(actor_pos + Vector2.RIGHT.rotated(
+					rng.randf_range(0.0,TAU)) * rng.randf_range(5.0,175.0))
+				var packets: Array = bot.call("_build_line_dicts", anchor, rng)
+				for packet in packets:
+					accepted += 1
+					var generated := ChalkLine.new()
+					generated.from_network_dict(packet)
+					_check(generated.points.size() >= 2 and generated.get_total_length() >= 0.5,
+						"Seeded CPU packet is nondegenerate")
+					for i in range(generated.points.size()-1):
+						var a := generated.points[i]
+						var b := generated.points[i+1]
+						var steps := maxi(1,int(ceil(a.distance_to(b)/2.0)))
+						var legal := true
+						for j in range(steps+1):
+							var point := a.lerp(b,float(j)/float(steps))
+							if not ZoneLayout.point_in_cpu_zone(point) or not HidingRules.can_reach_point(actor_pos,point):
+								legal = false
+								break
+						_check(legal,"Seeded CPU packet segment legal at %s sample=%d" % [actor_pos,sample])
+		cpu.global_position = saved_position
+		_check(accepted >= 200,"CPU still produces usable strokes in seeded stress")
+		# Negative control: reject a validly encoded but physically remote line.
+		var remote := ChalkLine.new()
+		remote.points = [Vector2(2200,1700),Vector2(2250,1700)]
+		remote.widths = [3.0,3.0]
+		_check(not bool(bot.call("_is_physical_solo_packet",remote.to_network_dict(),Vector2(300,1410))),
+			"CPU rejects remote serialized packet")
+		print(PREFIX + "CPU_PHYSICAL_CHALK_REACH_OK seeded_accepted=",accepted)
 
 
 	# Real human solo mode has NO 50-line cap: adding 65 valid marks must
