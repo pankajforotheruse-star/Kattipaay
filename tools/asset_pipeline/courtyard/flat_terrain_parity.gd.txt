@@ -77,6 +77,7 @@ func _run() -> void:
 	var settled: Dictionary = {}
 	var flat_ticks := 0
 	var airborne_ticks := 0
+	var short_drop_overrides := 0
 	var jumps := 0
 	var previous_tick := -1
 	var max_pose_error := 0.0
@@ -125,6 +126,9 @@ func _run() -> void:
 					flat_ticks+=1
 				else:
 					airborne_ticks+=1
+				var visual_grounded: bool = probe.visual_grounded_for_short_drop(body,body.position.y-.85,body.is_on_floor(),jump,false,accepted,(body.position.y-before.y)/DT,avatar.driver.state,DT)
+				short_drop_overrides+=int(visual_grounded!=body.is_on_floor())
+				_check(visual_grounded==body.is_on_floor(),"Short-drop classifier preserves real flat jump and grounded state")
 				ok=avatar.update_directional_flat_checked(DT,accepted,jump,0.0,probe)
 			_check(ok,"Flat animation path rejected side "+str(side)+" tick "+str(tick))
 			if not ok:
@@ -164,7 +168,7 @@ func _run() -> void:
 		_check(int(states.get(name,0))>0,"Animation state exercised "+name)
 	_check(flat_ticks>=600 and airborne_ticks>0 and jumps==1,"Grounded and actual jump coverage")
 	_check(avatars[0].lock_accepted>0,"Existing backward lock actually exercised")
-	await _finish({"ticks":720,"states":states,"settled":settled,"flat_ticks":flat_ticks,"airborne_ticks":airborne_ticks,"jumps":jumps,"lock_accepted":avatars[0].lock_accepted,"max_pose_error_rad":max_pose_error,"max_position_error_m":max_position_error,"max_sole_error_m":max_sole_error})
+	await _finish({"ticks":720,"states":states,"settled":settled,"flat_ticks":flat_ticks,"airborne_ticks":airborne_ticks,"short_drop_overrides":short_drop_overrides,"jumps":jumps,"lock_accepted":avatars[0].lock_accepted,"max_pose_error_rad":max_pose_error,"max_position_error_m":max_position_error,"max_sole_error_m":max_sole_error})
 
 func _finish(report: Dictionary) -> void:
 	for avatar in avatars:

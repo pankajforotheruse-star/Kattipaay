@@ -6,6 +6,7 @@ on:
       - '.github/workflows/3d-terrain-skin-replay.yml'
       - 'tools/asset_pipeline/courtyard/terrain_skin_study.gd.txt'
       - 'tools/asset_pipeline/courtyard/flat_terrain_parity.gd.txt'
+      - 'tools/asset_pipeline/courtyard/verify_terrain_render.py'
       - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
       - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/NativeFootContact3D.gd'
@@ -89,68 +90,7 @@ jobs:
           UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/rendered/study.json" TERRAIN_RENDER_OUT="$out/rendered" timeout 720s xvfb-run -a -s '-screen 0 640x480x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 640x480 --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/rendered/study.log"
           grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/rendered/study.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/study.log"
-          /usr/bin/python3 - "$out" <<'PY'
-          import hashlib,json,pathlib,sys
-          from PIL import Image,ImageChops,ImageDraw,ImageFont
-          p=pathlib.Path(sys.argv[1])
-          a=json.loads((p/'study.json').read_text())
-          b=json.loads((p/'rendered/study.json').read_text())
-          assert a['status']==b['status']=='pass' and b['rendered']
-          assert set(a['phases'])==set(b['phases'])
-          font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',20)
-          manifest={}
-          for name,phase in a['phases'].items():
-              actual=b['phases'][name]
-              for key in ['ticks','grounded_ticks','step_count','near_contacts','accepted','rejected']:
-                  assert phase[key]==actual[key],(name,key,phase[key],actual[key])
-              assert max(abs(x-y) for x,y in zip(phase['displacement'],actual['displacement']))<.0001,name
-              for key in ['raw_mean_error_m','corrected_mean_error_m','raw_peak_step_rad','corrected_peak_step_rad']:
-                  assert abs(phase[key]-actual[key])<.0001,(name,key)
-              for left,right in zip(phase['tick_trace'],actual['tick_trace']):
-                  for key in ['tick','grounded','accepted','state']:
-                      assert left[key]==right[key],(name,left['tick'],key,left[key],right[key])
-                  assert max(abs(x-y) for x,y in zip(left['position'],right['position']))<.0001,(name,left['tick'],left['position'],right['position'])
-              assert len(phase['tick_trace'])==len(actual['tick_trace'])==phase['ticks']
-              expected=phase['ticks']//2
-              for mode in ['authored','corrected']:
-                  files=sorted((p/'rendered'/name/mode).glob('*.png'))
-                  assert [f.name for f in files]==[f'{i:04d}.png' for i in range(expected)],(name,mode)
-                  assert all(f.stat().st_size>1000 for f in files)
-              # Keep the existing crop-based scene difference gate, then
-              # assemble labelled frames without changing any source pixels.
-              changed=0
-              progression=set()
-              folder=p/'rendered'/name/'comparison-frames'
-              folder.mkdir()
-              manifest[name]=[]
-              for i in range(expected):
-                  tick=i*2
-                  assert actual['tick_trace'][tick]['tick']==tick
-                  with Image.open(p/'rendered'/name/'authored'/f'{i:04d}.png') as raw, Image.open(p/'rendered'/name/'corrected'/f'{i:04d}.png') as corrected:
-                      assert raw.size==corrected.size==(640,480)
-                      raw=raw.convert('RGB')
-                      corrected=corrected.convert('RGB')
-                      a_img=raw.crop((0,72,640,480))
-                      b_img=corrected.crop((0,72,640,480))
-                      changed+=int(ImageChops.difference(a_img,b_img).getbbox() is not None)
-                      progression.add(hashlib.sha256(a_img.tobytes()).hexdigest())
-                      frame=Image.new('RGB',(1280,544),(22,28,36))
-                      frame.paste(raw,(0,64))
-                      frame.paste(corrected,(640,64))
-                      draw=ImageDraw.Draw(frame)
-                      title=name.replace('_',' ')
-                      labels=[f'{title} | AUTHORED',f'{title} | CORRECTED']
-                      for side,label in enumerate(labels):
-                          draw.text((side*640+12,7),label,font=font,fill='white')
-                          draw.text((side*640+12,35),f'Tick {tick:03d} | {tick/60:.3f} s',font=font,fill='white')
-                      assert ImageChops.difference(frame.crop((0,64,640,544)),raw).getbbox() is None
-                      assert ImageChops.difference(frame.crop((640,64,1280,544)),corrected).getbbox() is None
-                      frame.save(folder/f'{i:04d}.png')
-                      manifest[name].append({'frame':i,'tick':tick,'labels':labels,'authored_sha256':hashlib.sha256(raw.tobytes()).hexdigest(),'corrected_sha256':hashlib.sha256(corrected.tobytes()).hexdigest()})
-              assert changed>=5 and len(progression)>=expected//2,(name,changed,len(progression))
-          (p/'rendered'/'comparison-manifest.json').write_text(json.dumps(manifest,indent=2))
-          print('TERRAIN_RENDER_PARITY: PASS')
-          PY
+          /usr/bin/python3 tools/asset_pipeline/courtyard/verify_terrain_render.py "$out"
           for name in uphill_20deg downhill_20deg step_up_18cm step_down_18cm mixed_up_flat_ramp_flat mixed_down_flat_ramp_flat; do
             d="$out/rendered/$name"
             ffmpeg -hide_banner -loglevel error -y -framerate 30 -i "$d/comparison-frames/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$d/comparison.mp4"
@@ -193,6 +133,47 @@ jobs:
                   assert new['corrected_peak_step_rad']<=old['corrected_peak_step_rad'],('pose continuity',old['corrected_peak_step_rad'],new['corrected_peak_step_rad'])
                   assert new['corrected_max_penetration_m']<=old['corrected_max_penetration_m']-.005,('penetration',old['corrected_max_penetration_m'],new['corrected_max_penetration_m'])
           print('SHORT_DROP_COMPARISON: PASS')
+          PY
+      - name: Render qualified short-drop candidate with exact frame parity
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence/short-drop"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/terrain-evidence/short-drop-study.json" "$out/study.json"
+          mkdir -p "$out/rendered"
+          TERRAIN_STUDY_SHORT_DROP=1 UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/rendered/study.json" TERRAIN_RENDER_OUT="$out/rendered" timeout 720s xvfb-run -a -s '-screen 0 640x480x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 640x480 --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/rendered/study.log"
+          grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/rendered/study.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/study.log"
+          /usr/bin/python3 tools/asset_pipeline/courtyard/verify_terrain_render.py "$out"
+          for name in uphill_20deg downhill_20deg step_up_18cm step_down_18cm mixed_up_flat_ramp_flat mixed_down_flat_ramp_flat; do
+            d="$out/rendered/$name"
+            ffmpeg -hide_banner -loglevel error -y -framerate 30 -i "$d/comparison-frames/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$d/comparison.mp4"
+            test -s "$d/comparison.mp4"
+            expected="$(find "$d/comparison-frames" -name '*.png' | wc -l)"
+            actual="$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$d/comparison.mp4")"
+            test "$actual" -eq "$expected"
+            rm -r "$d/comparison-frames"
+          done
+          /usr/bin/python3 - "$RUNNER_TEMP/terrain-evidence" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          base=json.loads((p/'rendered/comparison-manifest.json').read_text())
+          candidate=json.loads((p/'short-drop/rendered/comparison-manifest.json').read_text())
+          assert set(base)==set(candidate)
+          for name in base:
+              assert len(base[name])==len(candidate[name])
+              if name!='step_down_18cm':
+                  assert base[name]==candidate[name],name
+          pairs=list(zip(base['step_down_18cm'],candidate['step_down_18cm']))
+          assert all(a['tick']==b['tick'] for a,b in pairs)
+          changed=[a['tick'] for a,b in pairs if a['corrected_sha256']!=b['corrected_sha256']]
+          assert any(42<=tick<=58 for tick in changed),changed
+          print('SHORT_DROP_RENDER_COMPARISON: PASS changed descent frames',changed)
           PY
       - uses: actions/upload-artifact@v4
         if: always()
