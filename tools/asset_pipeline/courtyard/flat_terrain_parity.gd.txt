@@ -56,6 +56,7 @@ func _setup() -> bool:
 		if not avatar.install(body,col,OS.get_environment("UAL_GLB"),true):
 			_check(false,"Actual flat-parity asset import failed")
 			return false
+		_check(avatar.anatomical_facing_alignment()>=.999,"Zero-heading mounted anatomy aligned")
 		bodies.append(body)
 		avatars.append(avatar)
 		motors.append(Motor.new())
@@ -138,6 +139,8 @@ func _run() -> void:
 		if tick<360 and tick%45>=35 and motion[0].length()>=1.5 and state==NAMES[int(tick/45.0)]:
 			settled[state]=int(settled.get(state,0))+1
 		_check(state==candidate.driver.state and baseline.driver.player.current_animation==candidate.driver.player.current_animation and baseline.driver.player.current_animation_position==candidate.driver.player.current_animation_position,"Exact animation state and phase parity")
+		if tick%45==0:
+			_check(baseline.anatomical_facing_alignment()>=.999 and candidate.anatomical_facing_alignment()>=.999,"Mounted anatomical forward follows rotated actor")
 		_check(baseline.crouched==candidate.crouched and bodies[0].is_on_floor()==bodies[1].is_on_floor(),"Stance and grounded parity")
 		var position_error := bodies[0].position.distance_to(bodies[1].position)
 		max_position_error=maxf(max_position_error,position_error)

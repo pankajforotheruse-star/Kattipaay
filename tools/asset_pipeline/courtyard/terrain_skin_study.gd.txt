@@ -203,6 +203,8 @@ func _setup(name: String, ramp: bool, reverse: bool, mixed: bool = false) -> boo
 	if not avatar.install(actor,col,OS.get_environment("UAL_GLB"),true):
 		_check(false,name+": actual human rig import failed")
 		return false
+	var alignment: float = avatar.anatomical_facing_alignment()
+	_check(alignment>=.999,name+": mounted anatomy faces actual actor heading")
 	await physics_frame
 	for i in range(40):
 		actor.velocity=Vector3(0,-.2 if actor.is_on_floor() else actor.velocity.y-Motor.GRAVITY*DT,0)

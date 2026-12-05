@@ -75,6 +75,28 @@ func _bone(key: String) -> int:
 			return i
 	return -1
 
+## Mount calibration is expressed in the actor's local space, not world
+## space. Otherwise a nonzero spawn yaw is inadvertently canceled by the
+## local visual rotation. The imported anatomical rest basis is the truth.
+func _anatomical_forward_local(left: int, right: int, hips: int, head: int) -> Vector3:
+	var local_basis := actor.global_basis.inverse()*skeleton.global_basis
+	var up := local_basis*(skeleton.get_bone_global_rest(head).origin-skeleton.get_bone_global_rest(hips).origin)
+	var lateral := local_basis*(skeleton.get_bone_global_rest(left).origin-skeleton.get_bone_global_rest(right).origin)
+	var forward := lateral.cross(up)
+	forward.y=0.0
+	return forward.normalized() if forward.is_finite() and forward.length_squared()>=.00001 else Vector3.ZERO
+
+func anatomical_facing_alignment() -> float:
+	if not is_instance_valid(actor) or not is_instance_valid(skeleton):
+		return -1.0
+	var left := _bone("leftupleg")
+	var right := _bone("rightupleg")
+	var hips := _bone("hips")
+	var head := _bone("head")
+	if mini(mini(left,right),mini(hips,head))<0:
+		return -1.0
+	return _anatomical_forward_local(left,right,hips,head).dot(Vector3.FORWARD)
+
 func _load_model(path: String) -> bool:
 	var document := GLTFDocument.new()
 	var state := GLTFState.new()
@@ -96,14 +118,18 @@ func _load_model(path: String) -> bool:
 	foot_indices = [_bone("leftfoot"), _bone("rightfoot"), _bone("lefttoebase"), _bone("righttoebase")]
 	if mini(mini(left, right), mini(hips, head)) < 0 or foot_indices.has(-1):
 		return false
-	# Compute visual forward from actual anatomical rest points, not asset-name assumptions.
-	var up := skeleton.global_basis * (skeleton.get_bone_global_rest(head).origin - skeleton.get_bone_global_rest(hips).origin)
-	var lateral := skeleton.global_basis * (skeleton.get_bone_global_rest(left).origin - skeleton.get_bone_global_rest(right).origin)
-	var forward := lateral.cross(up)
-	forward.y = 0.0
-	if not forward.is_finite() or forward.length_squared() < 0.00001:
+	# Convert anatomical rest forward into actor space before applying
+	# the correction to the visual's local rotation.
+	var forward := _anatomical_forward_local(left,right,hips,head)
+	if forward==Vector3.ZERO:
 		return false
 	visual.rotation.y = -atan2(-forward.x, -forward.z)
+	visual.force_update_transform()
+	var alignment := anatomical_facing_alignment()
+	if alignment<.999:
+		push_error("NATIVE_MODEL_FACING_REJECT: "+str(alignment))
+		return false
+	print("NATIVE_MODEL_FACING: actor_yaw=",actor.rotation.y," alignment=",alignment)
 	var bounds := AABB()
 	var have := false
 	for item in imported.find_children("*", "MeshInstance3D", true, false):
