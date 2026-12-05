@@ -106,6 +106,14 @@ jobs:
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$combined/replay.log"
           python3 tools/asset_pipeline/animations/check_combined_motion.py "$prior/camera-relative-lab/lab-report.json" "$out/lab-report.json" "$combined/lab-report.json" "$combined/comparison.json" | tee "$combined/comparison.log"
           grep -Fq 'COMBINED_MOTION_QUALITY: PASS' "$combined/comparison.log"
+      - name: Install same software rendering dependencies as asset qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libx11-6 libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6 libxxf86vm1 libxrandr2 libegl1 xvfb xauth libgl1-mesa-dri ffmpeg
+          command -v xvfb-run
+          command -v ffmpeg
       - name: Render the combined candidate with the same exact asset
         shell: bash
         env:
