@@ -123,7 +123,7 @@ class Asset:
         require(np.isfinite(result).all(),'Invalid evaluated pose')
         return result
 
-    def profile(self):
+    def profile(self, clips=CLIPS):
         rest=self.pose(None,np.array([0.]))[0]
         meshes=[]; world_vertices=[]
         for i in self.order:
@@ -153,7 +153,7 @@ class Asset:
         up=np.array([0.,1.,0.]);forward=np.cross(left,up);basis=np.column_stack((-left,up,forward))
         report={'asset_sha256':hashlib.sha256(self.raw).hexdigest(),'steps_per_cycle':STEPS,'sole_samples':counts,'height_scale':scale,
             'contact_height_m':.025,'method':'instantaneous bounded lift, fixed body, weighted sole vertices; optimistic contact proxy, not physics/IK','clips':{}}
-        for name in CLIPS:
+        for name in clips:
             matches=[a for a in self.doc['animations'] if a['name']==name];require(len(matches)==1,'Missing or duplicate '+name);a=matches[0]
             duration=max(self.access(s['input'])[-1,0] for s in a['samplers']);require(duration>0,'Empty clip')
             g=self.pose(a,np.linspace(0,duration,STEPS+1));skin=g[:,self.joints]@self.bind;heights=[]

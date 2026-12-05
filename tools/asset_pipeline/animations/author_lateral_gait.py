@@ -31,6 +31,13 @@ def trajectory(phase,direction):
     return direction*np.where(p<STANCE,a-stride*p,swing),LIFT*np.sin(np.pi*u)**2
 
 
+def planar_trajectory(phase,direction):
+    vector=np.asarray(direction,dtype=float)
+    require(vector.shape==(2,) and np.isfinite(vector).all() and abs(np.linalg.norm(vector)-1.)<1e-8,'Expected unit planar direction')
+    offset,lift=trajectory(phase,1)
+    return offset[:,None]*vector,lift
+
+
 def unit(v):
     n=np.linalg.norm(v); require(n>1e-8,'Degenerate vector');return v/n
 
@@ -76,7 +83,7 @@ def append(doc,data,values,kind):
     doc['accessors'].append(meta);return len(doc['accessors'])-1
 
 
-def bake(asset):
+def bake(asset, directions=None):
     doc=copy.deepcopy(asset.doc);data=bytearray(asset.bin[:doc['buffers'][0]['byteLength']]);rest=asset.pose(None,np.array([0.]))[0]
     names={n.get('name','').split(':')[-1]:i for i,n in enumerate(asset.nodes) if n.get('name','').startswith('mixamorig:')}
     hip,spine=names['Hips'],names['Spine'];require(asset.parents[spine]==hip,'Unexpected pelvis hierarchy')
@@ -85,7 +92,9 @@ def bake(asset):
     rotations=[proper(m[:3,:3]) for m in rest];p=np.linspace(0,1,STEPS+1)
     clips={a['name']:a for a in doc['animations']};walk=clips['CG_Walk_Loop'];duration=max(asset.access(s['input'])[-1,0] for s in walk['samplers'])
     report={}
-    for name,direction in [('CG_Running_Strafe_Left',-1),('CG_Running_Strafe_Right',1)]:
+    selected=[('CG_Running_Strafe_Left',-1),('CG_Running_Strafe_Right',1)] if directions is None else list(directions.items())
+    for name,direction in selected:
+        require(directions is None or name not in clips,'Refuse to replace an existing diagonal clip')
         # Modest pelvis bob and lowered stance keep full leg reach; no root translation track.
         shift=(-PELVIS_DROP+.006*np.cos(4*np.pi*p))[:,None]*up
         parent=asset.parents[hip];require(parent is not None,'Missing pelvis parent')
@@ -96,8 +105,12 @@ def bake(asset):
             h,k,f,t=[names[side+s] for s in ('UpLeg','Leg','Foot','ToeBase')]
             require([asset.parents[i] for i in [h,k,f,t]]==[spine,h,k,f],'Unexpected leg chain')
             hp,kp,fp=rest[[h,k,f],:3,3];upper=np.linalg.norm(kp-hp);lower=np.linalg.norm(fp-kp)
-            offset,lift=trajectory(p+phase,direction)
-            goals=fp+(sign*WIDTH/2+offset-fp@right)[:,None]*right+lift[:,None]*up
+            if directions is None:
+                offset,lift=trajectory(p+phase,direction)
+                goals=fp+(sign*WIDTH/2+offset-fp@right)[:,None]*right+lift[:,None]*up
+            else:
+                planar,lift=planar_trajectory(p+phase,direction)
+                goals=fp+(sign*WIDTH/2+planar[:,0]-fp@right)[:,None]*right+planar[:,1,None]*forward+lift[:,None]*up
             targets.append(goals)
             out={i:[] for i in [h,k,f,t]}
             for i,goal in enumerate(goals):
@@ -126,7 +139,10 @@ def bake(asset):
             animation['channels'].append({'target':copy.deepcopy(ch['target']),'sampler':len(animation['samplers'])})
             animation['samplers'].append({'input':inp,'output':output,'interpolation':'LINEAR' if key in changes else old.get('interpolation','LINEAR')})
         require(used==set(changes),'Missing authored track')
-        doc['animations'][doc['animations'].index(clips[name])]=animation
+        if directions is None:
+            doc['animations'][doc['animations'].index(clips[name])]=animation
+        else:
+            doc['animations'].append(animation)
         report[name]={'minimum_ankle_gap_m_asset':min_gap,'max_leg_reach_fraction':float(max_reach)}
     doc['buffers'][0]['byteLength']=len(data)
     return doc,bytes(data),report

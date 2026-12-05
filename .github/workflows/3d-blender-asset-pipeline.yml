@@ -231,6 +231,16 @@ jobs:
           rm "$out/combined-candidate.glb"
           grep -Fq 'RETARGET_VISUAL_CAPTURE: PASS 6 poses' "$out/render.log"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use|Traceback' "$out/"*.log; then exit 1; fi
+      - name: Author and validate separate diagonal walk cycles
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$ASSET_PROBE_DIR/diagonal-walk"
+          mkdir -p "$out"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python-expr 'import sys,unittest; sys.path.insert(0,"tools/asset_pipeline/animations"); result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(["test_lateral_gait","test_gait_contact_profile","test_diagonal_gait"])); assert result.wasSuccessful()' 2>&1 | tee "$out/authoring-tests.log"
+          "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 --python tools/asset_pipeline/animations/author_diagonal_gait.py -- "$ASSET_PROBE_DIR/lateral-walk/lateral-walk-candidate.glb" "$out" 2>&1 | tee "$out/authoring.log"
+          grep -Fq 'DIAGONAL_WALK_AUTHORING: PASS (offline candidate)' "$out/authoring.log"
+          test -s "$out/diagonal-walk-profile.json"
       - name: Render actual retargeted character for visual inspection
         shell: bash
         run: |
