@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/3d-terrain-contract.yml'
       - 'tools/asset_pipeline/courtyard/terrain_contract.gd.txt'
+      - 'tools/asset_pipeline/courtyard/terrain_support_contract.gd.txt'
+      - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/CharacterStep3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
       - 'tools/asset_pipeline/courtyard/CourtyardAvatarCandidate3D.gd.txt'
@@ -39,10 +41,17 @@ jobs:
           timeout 70s "$godot" --headless --fixed-fps 60 --path "$p" --script res://scripts/tests/ChalkGaon3DTerrainContract.gd 2>&1 | tee "$p/terrain.log"
           grep -Fq 'TERRAIN_CONTRACT: PASS' "$p/terrain.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/terrain.log"
+          cp tools/asset_pipeline/courtyard/terrain_support_contract.gd.txt "$p/terrain_support_contract.gd"
+          if [[ -f scripts/3d/NativeTerrainSupport3D.gd ]]; then cp scripts/3d/NativeTerrainSupport3D.gd "$p/"; fi
+          timeout 45s "$godot" --headless --fixed-fps 60 --path "$p" --script res://terrain_support_contract.gd 2>&1 | tee "$p/support.log"
+          grep -Fq 'TERRAIN_SUPPORT_CONTRACT: PASS' "$p/support.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/support.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: terrain-contract
-          path: ${{ runner.temp }}/terrain/terrain.log
+          path: |
+            ${{ runner.temp }}/terrain/terrain.log
+            ${{ runner.temp }}/terrain/support.log
           if-no-files-found: warn
           retention-days: 14
