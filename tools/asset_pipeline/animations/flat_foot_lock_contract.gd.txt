@@ -1,0 +1,130 @@
+extends SceneTree
+## Candidate flat-ground stance anchoring and length-preserving leg solve.
+## Missing implementation is an intentional red control, not a parse error.
+var failures: Array[String] = []
+var checks := 0
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, message: String) -> void:
+	checks += 1
+	if not ok:
+		failures.append(message)
+
+func _run() -> void:
+	const PATH := "res://NativeFootLock3D.gd"
+	if not ResourceLoader.exists(PATH):
+		_check(false,"Missing flat-ground foot lock implementation")
+		_finish()
+		return
+	var script: GDScript = load(PATH)
+	if script == null or not script.can_instantiate():
+		_check(false,"Foot lock script cannot instantiate")
+		_finish()
+		return
+	var solver: RefCounted = script.new()
+	for method in ["solve_leg","contact_offset","reset","apply_leg"]:
+		_check(solver.has_method(method),"Missing foot lock method: "+method)
+	if not failures.is_empty():
+		_finish()
+		return
+	var hip := Vector3(0,0.9,0)
+	var knee := Vector3(0,0.45,-0.15)
+	var ankle := Vector3(0,0.05,0)
+	var upper := hip.distance_to(knee)
+	var lower := knee.distance_to(ankle)
+	for target in [ankle+Vector3(0.08,0,0.04),ankle+Vector3(-0.08,0,0.03),ankle+Vector3(0,0,2)]:
+		var result: Dictionary = solver.call("solve_leg",hip,knee,ankle,target)
+		_check(not result.is_empty(),"Solve finite reachable or clamped target")
+		if result.is_empty():
+			continue
+		var solved_knee: Vector3 = result["knee"]
+		var solved_ankle: Vector3 = result["ankle"]
+		_check(absf(hip.distance_to(solved_knee)-upper)<0.00001,"Preserve thigh length")
+		_check(absf(solved_knee.distance_to(solved_ankle)-lower)<0.00001,"Preserve calf length")
+		_check(solved_knee.is_finite() and solved_ankle.is_finite(),"Finite solution")
+		if hip.distance_to(target)<upper+lower-0.0001:
+			_check(solved_ankle.distance_to(target)<0.00001,"Reachable target attained")
+		else:
+			_check(hip.distance_to(solved_ankle)<upper+lower,"Unreachable target clamped")
+	var invalid: Dictionary = solver.call("solve_leg",hip,hip,ankle,ankle)
+	_check(invalid.is_empty(),"Reject degenerate leg")
+	invalid=solver.call("solve_leg",hip,knee,ankle,Vector3(INF,0,0))
+	_check(invalid.is_empty(),"Reject nonfinite target")
+	# Contact tracker locks only the planted side, independently of swing.
+	var toe := Vector3(0,0.04,0)
+	var offset: Vector3 = solver.call("contact_offset",0,toe,0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Acquire anchor without a snap")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.03,0,0.02),0.008,0.0,true)
+	_check(offset.distance_to(Vector3(-0.03,0,-0.02))<0.0001,"Planted foot cancels horizontal drift")
+	offset=solver.call("contact_offset",1,toe+Vector3(0.2,0,0),0.06,0.0,true)
+	_check(offset.is_zero_approx(),"Swing side is independent")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.06,0,0),0.04,0.0,true)
+	_check(offset.length()>0.0 and offset.length()<0.06,"Contact release fades near lift-off")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.08,0,0),0.06,0.0,true)
+	_check(offset.is_zero_approx(),"Release at swing height")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.2,0,0),0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Replant anchors new location")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.35,0,0),0.004,0.0,true)
+	_check(offset.length()<=0.12001,"Correction bounded to 12cm")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.5,0,0),0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Release unreachable anchor")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.51,0,0),0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Do not reacquire until swing")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.55,0,0),0.06,0.0,true)
+	_check(offset.is_zero_approx(),"Swing resets suppression")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.6,0,0),0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Fresh contact after swing")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.63,0,0),0.004,0.0,false)
+	_check(offset.is_zero_approx(),"Airborne clears anchor")
+	offset=solver.call("contact_offset",0,toe+Vector3(0.8,0,0),0.004,0.0,true)
+	_check(offset.is_zero_approx(),"Landing does not retain previous anchor")
+	solver.call("reset")
+	# Actual Skeleton3D integration: apply rotations, preserve physical actor
+	# transform and segment lengths even with a scaled/rotated rig.
+	var rig := Skeleton3D.new()
+	root.add_child(rig)
+	rig.position=Vector3(2,0,3)
+	rig.rotation.y=0.7
+	rig.scale=Vector3.ONE*1.25
+	for name in ["Hip","Knee","Ankle","Toe"]:
+		rig.add_bone(name)
+	for i in range(1,4):
+		rig.set_bone_parent(i,i-1)
+	rig.set_bone_rest(0,Transform3D(Basis.IDENTITY,hip))
+	rig.set_bone_rest(1,Transform3D(Basis.IDENTITY,knee-hip))
+	rig.set_bone_rest(2,Transform3D(Basis.IDENTITY,ankle-knee))
+	rig.set_bone_rest(3,Transform3D(Basis.IDENTITY,Vector3(0,0,-0.12)))
+	rig.reset_bone_poses()
+	rig.force_update_all_bone_transforms()
+	var rig_before := rig.global_transform
+	var foot_before := rig.get_bone_global_pose(2)
+	var toe_before := rig.global_transform*rig.get_bone_global_pose(3).origin
+	var correction := Vector3(0.04,0,0.02)
+	_check(bool(solver.call("apply_leg",rig,Vector3i(0,1,2),correction)),"Actual Skeleton3D leg correction")
+	rig.force_update_all_bone_transforms()
+	var h := rig.get_bone_global_pose(0).origin
+	var k := rig.get_bone_global_pose(1).origin
+	var a := rig.get_bone_global_pose(2)
+	var toe_after := rig.global_transform*rig.get_bone_global_pose(3).origin
+	_check(h.distance_to(hip)<0.00001,"Hip remains fixed")
+	_check(absf(h.distance_to(k)-upper)<0.00001,"Actual thigh length unchanged")
+	_check(absf(k.distance_to(a.origin)-lower)<0.00001,"Actual calf length unchanged")
+	_check(a.basis.is_equal_approx(foot_before.basis),"Preserve animated foot orientation")
+	_check(toe_after.distance_to(toe_before+correction)<0.0001,"World-space toe correction attained")
+	_check(rig.global_transform.is_equal_approx(rig_before),"Do not move actor/rig transform")
+	_check(not bool(solver.call("apply_leg",rig,Vector3i(0,1,3),correction)),"Reject incorrect anatomical chain")
+	_check(not bool(solver.call("apply_leg",rig,Vector3i(0,1,2),Vector3(0,1,0))),"Reject unsupported vertical correction")
+	rig.queue_free()
+	await process_frame
+	_finish()
+
+func _finish() -> void:
+	if failures.is_empty():
+		print("FLAT_FOOT_LOCK_CONTRACT: PASS checks=",checks)
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("FLAT_FOOT_LOCK_CONTRACT: "+issue)
+		quit(1)

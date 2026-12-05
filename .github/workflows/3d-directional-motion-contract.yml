@@ -7,6 +7,8 @@ on:
       - 'scripts/3d/NativeLocomotion3D.gd'
       - 'tools/asset_pipeline/animations/directional_motion_contract.gd.txt'
       - 'tools/asset_pipeline/animations/locomotion_lab.gd.txt'
+      - 'tools/asset_pipeline/animations/flat_foot_lock_contract.gd.txt'
+      - 'scripts/3d/NativeFootLock3D.gd'
       - 'scripts/3d/NativeFootContact3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
       - 'scripts/3d/VillageShoulderCamera3D.gd'
@@ -40,6 +42,11 @@ jobs:
           timeout 45s "$godot" --headless --path "$p" --script res://contract.gd 2>&1 | tee "$p/contract.log"
           grep -Fq 'NATIVE_DIRECTIONAL_CONTRACT: PASS' "$p/contract.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/contract.log"
+          cp tools/asset_pipeline/animations/flat_foot_lock_contract.gd.txt "$p/flat_foot_lock_contract.gd"
+          if [[ -f scripts/3d/NativeFootLock3D.gd ]]; then cp scripts/3d/NativeFootLock3D.gd "$p/"; fi
+          timeout 45s "$godot" --headless --path "$p" --script res://flat_foot_lock_contract.gd 2>&1 | tee "$p/foot-lock.log"
+          grep -Fq 'FLAT_FOOT_LOCK_CONTRACT: PASS' "$p/foot-lock.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$p/foot-lock.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -47,5 +54,6 @@ jobs:
           path: |
             ${{ runner.temp }}/native-directional/contract.log
             ${{ runner.temp }}/native-directional/lab-parse.log
+            ${{ runner.temp }}/native-directional/foot-lock.log
           if-no-files-found: warn
           retention-days: 14
