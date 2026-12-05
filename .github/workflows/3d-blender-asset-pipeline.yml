@@ -219,6 +219,9 @@ jobs:
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$ASSET_PROBE_DIR/shoulder-lab/lab.log"; then exit 1; fi
           ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$ASSET_PROBE_DIR/shoulder-lab/frame-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$ASSET_PROBE_DIR/shoulder-lab/locomotion-review.mp4"
           test -s "$ASSET_PROBE_DIR/shoulder-lab/locomotion-review.mp4"
+          test "$(find "$ASSET_PROBE_DIR/shoulder-lab" -name 'direction-*.png' -size +0c | wc -l)" -eq 72
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$ASSET_PROBE_DIR/shoulder-lab/direction-%03d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$ASSET_PROBE_DIR/shoulder-lab/directional-review.mp4"
+          test -s "$ASSET_PROBE_DIR/shoulder-lab/directional-review.mp4"
       - name: Acquire verified photographic CC0 materials
         shell: bash
         run: |

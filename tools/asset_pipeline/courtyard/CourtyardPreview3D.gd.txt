@@ -227,8 +227,7 @@ func _physics_process(delta: float) -> void:
 	var motion := (actor.position-before)/maxf(delta,.000001)
 	motion.y = 0.0
 	var actual_speed := motion.length()
-	if actual_speed>.18:
-		actor.rotation.y = lerp_angle(actor.rotation.y,atan2(-motion.x,-motion.z),1.0-exp(-14.0*delta))
+	actor.rotation.y = Motor.travel_facing(actor.rotation.y,motion,delta)
 	if not avatar.update(delta,actual_speed,jump,0.0):
 		_fail("Native animation or sole evaluation invalid")
 		return

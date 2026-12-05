@@ -204,7 +204,7 @@ func _setup() -> void:
 	label.position = Vector2(18, 15)
 	label.add_theme_font_size_override("font_size", 21)
 	ui.add_child(label)
-	for action in ["lab_forward", "lab_right", "lab_run", "lab_crouch", "lab_jump"]:
+	for action in ["lab_forward", "lab_back", "lab_left", "lab_right", "lab_run", "lab_crouch", "lab_jump"]:
 		InputMap.add_action(action)
 
 func _stance(value: bool) -> void:
@@ -327,6 +327,108 @@ func _tick(tick: int) -> void:
 		camera.look_at(actor.global_position + Vector3.UP * 0.12)
 	label.text = "LOCOMOTION LAB   |   %s   |   %.2f m/s" % [driver.state.to_upper(), actual_speed]
 
+## Additional independent 360-tick direction route after the normal lab.
+## Reset fixture position once, then movement only through actual Input events
+## and move_and_slide. No claim of authored strafing/backpedal clips.
+func _directional_review(output: String, capture: bool) -> Dictionary:
+	actor.position = Vector3(0,0.86,3.0)
+	actor.velocity = Vector3.ZERO
+	actor.rotation.y = 0.0
+	_stance(false)
+	for action in key_states.keys():
+		_key(action,false)
+	Input.flush_buffered_events()
+	await physics_frame
+	var directions: Array[Vector3] = [Vector3.FORWARD,Vector3.BACK,Vector3.RIGHT,Vector3.LEFT,Vector3(1,0,-1).normalized(),Vector3.ZERO]
+	var names := ["forward","reverse","right","left_reverse","diagonal","stop"]
+	var metrics := {}
+	var samples := 0
+	var max_yaw_rate := 0.0
+	var peak := 0.0
+	var count := 0
+	var frame_count := 0
+	for phase in range(directions.size()):
+		var requested := directions[phase]
+		var settled := 0
+		var phase_origin := actor.position
+		var lowest_dot := 1.0
+		var phase_max_speed := 0.0
+		for tick in range(60):
+			await physics_frame
+			_key("lab_forward",requested.z < -0.1)
+			_key("lab_back",requested.z > 0.1)
+			_key("lab_left",requested.x < -0.1)
+			_key("lab_right",requested.x > 0.1)
+			Input.flush_buffered_events()
+			var wish := Vector3(float(Input.is_action_pressed("lab_right"))-float(Input.is_action_pressed("lab_left")),0,float(Input.is_action_pressed("lab_back"))-float(Input.is_action_pressed("lab_forward"))).limit_length()
+			var grounded := actor.is_on_floor()
+			var flat := Motor.horizontal_velocity(actor.velocity,wish*Motion.WALK_SPEED,grounded,STEP)
+			actor.velocity = Vector3(flat.x,-0.1 if grounded else actor.velocity.y-Motor.GRAVITY*STEP,flat.z)
+			var before := actor.position
+			actor.move_and_slide()
+			var motion := actor.position-before
+			motion.y = 0.0
+			var actual := motion/STEP
+			var speed := actual.length()
+			var old_yaw := actor.rotation.y
+			actor.rotation.y = Motor.travel_facing(old_yaw,actual,STEP)
+			var turn_rate := absf(wrapf(actor.rotation.y-old_yaw,-PI,PI))/STEP
+			max_yaw_rate = maxf(max_yaw_rate,turn_rate)
+			peak = maxf(peak,speed)
+			phase_max_speed = maxf(phase_max_speed,speed)
+			if not driver.update(STEP,speed,actor.is_on_floor(),false,false):
+				failures.append("Directional animation update failed")
+				return {}
+			skeleton.force_update_all_bone_transforms()
+			var grounding := contact.apply(visual,base_visual_y,ground_height,actor.is_on_floor(),STEP)
+			if not is_finite(float(grounding["corrected"])) or (actor.is_on_floor() and ground_height-float(grounding["corrected"])>=0.012):
+				failures.append("Directional sole penetration/invalid sample")
+				return {}
+			for i in range(skeleton.get_bone_count()):
+				var q := skeleton.get_bone_pose_rotation(i)
+				var pose := skeleton.get_bone_global_pose(i)
+				if not q.is_finite() or not q.is_normalized() or not pose.is_finite():
+					failures.append("Directional invalid bone pose")
+					return {}
+				samples += 1
+			if tick >= 40:
+				if requested.length_squared() > 0.1 and speed > 1.5:
+					var facing := -actor.global_basis.z
+					var facing_dot := facing.dot(actual.normalized())
+					lowest_dot = minf(lowest_dot,facing_dot)
+					if facing_dot >= 0.98 and actual.normalized().dot(requested) >= 0.99:
+						settled += 1
+				elif requested == Vector3.ZERO and speed < 0.02 and turn_rate < 0.02:
+					settled += 1
+			var camera_target := actor.position + Vector3.UP*0.12
+			camera.position = actor.position + Vector3(-3.3,1.5,-3.2)
+			camera.look_at(camera_target)
+			label.text = "DIRECTION LAB | "+names[phase]+" | "+driver.state
+			await process_frame
+			if capture and count%5==0:
+				await RenderingServer.frame_post_draw
+				var image := root.get_texture().get_image()
+				if image == null or image.is_empty() or image.save_png(output.path_join("direction-%03d.png"%frame_count))!=OK:
+					failures.append("Directional frame capture failed")
+					return {}
+				frame_count += 1
+			count += 1
+		var net := actor.position-phase_origin
+		metrics[names[phase]] = {"settled_ticks":settled,"min_facing_dot":lowest_dot,"peak_speed":phase_max_speed,"net_displacement":[net.x,net.y,net.z]}
+		_require(settled >= 18,"Directional phase did not settle: "+names[phase])
+		if requested.length_squared()>0.1:
+			_require(net.dot(requested)>1.1,"Directional actual displacement too short: "+names[phase])
+	for action in key_states.keys():
+		_key(action,false)
+	Input.flush_buffered_events()
+	_require(count==360 and samples==360*skeleton.get_bone_count(),"Incomplete direction route")
+	_require(max_yaw_rate<=Motor.FACING_MAX_RATE+0.01,"Facing angular rate exceeded")
+	_require(peak<=Motion.WALK_SPEED+0.02,"Diagonal/reversal exceeded physical walking speed")
+	_require(not capture or frame_count==72,"Incomplete directional footage")
+	var report := {"profile":"bounded_travel_facing","phases":metrics,"ticks":count,"bone_checks":samples,"max_yaw_rate_rad_s":max_yaw_rate,"peak_speed":peak,"frames":frame_count}
+	print("DIRECTIONAL_REVIEW: ",JSON.stringify(report))
+	return report
+
 func _run() -> void:
 	shoulder_review = OS.get_environment("MOTION_LAB_CAMERA") == "shoulder"
 	driver.phase_timing_v2 = OS.get_environment("MOTION_PHASE_PROFILE") != "legacy"
@@ -375,7 +477,10 @@ func _run() -> void:
 	_require(residual_penetration < 0.012, "Residual floor penetration exceeds 12mm")
 	_require(not shoulder_review or shoulder_frames == 600, "Shoulder review incomplete")
 	print("NATIVE_CONTACT raw_m=", raw_penetration, " residual_m=", residual_penetration, " grounded_frames=", contact_frames, " shoulder_frames=", shoulder_frames, " short=", shoulder_short_frames)
-	var report := {"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "walk_calibration_v3":driver.walk_calibration_v3, "walk_contact_samples":walk_contact_samples, "walk_slip_mean_mps":walk_slip_sum/maxi(1,walk_contact_samples), "walk_signed_slip_mean_mps":walk_signed_slip_sum/maxi(1,walk_contact_samples), "walk_slip_max_mps":walk_slip_max, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
+	var directional: Dictionary = {}
+	if shoulder_review and failures.is_empty():
+		directional = await _directional_review(output,capture)
+	var report := {"directional_review":directional,"active_meshes": active_mesh_names, "states": state_frames, "bone_checks": bone_checks, "peak_speed": max_speed, "peak_height": max_height, "blocked_speed": min_blocked_speed if is_finite(min_blocked_speed) else -1.0, "frames": recorded, "foot_samples": foot_samples, "walk_calibration_v3":driver.walk_calibration_v3, "walk_contact_samples":walk_contact_samples, "walk_slip_mean_mps":walk_slip_sum/maxi(1,walk_contact_samples), "walk_signed_slip_mean_mps":walk_signed_slip_sum/maxi(1,walk_contact_samples), "walk_slip_max_mps":walk_slip_max, "phase_timing_v2":driver.phase_timing_v2, "jump_count":jump_count, "pre_jump_landing_ticks":pre_jump_landing_ticks, "takeoff_fraction":takeoff_fraction, "landing_fraction":landing_fraction, "jump_trace":jump_trace, "raw_penetration_m": raw_penetration, "residual_penetration_m": residual_penetration, "contact_frames": contact_frames, "shoulder_frames": shoulder_frames, "short_camera_frames": shoulder_short_frames, "failures": failures}
 	var file := FileAccess.open(output.path_join("lab-report.json"), FileAccess.WRITE)
 	if file == null:
 		failures.append("Unable to write lab report")
