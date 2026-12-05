@@ -6,6 +6,7 @@ func _initialize() -> void:
 	call_deferred("_run")
 func _run() -> void:
 	var candidate := "--contact-follow-candidate" in OS.get_cmdline_user_args()
+	var normal_route := "--normal-search-start" in OS.get_cmdline_user_args()
 	if candidate:
 		ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
@@ -21,7 +22,7 @@ func _run() -> void:
 	game.set_physics_process(false)
 	game.phase = "SEARCHING"
 	game.searcher = 2
-	game.cpu_speed = 4.7
+	game.cpu_speed = 3.6 if normal_route else 4.7
 	game.cpu_roof_attempted = true
 	if candidate:
 		_check(game.contact_follow_enabled,"Actual roof controller uses opt-in shared motor")
@@ -34,7 +35,7 @@ func _run() -> void:
 	if base == null:
 		faults.append("Player-side ramp base is missing")
 	else:
-		game.cpu_body.global_position = base.global_position + Vector3(0, 0, 1.3)
+		game.cpu_body.global_position = Vector3(-3.5,.85,0) if normal_route else base.global_position + Vector3(0, 0, 1.3)
 		game.cpu_body.velocity = Vector3.ZERO
 		if candidate:
 			game._revalidate_contact_after_reposition()
@@ -61,6 +62,7 @@ func _run() -> void:
 						var goal: Vector3 = game.cpu_path[game.cpu_route_index]
 						var direction := Vector3(goal.x-body.global_position.x,0,goal.z-body.global_position.z).normalized()
 						var motion: Vector3 = direction*float(game.cpu_speed)/60.0
+						var clipped_command: Vector3 = VillageLocomotion3D.horizontal_velocity(body.velocity,direction*float(game.cpu_speed),true,1.0/60.0)/60.0
 						var source := KinematicCollision3D.new()
 						var obstruction := KinematicCollision3D.new()
 						var landing := KinematicCollision3D.new()
@@ -71,12 +73,18 @@ func _run() -> void:
 						var up_blocked := body.test_move(transform,Vector3.UP*.32)
 						var forward_blocked := body.test_move(raised,motion)
 						body.test_move(raised.translated(motion),Vector3.DOWN*.36,landing,body.safe_margin,false,4)
-						print("ROOF_SEAM_DIAGNOSTIC: ",JSON.stringify({"frame":frame,"route_index":game.cpu_route_index,"position":str(body.global_position),"goal":str(goal),"source":_contacts(source),"obstruction":_contacts(obstruction),"landing":_contacts(landing),"landing_travel":str(landing.get_travel()),"up_blocked":up_blocked,"forward_blocked":forward_blocked}))
+						var small_landing := KinematicCollision3D.new()
+						var small_obstruction := KinematicCollision3D.new()
+						body.test_move(transform,clipped_command,small_obstruction,body.safe_margin,false,4)
+						body.test_move(raised.translated(clipped_command),Vector3.DOWN*.36,small_landing,body.safe_margin,false,4)
+						print("ROOF_SEAM_DIAGNOSTIC: ",JSON.stringify({"frame":frame,"route_index":game.cpu_route_index,"position":str(body.global_position),"goal":str(goal),"source":_contacts(source),"obstruction":_contacts(obstruction),"landing":_contacts(landing),"landing_travel":str(landing.get_travel()),"up_blocked":up_blocked,"forward_blocked":forward_blocked,"small_motion":str(clipped_command),"small_obstruction":_contacts(small_obstruction),"small_landing":_contacts(small_landing),"small_landing_travel":str(small_landing.get_travel()),"small_forward_blocked":body.test_move(raised,clipped_command),"stuck_timer":game.cpu_stuck_seconds}))
 				await physics_frame
 				if game.cpu_roof_visits >= 1 and game.cpu_roof_return_count >= 1:
 					break
 			if candidate:
-				print("CPU_ROOF_STATIONARY: max_ticks=",max_stationary_ticks)
+				print("CPU_ROOF_STATIONARY: max_ticks=",max_stationary_ticks," normal_route=",normal_route," repaths=",game.cpu_repath_count)
+				if normal_route:
+					_check(game.cpu_repath_count==0,"Normal route must physically complete without recovery masking a seam defect")
 				_check(max_stationary_ticks<75,"Candidate cannot remain obstructed for 1.25s")
 			_check(max_height > 3.1, "Actual CPU body physically ascends rooftop")
 			_check(game.cpu_roof_visits >= 1, "CPU physically reaches rooftop anchor")

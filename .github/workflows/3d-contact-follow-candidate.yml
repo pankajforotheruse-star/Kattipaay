@@ -55,6 +55,15 @@ jobs:
           grep -Fq 'CPU_ROOF_CONTACT_FOLLOW: enabled=true' contact-roof.log
           grep -Fq 'CHALK_GAON_3D_CPU_ROOF_MOTION: PASS' contact-roof.log
           ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-roof.log
+      - name: Normal-speed roof round trip from actual search spawn
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 125s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DCpuRoofMotion.gd --log-file contact-roof-normal.log -- --contact-follow-candidate --normal-search-start
+          grep -Fq 'CPU_ROOF_CONTACT_FOLLOW: enabled=true' contact-roof-normal.log
+          grep -Fq 'CHALK_GAON_3D_CPU_ROOF_MOTION: PASS' contact-roof-normal.log
+          ! grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-roof-normal.log
       - name: Same-seed full-clock Normal match legacy and candidate
         shell: bash
         run: |

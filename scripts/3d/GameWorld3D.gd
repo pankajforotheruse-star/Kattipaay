@@ -127,6 +127,9 @@ var cpu_scan_cooldown := 0.0
 var human_mark_index := ChalkSpatialIndex3D.new()
 var cpu_mark_index := ChalkSpatialIndex3D.new()
 var cpu_stuck_seconds := 0.0
+# Explicit unresolved route intent, independent of collision-clipped velocity.
+var cpu_route_motion_requested := false
+var cpu_route_motion_direction := Vector3.ZERO
 var cpu_repath_count := 0
 var cpu_step_attempts := 0
 var cpu_step_successes := 0
@@ -303,6 +306,8 @@ func _physics_process(delta: float) -> void:
 		cpu_body.velocity.y = -0.1
 	else:
 		cpu_body.velocity.y -= 17.5 * delta
+	cpu_route_motion_requested=false
+	cpu_route_motion_direction=Vector3.ZERO
 	if argument_delay > 0.0 and phase == "SEARCHING" and searcher == CPU_ID:
 		argument_delay = maxf(0.0, argument_delay - delta)
 		cpu_body.velocity.x = 0.0
@@ -360,19 +365,36 @@ func _physics_process(delta: float) -> void:
 		cpu_total_roof_returns += 1
 		cpu_roof_base = Vector3.INF
 	var commanded := Vector2(commanded_velocity.x, commanded_velocity.z).length()
-	if commanded > 1.5 and cpu_body.global_position.distance_to(old_bot_position) < 0.012:
+	var blocked := commanded > 1.5 and cpu_body.global_position.distance_to(old_bot_position) < 0.012
+	if contact_follow_enabled:
+		# A wall clips the velocity to zero every frame. The next acceleration
+		# increment can be below 1.5m/s indefinitely despite a live route wish.
+		# Track committed forward progress only while a goal is actively sought.
+		var progress := (cpu_body.global_position-old_bot_position).dot(cpu_route_motion_direction)
+		blocked=cpu_route_motion_requested and progress<.002 and (cpu_body.is_on_wall() or not bool(cpu_contact_result.get("accepted",true)))
+	if blocked:
 		cpu_stuck_seconds += delta
 	else:
 		cpu_stuck_seconds = 0.0
 	if cpu_stuck_seconds > 1.25:
 		cpu_stuck_seconds = 0.0
 		cpu_repath_count += 1
-		cpu_path.clear()
-		cpu_route_index = 0
-		if phase == "DRAWING":
-			_begin_cpu_relocation()
+		if contact_follow_enabled and cpu_body.global_position.y>2.1:
+			# Never replace an elevated route with a ground-only path. Retain
+			# the current itinerary if no validated physical descent exists.
+			if cpu_roof_base!=Vector3.INF:
+				var levels := human_multilevel if Territory3D.zone_of(cpu_body.global_position)==Territory3D.Zone.PLAYER else cpu_multilevel
+				var return_path := levels.route_between(cpu_body.global_position,cpu_roof_base)
+				if not return_path.is_empty():
+					cpu_path=return_path
+					cpu_route_index=0
 		else:
-			_choose_cpu_destination()
+			cpu_path.clear()
+			cpu_route_index = 0
+			if phase == "DRAWING":
+				_begin_cpu_relocation()
+			else:
+				_choose_cpu_destination()
 
 func _process(delta: float) -> void:
 	if waiting_for_ready:
@@ -574,6 +596,8 @@ func _advance_bot() -> void:
 			cpu_route_index += 1
 		else:
 			var direction := horizontal.normalized()
+			cpu_route_motion_requested=true
+			cpu_route_motion_direction=direction
 			var flat := VillageLocomotion3D.horizontal_velocity(cpu_body.velocity, direction * cpu_speed, _cpu_motor_supported(), get_physics_process_delta_time())
 			cpu_body.velocity.x = flat.x
 			cpu_body.velocity.z = flat.z
