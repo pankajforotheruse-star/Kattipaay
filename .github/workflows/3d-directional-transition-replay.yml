@@ -18,7 +18,7 @@ jobs:
   replay:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Fetch exact previously rejected asset and report
@@ -106,6 +106,43 @@ jobs:
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$combined/replay.log"
           python3 tools/asset_pipeline/animations/check_combined_motion.py "$prior/camera-relative-lab/lab-report.json" "$out/lab-report.json" "$combined/lab-report.json" "$combined/comparison.json" | tee "$combined/comparison.log"
           grep -Fq 'COMBINED_MOTION_QUALITY: PASS' "$combined/comparison.log"
+      - name: Render the combined candidate with the same exact asset
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          out="$RUNNER_TEMP/transition-replay"
+          p="$RUNNER_TEMP/replay-project"
+          rendered="$out/combined-rendered"
+          mkdir -p "$rendered"
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          command -v xvfb-run
+          command -v ffmpeg
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_SNAPSHOT_BLEND=1 MOTION_FOOT_LOCK_PROFILE=backward_smooth_v2 MOTION_LAB_OUT="$rendered" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$p" --script res://locomotion_lab.gd 2>&1 | tee "$rendered/replay.log"
+          grep -Fq 'NATIVE_LAB: PASS' "$rendered/replay.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$rendered/replay.log"
+          test "$(find "$rendered" -name 'camera-relative-*.png' -size +0c | wc -l)" -eq 378
+          ffmpeg -hide_banner -loglevel error -y -framerate 12 -i "$rendered/camera-relative-%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$rendered/camera-relative-review.mp4"
+          test -s "$rendered/camera-relative-review.mp4"
+          python3 tools/asset_pipeline/animations/check_combined_motion.py "$prior/camera-relative-lab/lab-report.json" "$out/lab-report.json" "$rendered/lab-report.json" "$rendered/comparison.json" | tee "$rendered/comparison.log"
+          grep -Fq 'COMBINED_MOTION_QUALITY: PASS' "$rendered/comparison.log"
+          python3 - "$out" <<'PY'
+          import json,math,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          a,b=[json.loads((root/p/'lab-report.json').read_text())['camera_relative_review'] for p in ('combined','combined-rendered')]
+          assert a['frames']==0 and b['frames']==378
+          assert a['states']==b['states'] and a['ticks']==b['ticks']==1890
+          assert a['lock_attempts']==b['lock_attempts'] and a['lock_accepted']==b['lock_accepted'] and a['lock_rejected']==b['lock_rejected']
+          for name,x in a['phases'].items():
+              y=b['phases'][name]
+              assert math.dist(x['net_displacement'],y['net_displacement'])<.003,name
+              assert x['near_floor_samples']==y['near_floor_samples'],name
+              assert abs(x['mean_toe_drift_mps']-y['mean_toe_drift_mps'])<.02,name
+              assert abs(x['max_local_bone_step_rad']-y['max_local_bone_step_rad'])<.02,name
+          print('COMBINED_RENDER_PARITY: PASS')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
