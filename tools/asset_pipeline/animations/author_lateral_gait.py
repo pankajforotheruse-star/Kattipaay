@@ -8,6 +8,7 @@ import pathlib
 import struct
 import sys
 import numpy as np
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
 from gait_contact_profile import Asset, require
 
 DURATION=.80
