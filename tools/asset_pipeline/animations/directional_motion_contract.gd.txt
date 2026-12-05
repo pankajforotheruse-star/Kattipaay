@@ -88,6 +88,21 @@ func _run() -> void:
 	for tick in range(30):
 		_direction_tick(driver,Vector3.LEFT*1.65,0.0)
 	_check(driver.state=="strafe_left","Standing direction resumes after landing")
+	# Explicit opt-in calibration for the new low-lift authored side-step
+	# asset. Existing running-stride reference remains the default.
+	_check(driver.get("lateral_walk_profile")==false,"Authored lateral calibration defaults off")
+	if driver.get("lateral_walk_profile")==false:
+		for tick in range(90):
+			_direction_tick(driver,Vector3.RIGHT*1.65,0.0)
+		_check(absf(driver.rate-1.65/3.25)<0.001,"Original strafe playback rate unchanged")
+		driver.set("lateral_walk_profile",true)
+		for tick in range(90):
+			_direction_tick(driver,Vector3.RIGHT*1.65,0.0)
+		_check(absf(driver.rate-1.65/0.9612)<0.001,"Authored lateral rate matches measured stance")
+		for tick in range(90):
+			_direction_tick(driver,Vector3.BACK*1.65,0.0)
+		_check(absf(driver.rate-1.65/1.70)<0.001,"Lateral calibration does not alter backward gait")
+		driver.set("lateral_walk_profile",false)
 	_check(not _direction_tick(driver,Vector3(INF,0,0),0.0),"Reject invalid velocity")
 	_check(not _direction_tick(driver,Vector3.RIGHT,INF),"Reject invalid heading")
 	_check(driver.install(legacy) and driver.clips.size()==8,"Explicit reinstall restores legacy profile")
