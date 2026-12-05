@@ -207,6 +207,47 @@ jobs:
           assert any(42<=tick<=58 for tick in changed),changed
           print('SHORT_DROP_RENDER_COMPARISON: PASS changed descent frames',changed)
           PY
+      - name: Render combined ascent and descent with exact frame parity
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/prior-qualification"
+          p="$RUNNER_TEMP/terrain-skin"
+          out="$RUNNER_TEMP/terrain-evidence/step-follow"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/terrain-evidence/step-follow-study.json" "$out/study.json"
+          mkdir -p "$out/rendered"
+          TERRAIN_STUDY_STEP_FOLLOW=1 TERRAIN_STUDY_SHORT_DROP=1 UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" TERRAIN_STUDY_OUT="$out/rendered/study.json" TERRAIN_RENDER_OUT="$out/rendered" timeout 720s xvfb-run -a -s '-screen 0 640x480x24' "$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64" --audio-driver Dummy --rendering-method gl_compatibility --resolution 640x480 --fixed-fps 60 --path "$p" --script res://terrain_skin_study.gd 2>&1 | tee "$out/rendered/study.log"
+          grep -Fq 'TERRAIN_SKIN_QUALITY: PASS' "$out/rendered/study.log"
+          ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/rendered/study.log"
+          /usr/bin/python3 tools/asset_pipeline/courtyard/verify_terrain_render.py "$out"
+          for name in uphill_20deg downhill_20deg step_up_18cm step_down_18cm mixed_up_flat_ramp_flat mixed_down_flat_ramp_flat; do
+            d="$out/rendered/$name"
+            ffmpeg -hide_banner -loglevel error -y -framerate 30 -i "$d/comparison-frames/%04d.png" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$d/comparison.mp4"
+            test -s "$d/comparison.mp4"
+            expected="$(find "$d/comparison-frames" -name '*.png' | wc -l)"
+            actual="$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "$d/comparison.mp4")"
+            test "$actual" -eq "$expected"
+            rm -r "$d/comparison-frames"
+          done
+          /usr/bin/python3 - "$RUNNER_TEMP/terrain-evidence" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          base=json.loads((p/'short-drop/rendered/comparison-manifest.json').read_text())
+          candidate=json.loads((p/'step-follow/rendered/comparison-manifest.json').read_text())
+          assert set(base)==set(candidate)
+          for name in base:
+              assert len(base[name])==len(candidate[name])
+              if name!='step_up_18cm':
+                  assert base[name]==candidate[name],name
+          pairs=list(zip(base['step_up_18cm'],candidate['step_up_18cm']))
+          assert all(a['tick']==b['tick'] for a,b in pairs)
+          changed=[a['tick'] for a,b in pairs if a['corrected_sha256']!=b['corrected_sha256']]
+          assert any(26<=tick<=44 for tick in changed),changed
+          print('STEP_FOLLOW_RENDER_COMPARISON: PASS changed ascent frames',changed)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -5,6 +5,7 @@ a=json.loads((p/'study.json').read_text())
 b=json.loads((p/'rendered/study.json').read_text())
 assert a['status']==b['status']=='pass' and b['rendered']
 assert a['short_drop_candidate']==b['short_drop_candidate']
+assert a['follow_contact_candidate']==b['follow_contact_candidate']
 assert set(a['phases'])==set(b['phases'])
 font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',20)
 manifest={}
@@ -20,6 +21,10 @@ for name,phase in a['phases'].items():
             assert left[key]==right[key],(name,left['tick'],key,left[key],right[key])
         assert max(abs(x-y) for x,y in zip(left['position'],right['position']))<.0001,(name,left['tick'],left['position'],right['position'])
     assert len(phase['tick_trace'])==len(actual['tick_trace'])==phase['ticks']
+    if a['follow_contact_candidate'] and name=='step_up_18cm':
+        assert phase['ascent_support_witnesses']==actual['ascent_support_witnesses']==phase['step_count']
+        for key in ['ascent_max_drop_m','ascent_max_budget_excess_m']:
+            assert abs(phase[key]-actual[key])<.0001,(name,key)
     expected=phase['ticks']//2
     for mode in ['authored','corrected']:
         files=sorted((p/'rendered'/name/mode).glob('*.png'))
