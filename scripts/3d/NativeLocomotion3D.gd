@@ -195,7 +195,10 @@ func _enter(next: String, blend: float = 0.16) -> void:
 		# Capture the currently displayed pose, including any interrupted
 		# crossfade. Discard AnimationPlayer's internal blend stack.
 		snapshot_source=_capture_pose()
-		snapshot_duration=blend
+		# The calibrated takeoff reaches a fast knee-flexion key at ~0.26s
+		# of clip playback. Keep visual blending active through that key,
+		# but finish before the 0.24s takeoff window; never delay physics.
+		snapshot_duration=maxf(blend,0.20) if next=="takeoff" and phase_timing_v2 else blend
 		snapshot_elapsed=0.0
 		player.stop(true)
 		player.play(clips[state],0.0)
