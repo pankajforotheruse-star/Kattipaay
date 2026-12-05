@@ -112,9 +112,22 @@ func _rotate_segment(rig: Skeleton3D, index: int, child: int, target: Vector3) -
 ## Only local rotations change. Verify the evaluated chain and restore the
 ## exact input rotations if an unusual rig/scale prevents a valid solve.
 func apply_leg(rig: Skeleton3D, chain: Vector3i, world_offset: Vector3) -> bool:
+	return _apply_leg_offset(rig,chain,world_offset,false)
+
+## Terrain-only vertical solve. No change to legacy horizontal anchoring.
+## Do not accept a reach-clamped target which misses its actual support.
+func apply_vertical_leg(rig: Skeleton3D, chain: Vector3i, offset_y: float) -> bool:
+	return _apply_leg_offset(rig,chain,Vector3.UP*offset_y,true)
+
+func _apply_leg_offset(rig: Skeleton3D, chain: Vector3i, world_offset: Vector3, vertical: bool) -> bool:
 	if not is_instance_valid(rig) or not world_offset.is_finite():
 		return false
-	if absf(world_offset.y)>EPS or world_offset.length()>MAX_OFFSET+EPS:
+	if world_offset.length()>MAX_OFFSET+EPS:
+		return false
+	if vertical:
+		if Vector2(world_offset.x,world_offset.z).length()>EPS:
+			return false
+	elif absf(world_offset.y)>EPS:
 		return false
 	if mini(chain.x,mini(chain.y,chain.z))<0 or maxi(chain.x,maxi(chain.y,chain.z))>=rig.get_bone_count():
 		return false
@@ -151,7 +164,10 @@ func apply_leg(rig: Skeleton3D, chain: Vector3i, world_offset: Vector3) -> bool:
 		ok=ok and a.basis.orthonormalized().get_rotation_quaternion().angle_to(foot.basis.orthonormalized().get_rotation_quaternion())<=0.002
 		# A reach clamp may move the ankle vertically: flat contact only.
 		var actual_world := world_basis*(a.origin-foot.origin)
-		ok=ok and actual_world.is_finite() and absf(actual_world.y)<=0.005 and actual_world.length()<=MAX_OFFSET+0.001
+		if vertical:
+			ok=ok and actual_world.is_finite() and actual_world.distance_to(world_offset)<=0.002 and actual_world.length()<=MAX_OFFSET+0.001
+		else:
+			ok=ok and actual_world.is_finite() and absf(actual_world.y)<=0.005 and actual_world.length()<=MAX_OFFSET+0.001
 	if not ok:
 		rig.set_bone_pose_rotation(chain.x,saved[0])
 		rig.set_bone_pose_rotation(chain.y,saved[1])

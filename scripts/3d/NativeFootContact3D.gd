@@ -110,3 +110,28 @@ func apply(visual: Node3D, base_y: float, floor_y: float, grounded: bool, delta:
 	var corrected_sides := sole_heights()
 	var corrected := minf(corrected_sides.x, corrected_sides.y)
 	return {"raw": raw, "corrected": corrected, "lift": lift, "sole_heights":corrected_sides}
+
+## Independent world-space weighted skin samples for the terrain candidate.
+## Keep the existing scalar flat-ground evaluation unchanged.
+func sole_world_points() -> Array[PackedVector3Array]:
+	var result: Array[PackedVector3Array] = [PackedVector3Array(),PackedVector3Array()]
+	if not is_instance_valid(skeleton):
+		result.clear()
+		return result
+	var poses: Array[Transform3D] = []
+	for i in range(skeleton.get_bone_count()):
+		poses.append(skeleton.get_bone_global_pose(i))
+	for sample in samples:
+		var p := Vector3.ZERO
+		for i in range(sample["joints"].size()):
+			p += (poses[sample["joints"][i]] * sample["points"][i]) * float(sample["weights"][i])
+		var mesh: MeshInstance3D = sample["mesh"]
+		var point := mesh.global_transform * (p / float(sample["total"]))
+		if not point.is_finite():
+			result.clear()
+			return result
+		var side: int = sample["side"]
+		var points := result[side]
+		points.append(point)
+		result[side]=points
+	return result

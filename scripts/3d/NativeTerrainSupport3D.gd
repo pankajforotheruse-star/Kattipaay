@@ -101,3 +101,57 @@ func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: b
 	var offset := clampf(TARGET_CLEARANCE-clearance,-MAX_CORRECTION,MAX_CORRECTION) if near_contact else 0.0
 	return {"supported":true,"height":height,"normal":normal,"clearance":clearance,
 		"near_contact":near_contact,"vertical_offset":offset,"rays":rays}
+
+## Isolated vertical correction experiment on fresh authored poses.
+## Requires coherent support, verifies actual skin clearance after the solve,
+## and rolls back any unsuccessful change. No orientation alignment,
+## pelvis movement, temporal smoothing or unsupported-edge planting yet.
+func correct_vertical(actor: CharacterBody3D, rig: Skeleton3D, contact: RefCounted, solver: RefCounted, chains: Array[Vector3i], grounded: bool, reference_y: float) -> Dictionary:
+	var feet: Array[Dictionary] = []
+	var accepted := 0
+	if not is_instance_valid(rig) or not is_instance_valid(contact) or not is_instance_valid(solver) or chains.size()!=2:
+		return {"feet":feet,"accepted":accepted}
+	var points: Array = contact.call("sole_world_points")
+	if points.size()!=2:
+		return {"feet":feet,"accepted":accepted}
+	for side in range(2):
+		var raw := sample_foot(actor,points[side],grounded,reference_y)
+		var item := raw.duplicate()
+		item["accepted"]=false
+		feet.append(item)
+		if not raw.get("supported",false) or not raw.get("near_contact",false):
+			continue
+		var offset: float = raw["vertical_offset"]
+		item["corrected_clearance"]=raw["clearance"]
+		# Millimetre-scale differences do not justify perturbing a good pose.
+		if absf(offset)<=0.003:
+			continue
+		var chain := chains[side]
+		if mini(chain.x,mini(chain.y,chain.z))<0 or maxi(chain.x,maxi(chain.y,chain.z))>=rig.get_bone_count():
+			item["reason"]="invalid_chain"
+			continue
+		var saved: Array[Quaternion] = []
+		for bone in [chain.x,chain.y,chain.z]:
+			saved.append(rig.get_bone_pose_rotation(bone))
+		if not bool(solver.call("apply_vertical_leg",rig,chain,offset)):
+			item["reason"]="unreachable_leg"
+			continue
+		var evaluated: Array = contact.call("sole_world_points")
+		var corrected: Dictionary = {}
+		if evaluated.size()==2:
+			corrected=sample_foot(actor,evaluated[side],grounded,reference_y)
+		var same_support := false
+		if corrected.get("supported",false):
+			var normal: Vector3 = corrected["normal"]
+			var old_normal: Vector3 = raw["normal"]
+			same_support=normal.dot(old_normal)>=NORMAL_COHERENCE and absf(float(corrected["height"])-float(raw["height"]))<=0.004
+		if not same_support or absf(float(corrected.get("clearance",INF))-TARGET_CLEARANCE)>0.003:
+			for i in range(3):
+				rig.set_bone_pose_rotation(chain[i],saved[i])
+			rig.force_update_all_bone_transforms()
+			item["reason"]="weighted_clearance_rejected"
+			continue
+		item["accepted"]=true
+		item["corrected_clearance"]=corrected["clearance"]
+		accepted+=1
+	return {"feet":feet,"accepted":accepted}
