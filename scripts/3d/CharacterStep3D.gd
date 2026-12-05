@@ -37,7 +37,24 @@ static func _edge_support_height(actor: CharacterBody3D, collision: KinematicCol
 			return at.y
 	return INF
 
-static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32) -> bool:
+## Experimental incremental support-following route. Unlike the full-top
+## lift, this lands at the swept capsule contact, including a verified
+## static curb lip. Caller supplies the actual previous support decision;
+## never interpret an arbitrary airborne body as a stepping walker.
+## Keep this isolated until the real motor and both callers are qualified.
+static func supported_edge(actor: CharacterBody3D, direction: Vector3) -> bool:
+	if not is_instance_valid(actor) or not actor.is_inside_tree() or not direction.is_finite() or direction.length_squared()<.000001:
+		return false
+	var collision := KinematicCollision3D.new()
+	if not actor.test_move(actor.global_transform,Vector3.DOWN*SUPPORT_PROBE,collision,actor.safe_margin,false,4):
+		return false
+	# A lip must be close enough to support the actual rounded capsule.
+	# Do not convert a 4cm fall into an artificial floor.
+	if collision.get_travel().length()>actor.safe_margin*2.0+.003:
+		return false
+	return is_finite(_edge_support_height(actor,collision,direction.normalized()))
+
+static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_height: float = 0.32, follow_contact: bool = false) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not horizontal_motion.is_finite() or not is_finite(step_height):
 		return false
 	if step_height <= MIN_RISE or absf(horizontal_motion.y) > 0.00001 or horizontal_motion.length_squared() < 0.00001:
@@ -48,7 +65,9 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 	if not actor.test_move(before,horizontal_motion):
 		return false
 	var support := KinematicCollision3D.new()
-	if not actor.test_move(before,Vector3.DOWN*SUPPORT_PROBE,support,actor.safe_margin,false,4) or not _has_walkable_contact(actor,support):
+	if not actor.test_move(before,Vector3.DOWN*SUPPORT_PROBE,support,actor.safe_margin,false,4):
+		return false
+	if not _has_walkable_contact(actor,support) and not (follow_contact and support.get_travel().length()<=actor.safe_margin*2.0+.003 and is_finite(_edge_support_height(actor,support,horizontal_motion.normalized()))):
 		return false
 	var rise := Vector3.UP*step_height
 	if actor.test_move(before,rise):
@@ -74,7 +93,7 @@ static func try_step(actor: CharacterBody3D, horizontal_motion: Vector3, step_he
 		return false
 	if descent.y>0.0 or achieved_rise<MIN_RISE or achieved_rise>step_height+0.001:
 		return false
-	if not walkable_landing:
+	if not walkable_landing and not follow_contact:
 		# The rounded capsule contact can be below the true step top. A
 		# partial rise merely repeats the wall collision on the next tick.
 		# Use only the verified top rise relative to actual current support.
@@ -109,13 +128,13 @@ static func remaining_motion(commanded: Vector3, travelled: Vector3) -> Vector3:
 	var consumed := Vector2(travelled.x,travelled.z).length()
 	return commanded * (maxf(0.0,budget-consumed)/budget)
 
-static func try_step_after_slide(actor: CharacterBody3D, start: Vector3, commanded: Vector3, step_height: float = 0.32) -> bool:
+static func try_step_after_slide(actor: CharacterBody3D, start: Vector3, commanded: Vector3, step_height: float = 0.32, follow_contact: bool = false) -> bool:
 	if not is_instance_valid(actor) or not actor.is_inside_tree() or not start.is_finite():
 		return false
 	var before := actor.global_transform
 	var travelled := before.origin-start
 	var remaining := remaining_motion(commanded,travelled)
-	if not try_step(actor,remaining,step_height):
+	if not try_step(actor,remaining,step_height,follow_contact):
 		return false
 	var added := actor.global_position-before.origin
 	var consumed := Vector2(travelled.x,travelled.z).length()+Vector2(added.x,added.z).length()

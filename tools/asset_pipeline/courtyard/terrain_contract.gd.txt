@@ -200,20 +200,35 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 	var airborne_ticks := 0
 	var max_rise_per_tick := 0.0
 	var trace: Array = []
+	var follow_contact := OS.get_environment("TERRAIN_STEP_FOLLOW_CONTACT")!="0"
+	var edge_owned := false
+	var engine_airborne_ticks := 0
 	var tick_count := 120 if speed<2.0 else 60
 	for tick in range(tick_count):
-		var grounded := actor.is_on_floor()
+		var grounded := actor.is_on_floor() or (follow_contact and edge_owned and Step.supported_edge(actor,Vector3(direction,0,0)))
 		var before := actor.position
 		var flat := Motor.horizontal_velocity(actor.velocity,Vector3(direction*speed,0,0),grounded,DT)
 		actor.velocity=Vector3(flat.x,-.1 if grounded else actor.velocity.y-Motor.GRAVITY*DT,flat.z)
-		actor.move_and_slide()
-		if grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
+		# A verified edge sweep uses the entire tick budget before ordinary
+		# slide. This avoids wall recovery consuming motion in the wrong
+		# direction. If no valid step, the native motor runs unchanged.
+		var direct_step := false
+		if follow_contact and grounded:
+			direct_step=Step.try_step(actor,flat*DT,.32,true)
+		if direct_step:
+			attempts+=1
+			accepted+=1
+			edge_owned=true
+		else:
+			actor.move_and_slide()
+		if not direct_step and grounded and absf(actor.position.x-before.x)<absf(flat.x*DT)*.75:
 			attempts+=1
 			var command := Vector3(flat.x*DT,0,flat.z*DT)
 			var pre_step := actor.global_transform
 			var motion := Step.remaining_motion(command,pre_step.origin-before)
-			if Step.try_step_after_slide(actor,before,command):
+			if Step.try_step_after_slide(actor,before,command,.32,follow_contact):
 				accepted+=1
+				edge_owned=follow_contact
 				var used := Vector2(pre_step.origin.x-before.x,pre_step.origin.z-before.z).length()+Vector2(actor.position.x-pre_step.origin.x,actor.position.z-pre_step.origin.z).length()
 				_check(used<=command.length()+.002,"Incremental step respects whole tick planar budget")
 			elif first_failure.is_empty():
@@ -236,8 +251,14 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 		peak_y=maxf(peak_y,actor.position.y)
 		max_drop=maxf(max_drop,peak_y-actor.position.y)
 		max_rise_per_tick=maxf(max_rise_per_tick,actor.position.y-before.y)
-		airborne_ticks+=int(not actor.is_on_floor())
-		trace.append({"tick":tick,"x":actor.position.x,"y":actor.position.y,"grounded":actor.is_on_floor(),"accepted_steps":accepted})
+		var immediate_edge := follow_contact and edge_owned and Step.supported_edge(actor,Vector3(direction,0,0))
+		# Do not infer native floor contact from a transform assignment.
+		# Record separately the exact edge support and engine floor.
+		var supported := actor.is_on_floor() or immediate_edge
+		edge_owned=immediate_edge
+		airborne_ticks+=int(not supported)
+		engine_airborne_ticks+=int(not actor.is_on_floor())
+		trace.append({"tick":tick,"x":actor.position.x,"y":actor.position.y,"grounded":actor.is_on_floor(),"edge_support":immediate_edge,"accepted_steps":accepted})
 		await physics_frame
 		if speed>=2.0 and actor.position.x*direction>1.2:
 			break
@@ -245,7 +266,7 @@ func _incremental_curb(direction: float = 1.0, speed: float = 1.65, height: floa
 	var name := "incremental_curb" if direction>0 else "incremental_curb_reverse"
 	if speed>=2.0 or height!=.18:
 		name+="_"+str(speed)+"mps_"+str(height)+"m"
-	results[name]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"max_budget_excess_m":max_budget_excess,"first_failure":first_failure,"max_ascent_drop_m":max_drop,"airborne_ticks":airborne_ticks,"max_rise_per_tick_m":max_rise_per_tick,"trace":trace}
+	results[name]={"attempts":attempts,"accepted":accepted,"displacement":[moved.x,moved.y,moved.z],"max_horizontal_tick_m":max_horizontal,"max_budget_excess_m":max_budget_excess,"first_failure":first_failure,"max_ascent_drop_m":max_drop,"airborne_ticks":airborne_ticks,"engine_airborne_ticks":engine_airborne_ticks,"follow_contact":follow_contact,"max_rise_per_tick_m":max_rise_per_tick,"trace":trace}
 	_check(attempts>0 and accepted>0,name+": uses actual step helper")
 	_check(direction*moved.x>1.0 and absf(moved.y-height)<.035 and actor.is_on_floor(),name+": traversed and settles on top")
 	_check(max_budget_excess<=.002,name+": no whole-tick planar overshoot beyond 2mm recovery tolerance")
