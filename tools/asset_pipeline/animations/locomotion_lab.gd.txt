@@ -439,6 +439,9 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 		failures.append("Combined directional library rejected")
 		return {}
 	driver.lateral_walk_profile = eight_way or OS.get_environment("MOTION_LATERAL_PROFILE")=="authored_walk_v1"
+	if OS.get_environment("MOTION_SNAPSHOT_BLEND")=="1" and not driver.enable_snapshot_blend(skeleton):
+		failures.append("Snapshot blend profile failed to bind exact rig")
+		return {}
 	var lock_profile := OS.get_environment("MOTION_FOOT_LOCK_PROFILE")
 	var smooth_backward := lock_profile=="backward_smooth_v2"
 	var lock_enabled := lock_profile=="bounded_v1" or smooth_backward
@@ -751,7 +754,7 @@ func _camera_relative_review(output: String, capture: bool) -> Dictionary:
 	if eight_way:
 		for mode in ["forward_left","forward_right","backward_left","backward_right"]:
 			_require(int(states.get(mode,0))>0,"Expanded directional state missing: "+mode)
-	var report := {"profile":"eight_authored_directions_with_hysteresis" if eight_way else "four_authored_directions_with_hysteresis","eight_way_enabled":eight_way,"lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
+	var report := {"profile":"eight_authored_directions_with_hysteresis" if eight_way else "four_authored_directions_with_hysteresis","eight_way_enabled":eight_way,"snapshot_blend_enabled":driver.snapshot_blend_enabled,"lateral_walk_profile":driver.lateral_walk_profile,"foot_lock_enabled":lock_enabled,"foot_lock_profile":lock_profile,
 		"lock_attempts":total_attempts,"lock_accepted":total_accepted,"lock_rejected":total_rejected,"ticks":count,"bone_checks":samples,
 		"frames":frames,"peak_speed":peak,"max_penetration_m":max_penetration,"states":states,"phases":metrics}
 	var compact := report.duplicate(true)

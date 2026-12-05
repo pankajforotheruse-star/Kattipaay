@@ -453,7 +453,7 @@ jobs:
           set -euo pipefail
           out="$ASSET_PROBE_DIR/eight-way-lab"
           mkdir -p "$out"
-          UAL_GLB="$ASSET_PROBE_DIR/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
+          UAL_GLB="$ASSET_PROBE_DIR/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_SNAPSHOT_BLEND=1 MOTION_LAB_OUT="$out" timeout 480s xvfb-run -a -s '-screen 0 800x450x24' "$GODOT_BIN" --audio-driver Dummy --rendering-method gl_compatibility --resolution 800x450 --fixed-fps 60 --path "$ASSET_PROBE_PROJECT" --script res://locomotion_lab.gd 2>&1 | tee "$out/lab.log"
           grep -Fq 'NATIVE_LAB: PASS' "$out/lab.log"
           grep -Fq 'CAMERA_RELATIVE_REVIEW:' "$out/lab.log"
           if grep -Ei 'ERROR:|SCRIPT ERROR|ObjectDB instances leaked|resources still in use' "$out/lab.log"; then exit 1; fi
@@ -469,6 +469,7 @@ jobs:
           def check(ok,message):
               if not ok: errors.append(message)
           check(not before['eight_way_enabled'] and after['eight_way_enabled'] and not before['lateral_walk_profile'] and after['lateral_walk_profile'],'Wrong eight-way A/B profiles')
+          check(not before['snapshot_blend_enabled'] and after['snapshot_blend_enabled'],'Explicit snapshot profile required')
           check(not before['foot_lock_enabled'] and not after['foot_lock_enabled'],'Isolate authored gait from foot locking')
           check(before['ticks']==after['ticks']==1890 and before['bone_checks']==after['bone_checks'],'Incomplete movement')
           check(sum(before['states'].values())==sum(after['states'].values())==1890,'State tick coverage changed')

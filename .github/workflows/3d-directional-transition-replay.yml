@@ -49,7 +49,7 @@ jobs:
           printf '%s\n' 'config_version=5' '[application]' 'config/name="Exact transition replay"' '[rendering]' 'renderer/rendering_method="gl_compatibility"' > "$p/project.godot"
           cp scripts/3d/NativeLocomotion3D.gd scripts/3d/NativeFootContact3D.gd scripts/3d/NativeFootLock3D.gd scripts/3d/VillageLocomotion3D.gd scripts/3d/VillageShoulderCamera3D.gd "$p/"
           cp tools/asset_pipeline/animations/locomotion_lab.gd.txt "$p/locomotion_lab.gd"
-          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_LAB_OUT="$out" timeout 100s "$godot" --headless --fixed-fps 60 --path "$p" --script res://locomotion_lab.gd 2>&1 | tee "$out/replay.log"
+          UAL_GLB="$prior/diagonal-walk/diagonal-walk-candidate.glb" MOTION_DIRECTION_PROFILE=eight_way MOTION_SNAPSHOT_BLEND=1 MOTION_LAB_OUT="$out" timeout 100s "$godot" --headless --fixed-fps 60 --path "$p" --script res://locomotion_lab.gd 2>&1 | tee "$out/replay.log"
           grep -Fq 'NATIVE_LAB: PASS' "$out/replay.log"
           ! grep -Ei 'SCRIPT ERROR|ERROR:|ObjectDB instances leaked|resources still in use' "$out/replay.log"
           python3 - "$prior" "$out" <<'PY'
@@ -61,11 +61,36 @@ jobs:
           assert abs(a['peak_speed']-b['peak_speed'])<.001
           for n in a['phases']:
               assert math.dist(a['phases'][n]['net_displacement'],b['phases'][n]['net_displacement'])<.003,n
-          for n in ('forward_right_yaw_0','forward_right_yaw_90'):
+          assert b['snapshot_blend_enabled'],'Snapshot candidate not active'
+          for n in ('forward_right_yaw_0','forward_right_yaw_90','stop_yaw_0','stop_yaw_90'):
               p=b['phases'][n]
               print('TRANSITION_PEAK',n,json.dumps(p['peak_pose_step']))
               print('TRANSITION_TRACE',n,json.dumps(p['transition_trace'][:35]))
           print('TRANSITION_REPLAY: PASS (diagnostic, not acceptance)')
+          baseline=json.loads((prior/'camera-relative-lab/lab-report.json').read_text())['camera_relative_review']
+          errors=[]
+          for n,x in baseline['phases'].items():
+              y=b['phases'][n]
+              if y['max_local_bone_step_rad']>x['max_local_bone_step_rad']+.15:
+                  errors.append('Excessive pose step: '+n)
+              if y['settled_ticks']!=x['settled_ticks']:
+                  errors.append('Settled ticks changed: '+n)
+              if n.startswith(('left_yaw_','right_yaw_','forward_left_yaw_','forward_right_yaw_','back_left_yaw_','back_right_yaw_')):
+                  threshold=.70 if n.startswith(('left_yaw_','right_yaw_')) else .85
+                  if y['near_floor_samples']<max(20,x['near_floor_samples']):
+                      errors.append('Insufficient contact: '+n)
+                  if y['mean_toe_drift_mps']>threshold*x['mean_toe_drift_mps']:
+                      errors.append('Foot drift improvement insufficient: '+n)
+              elif x['near_floor_samples']>0 and y['mean_toe_drift_mps']>1.10*x['mean_toe_drift_mps']:
+                  errors.append('Other gait regressed: '+n)
+          if b['max_penetration_m']>=.012:
+              errors.append('Floor penetration')
+          report={'status':'pass' if not errors else 'rejected','failures':errors}
+          (out/'snapshot-replay-comparison.json').write_text(json.dumps(report,indent=2))
+          print('SNAPSHOT_REPLAY_COMPARISON',json.dumps(report))
+          if errors:
+              raise SystemExit('Snapshot replay rejected: '+'; '.join(errors))
+          print('SNAPSHOT_REPLAY_QUALITY: PASS (headless only)')
           PY
           printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
       - uses: actions/upload-artifact@v4
