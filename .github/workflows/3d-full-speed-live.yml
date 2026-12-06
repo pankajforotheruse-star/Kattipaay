@@ -4,7 +4,7 @@ on:
     branches: [feature/chalk-gaon-3d-migration]
     paths:
       - '.github/workflows/3d-full-speed-live.yml'
-      - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/**'
       - 'scripts/3d/DirectionalHumanCandidate3D.gd'
       - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
       - 'tools/asset_pipeline/animations/verify_full_speed_live.py'
