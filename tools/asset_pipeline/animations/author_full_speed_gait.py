@@ -13,7 +13,7 @@ from author_lateral_gait import append, save, solve, align, proper, quat, unit
 from gait_contact_profile import Asset, require
 
 SOURCE="912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
-PROFILES={"Run":(5.,.56,.30,.22,.15),"Sprint":(8.,.48,.24,.25,.19)}
+PROFILES={"Run":(5.,.56,.30,.22,.15),"Sprint":(8.,.48,.24,.265,.19)}
 HEADINGS={"Forward":0.,"Forward_Right":45.,"Right":90.,"Backward_Right":135.,
           "Backward":180.,"Backward_Left":-135.,"Left":-90.,"Forward_Left":-45.}
 SAMPLES=96
@@ -32,7 +32,12 @@ def swing_cycle(p,speed,duration,duty,lift):
     a=np.clip(u/t,0.,1.); b=np.clip((1.-u)/t,0.,1.)
     end=m*t*(a*(1.-a)**2-b*(1.-b)**2)
     offset=np.where(p<duty,span*.5-speed*duration*p,-span*.5+span*q+end)
-    height=np.where(p<duty,0.,lift*np.sin(np.pi*u)**2)
+    # Actual weighted shoe contact extends past mathematical duty.
+    # A shorter smooth lift ramp gives the normal run a true flight
+    # interval without weakening the measured coverage gate.
+    ramp=np.clip(np.minimum(u,1.-u)/.17,0.,1.)
+    run_lift=ramp*ramp*(3.-2.*ramp)
+    height=np.where(p<duty,0.,lift*(run_lift if duty>=.30 else np.sin(np.pi*u)**2))
     return offset,height
 
 def turn_basis(right,up,forward,degrees):
