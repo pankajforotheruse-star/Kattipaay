@@ -4,6 +4,7 @@ extends SceneTree
 var failures: Array[String] = []
 var rendered := false
 var directional := false
+var full_speed := false
 var natural_stance := false
 var writing_matrix := false
 var composition := false
@@ -17,6 +18,9 @@ func _initialize() -> void:
 func _run() -> void:
 	rendered = DisplayServer.get_name() != "headless"
 	directional="--directional-human-candidate" in OS.get_cmdline_user_args()
+	full_speed="--full-speed-candidate" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",full_speed)
+	_check(not full_speed or directional,"Full-speed writing requires directional candidate")
 	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
 	writing_matrix="--writing-matrix" in OS.get_cmdline_user_args()
 	composition="--camera-composition" in OS.get_cmdline_user_args()
@@ -76,6 +80,10 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 	var report := {"mode":"directional" if directional else "original","label":label,"body":_xyz(actor.global_position),"shoulder":_xyz(shoulder-actor.global_position),"elbow":_xyz(elbow-actor.global_position),"wrist":_xyz(wrist-actor.global_position),"target":_xyz(target-actor.global_position),"proxy_shoulder":_xyz(rig.right_arm.global_position-actor.global_position),"proxy_hips":_xyz(rig.left_leg.global_position-actor.global_position),"proxy_torso_up":_xyz(rig.torso.global_basis.y),"arm_length_m":arm_length,"distance_to_target_m":shoulder.distance_to(target),"reach_deficit_m":deficit,"actual_error_m":wrist.distance_to(target),"excess_over_deficit_m":wrist.distance_to(target)-deficit,"model_position":_xyz(model.position),"model_scale":_xyz(model.scale),"bones":bones_world}
 	var candidate := model as DirectionalHumanCandidate3D
 	if candidate!=null:
+		_check(candidate.full_speed_enabled==full_speed and candidate.driver.full_speed_enabled==full_speed,"Actual writing model matches requested speed profile")
+		if full_speed:
+			_check(candidate.driver.clips.size()==31,"Full-speed writing uses all 31 pinned clips")
+		report["full_speed"]=candidate.full_speed_enabled
 		report["writing_pose"]=candidate.writing_pose_report.duplicate(true)
 		var support_probe := NativeTerrainSupport3D.new()
 		var soles: Array=[]
@@ -139,6 +147,8 @@ func _human_fixture() -> void:
 	var model := human.production_human as DirectionalHumanCandidate3D
 	if directional:
 		_check(model!=null and model.installed,"Actual directional asset installed for writing; fallback forbidden")
+		if model!=null:
+			_check(model.full_speed_enabled==full_speed and model.driver.full_speed_enabled==full_speed,"Writing fixture exact requested profile")
 		if model==null:
 			world.queue_free()
 			await process_frame

@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, writing-matrix-full-speed, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final, full-match-full-speed]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -69,6 +69,28 @@ jobs:
           assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
           shutil.copyfile(glb,'assets/3d/production/human-directional-candidate.glb')
           PY
+      - uses: actions/download-artifact@v4
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed'
+        with:
+          name: full-speed-gait-study
+          run-id: 47639466352
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/full-speed
+      - name: Verify and provision exact full-speed profile
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed'
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/full-speed" <<'PY'
+          import hashlib,json,pathlib,shutil,sys
+          p=pathlib.Path(sys.argv[1])
+          glb=p/'full-speed-candidate.glb'
+          meta=json.loads((p/'full-speed-profile.json').read_text())
+          assert (p/'revision.txt').read_text().strip()=='705c7ad4239abd4be7e8739e8b626a1edc44aa0b'
+          assert meta['status']=='pass' and not meta['failures']
+          assert meta['source_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']=='d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72'
+          shutil.copyfile(glb,'assets/3d/production/human-full-speed-candidate.glb')
+          PY
       - name: Run independent rendered gate
         shell: bash
         env:
@@ -90,23 +112,25 @@ jobs:
               if [[ "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-start --grounding-transition-study); fi
               if [[ "$GATE" == terrain-reset ]]; then args+=(--grounding-reset); fi
               ;;
-            writing|writing-natural|writing-matrix-reference|writing-matrix-camera)
+            writing|writing-natural|writing-matrix-reference|writing-matrix-camera|writing-matrix-full-speed)
               script=ChalkGaon3DWritingQA
               marker='CHALK_GAON_3D_WRITING_QA: PASS'
               args+=(--directional-human-candidate)
               if [[ "$GATE" != writing ]]; then args+=(--natural-writing-stance); fi
               if [[ "$GATE" == writing-matrix-* ]]; then args+=(--writing-matrix); fi
-              if [[ "$GATE" == writing-matrix-camera ]]; then args+=(--camera-composition); fi
+              if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed ]]; then args+=(--camera-composition); fi
+              if [[ "$GATE" == writing-matrix-full-speed ]]; then args+=(--full-speed-candidate); fi
               engine_args+=(--verbose)
               ;;
-            full-match|full-match-v2|full-match-start|full-match-reset|full-match-final)
+            full-match|full-match-v2|full-match-start|full-match-reset|full-match-final|full-match-full-speed)
               script=FullCandidateRendered
               marker='FULL_CANDIDATE_MATCH: PASS'
               args+=(--rounds=1 --difficulty=1 --rendered-acceptance)
               if [[ "$GATE" != full-match ]]; then args+=(--grounding-v2); fi
-              if [[ "$GATE" == full-match-start || "$GATE" == full-match-reset || "$GATE" == full-match-final ]]; then args+=(--grounding-start); fi
-              if [[ "$GATE" == full-match-reset || "$GATE" == full-match-final ]]; then args+=(--grounding-reset); fi
-              if [[ "$GATE" == full-match-final ]]; then args+=(--natural-writing-stance); fi
+              if [[ "$GATE" == full-match-start || "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed ]]; then args+=(--grounding-start); fi
+              if [[ "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed ]]; then args+=(--grounding-reset); fi
+              if [[ "$GATE" == full-match-final || "$GATE" == full-match-full-speed ]]; then args+=(--natural-writing-stance); fi
+              if [[ "$GATE" == full-match-full-speed ]]; then args+=(--full-speed-candidate --camera-composition); fi
               ;;
             *) exit 1 ;;
           esac
