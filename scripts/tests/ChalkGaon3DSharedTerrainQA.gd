@@ -203,7 +203,7 @@ func _run() -> void:
 	var cpu_rig := cpu.get_node("CpuAvatar") as CharacterRig3D
 	_check(human_rig.terrain_visual_enabled==visual_handoff and cpu_rig.terrain_visual_enabled==visual_handoff,"Visual handoff opt-in applies to both live rigs")
 	_check((human_rig.production_human is DirectionalHumanCandidate3D)==directional,"Actual human uses selected skin, not fallback")
-	_check(not cpu_rig.production_robot is DirectionalHumanCandidate3D,"Robot asset unchanged")
+	_check(is_instance_valid(cpu_rig.production_robot) and cpu_rig.production_robot.installed and cpu_rig.production_robot._asset_path()==ProductionRobot3D.ROBOT_ASSET,"Actual robot retains original installed asset")
 	human.position=Vector3(-3,FLOOR_Y+.86,0)
 	cpu.position=Vector3(3,FLOOR_Y+.86,0)
 	human.velocity=Vector3.ZERO
