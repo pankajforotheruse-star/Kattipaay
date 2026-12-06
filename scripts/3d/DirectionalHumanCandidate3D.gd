@@ -27,6 +27,7 @@ const WRITE_RELEASE_RATE := 1.8
 var writing_height_offset := 0.0
 var writing_spine_additive := Quaternion.IDENTITY
 var writing_pose_report: Dictionary = {}
+var writing_leg_additives: Dictionary = {}
 
 func _asset_path() -> String:
 	return DIRECTIONAL_ASSET
@@ -127,7 +128,7 @@ func _install_weighted_contact() -> bool:
 ## reach. The grip IK misses its clamped theoretical target by <1mm;
 ## correct the actual stance and shoulder, not the physical chalk tip.
 func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> void:
-	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001:
+	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001 and writing_leg_additives.is_empty():
 		return
 	var actor := proxy.get_parent() as CharacterBody3D
 	var supported := bool(proxy.get("terrain_physical_supported")) if bool(proxy.get("terrain_motion_valid")) else actor.is_on_floor()
@@ -163,19 +164,6 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	position.y+=writing_height_offset
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
-	if writing and flat and feet_verified:
-		# Re-evaluate the actual visible skin after the translation. A
-		# residual from a changing crouch pose can use only this tick's
-		# remaining settle budget, never an unbounded second root shift.
-		var actual := weighted_contact.sole_heights()
-		if actual.is_finite():
-			var remaining := maxf(0.0,budget-absf(writing_height_offset-previous_height))
-			var correction := floor_y+NativeTerrainSupport3D.TARGET_CLEARANCE-minf(actual.x,actual.y)
-			var next_height := clampf(writing_height_offset+maxf(correction,-remaining),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
-			position.y+=next_height-writing_height_offset
-			writing_height_offset=next_height
-			force_update_transform()
-			skeleton.force_update_all_bone_transforms()
 	var spine_index := int(bones["spine"])
 	var before := skeleton.get_bone_pose_rotation(spine_index)
 	var goal := Quaternion.IDENTITY
@@ -221,12 +209,120 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 			native_rotations[spine_index]=before
 		skeleton.set_bone_pose_rotation(spine_index,(before*writing_spine_additive).normalized())
 	skeleton.force_update_all_bone_transforms()
+	# The procedural torso/leg pose can change the weighted readback after
+	# the initial stance estimate. Use the final evaluated pose, before the
+	# shared arm/grip solve. Limit the total root change relative to the
+	# preceding frame, not relative to the provisional offset.
+	var pre_final_sole := weighted_contact.sole_heights()
+	if writing and flat and feet_verified and pre_final_sole.is_finite():
+		var residual := floor_y+NativeTerrainSupport3D.TARGET_CLEARANCE-minf(pre_final_sole.x,pre_final_sole.y)
+		var final_goal := clampf(writing_height_offset+residual,-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+		var final_offset := maxf(final_goal,previous_height-budget)
+		final_offset=clampf(final_offset,-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+		position.y+=final_offset-writing_height_offset
+		writing_height_offset=final_offset
+		force_update_transform()
+		skeleton.force_update_all_bone_transforms()
+	var before_legs := weighted_contact.sole_heights()
+	var leg_report := _settle_writing_legs(actor,floor_y,delta,writing and flat and feet_verified,flat and supported and leg_pose_weight>.00001)
 	var sole := weighted_contact.sole_heights()
 	var final_support: Array[Dictionary]=[]
 	if writing and flat:
 		for points in weighted_contact.sole_world_points():
 			final_support.append(weighted_support.sample_foot(actor,points,supported,floor_y,true))
-	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach}
+	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"pre_final_clearances_m":[pre_final_sole.x-floor_y,pre_final_sole.y-floor_y],"before_leg_clearances_m":[before_legs.x-floor_y,before_legs.y-floor_y],"leg_settle":leg_report,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach}
+
+## Stationary writing only: after the common visual root settles the
+## lower shoe, independently lower the higher one with the validated
+## fixed-length leg solver. Never plant on an unsupported or uneven plane.
+## Preserve the exact source rotations and smooth linked joint deltas.
+func _settle_writing_legs(actor: CharacterBody3D, floor_y: float, delta: float, acquire: bool, eligible: bool) -> Array[Dictionary]:
+	var reports: Array[Dictionary]=[]
+	if not eligible or not is_finite(delta) or delta<=0.0:
+		writing_leg_additives.clear()
+		return reports
+	for side in range(weighted_chains.size()):
+		var chain := weighted_chains[side]
+		var points := weighted_contact.sole_world_points()
+		if points.size()!=2:
+			writing_leg_additives.clear()
+			return reports
+		var raw := weighted_support.sample_foot(actor,points[side],true,floor_y,true)
+		var item := {"side":side,"raw":raw,"accepted":false}
+		reports.append(item)
+		var saved: Dictionary={}
+		var desired: Dictionary={}
+		for bone in [chain.x,chain.y,chain.z]:
+			saved[bone]=skeleton.get_bone_pose_rotation(bone)
+			desired[bone]=Quaternion.IDENTITY
+		if not raw.get("supported",false):
+			for bone in saved:
+				writing_leg_additives.erase(bone)
+			continue
+		var raw_clearance := float(raw["clearance"])
+		if acquire and raw_clearance>NativeTerrainSupport3D.TARGET_CLEARANCE+.003:
+			var offset := clampf(NativeTerrainSupport3D.TARGET_CLEARANCE-raw_clearance,-NativeFootLock3D.MAX_OFFSET,0.0)
+			# Test exact target first and safe partial targets only if
+			# the leg cannot physically reach the full requested position.
+			for fraction in [1.0,.75,.5,.25]:
+				var requested := offset*float(fraction)
+				if weighted_solver.apply_vertical_leg(skeleton,chain,requested):
+					var evaluated := weighted_contact.sole_world_points()
+					var measured := weighted_support.sample_foot(actor,evaluated[side],true,floor_y,true) if evaluated.size()==2 else {}
+					if measured.get("supported",false):
+						var clearance := float(measured["clearance"])
+						if clearance>=-.006 and clearance<raw_clearance-.001:
+							for bone in saved:
+								var original: Quaternion=saved[bone]
+								desired[bone]=(original.inverse()*skeleton.get_bone_pose_rotation(bone)).normalized()
+							break
+				for bone in saved:
+					skeleton.set_bone_pose_rotation(bone,saved[bone])
+				skeleton.force_update_all_bone_transforms()
+		for bone in saved:
+			skeleton.set_bone_pose_rotation(bone,saved[bone])
+		skeleton.force_update_all_bone_transforms()
+		var peak := 0.0
+		for bone in saved:
+			var prior: Quaternion=writing_leg_additives.get(bone,Quaternion.IDENTITY)
+			var goal: Quaternion=desired[bone]
+			peak=maxf(peak,prior.angle_to(goal))
+		var blend := minf(1.0,4.8*minf(delta,.05)/peak) if peak>.000001 else 1.0
+		var applied: Dictionary={}
+		for bone in saved:
+			var prior: Quaternion=writing_leg_additives.get(bone,Quaternion.IDENTITY)
+			var goal: Quaternion=desired[bone]
+			if prior.dot(goal)<0.0:
+				goal=-goal
+			var correction := prior.slerp(goal,blend).normalized()
+			applied[bone]=correction
+			var original: Quaternion=saved[bone]
+			if not native_rotations.has(bone):
+				native_rotations[bone]=original
+			skeleton.set_bone_pose_rotation(bone,(original*correction).normalized())
+		skeleton.force_update_all_bone_transforms()
+		var corrected_points := weighted_contact.sole_world_points()
+		var corrected := weighted_support.sample_foot(actor,corrected_points[side],true,floor_y,true) if corrected_points.size()==2 else {}
+		var clearance := float(corrected.get("clearance",INF))
+		var valid := bool(corrected.get("supported",false)) and clearance>=minf(0.0,raw_clearance)-.001
+		if acquire:
+			valid=valid and absf(clearance-NativeTerrainSupport3D.TARGET_CLEARANCE)<=absf(raw_clearance-NativeTerrainSupport3D.TARGET_CLEARANCE)+.001
+		if valid:
+			for bone in applied:
+				var correction: Quaternion=applied[bone]
+				if correction.angle_to(Quaternion.IDENTITY)>.00001:
+					writing_leg_additives[bone]=correction
+				else:
+					writing_leg_additives.erase(bone)
+			item["accepted"]=clearance<raw_clearance-.001
+			item["corrected_clearance"]=clearance
+		else:
+			for bone in saved:
+				skeleton.set_bone_pose_rotation(bone,saved[bone])
+				writing_leg_additives.erase(bone)
+			skeleton.force_update_all_bone_transforms()
+			item["reason"]="unsafe_writing_leg_correction"
+	return reports
 
 func _clear_weighted_contact(mode: String) -> void:
 	weighted_support.reset_temporal()
@@ -294,6 +390,7 @@ func reset_authored_motion() -> void:
 	writing_height_offset=0.0
 	writing_spine_additive=Quaternion.IDENTITY
 	writing_pose_report.clear()
+	writing_leg_additives.clear()
 	if weighted_contact_enabled:
 		_clear_weighted_contact("reset")
 	if is_instance_valid(player) and is_instance_valid(skeleton):

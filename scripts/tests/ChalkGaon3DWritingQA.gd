@@ -248,7 +248,7 @@ func _human_fixture() -> void:
 		for i in range(16):
 			human._process(1.0/60.0)
 		_check(model.action_weight==0.0,"Action overlay releases back to authored locomotion")
-		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001,"Writing adjustment releases to native stance")
+		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001 and model.writing_leg_additives.is_empty(),"Writing adjustment releases to native stance")
 		directional_evidence["actions"]=action_reports
 		await _capture("action_release")
 		human.set_process(true)
