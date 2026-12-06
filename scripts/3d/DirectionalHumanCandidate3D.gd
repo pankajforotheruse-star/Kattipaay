@@ -29,6 +29,10 @@ var grounding_reset_sequence := -1
 var awaiting_terrain_packet := false
 var grounding_reset_applied := false
 const GROUNDING_MAX_LIFT := .10
+# Candidate-only residual clearance guard. Keep the existing stance IK
+# and its 10cm root budget unchanged for the reference profile.
+const FULL_SPEED_MAX_TOTAL_LIFT := .20
+var full_speed_residual_lift := 0.0
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
 var weighted_support := NativeTerrainSupport3D.new()
@@ -477,6 +481,60 @@ func _clear_weighted_contact(mode: String) -> void:
 	weighted_last_us=0
 
 func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
+	_apply_standing_authored_feet(proxy,delta,moving,writing)
+	if full_speed_enabled:
+		_apply_full_speed_residual_clearance(proxy,delta,writing)
+
+## The standing solver deliberately excludes crouch/takeoff/landing.
+## The high-speed slope can also outrun its temporal acquisition budget.
+## After the existing solve, read the actual weighted sole again. Add
+## only the minimum upward visual compensation required by a coherent
+## static plane. Never alter physical support or anchor an airborne foot.
+## This is an experimental safety layer, not a final natural gait claim.
+func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: bool) -> void:
+	var previous := full_speed_residual_lift
+	full_speed_residual_lift=0.0
+	if not weighted_contact_enabled or not grounding_v2_enabled or writing or not is_finite(delta) or delta<=0.0 or delta>.1:
+		return
+	if not bool(proxy.get("terrain_motion_valid")) or not bool(proxy.get("terrain_physical_supported")):
+		return
+	var actor := proxy.get_parent() as CharacterBody3D
+	var floor_y := actor.global_position.y-.85
+	var mode := str(last_weighted_report.get("mode",""))
+	# Keep the already-qualified ordinary flat running path intact.
+	# During crouch/landing or release, classify physical geometry afresh.
+	if mode in ["flat","standing_flat"] and previous<=.00001:
+		return
+	var classification := weighted_support.classify_ground(actor,floor_y)
+	if classification not in ["flat","uneven"]:
+		return
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
+	var before: Array[Dictionary]=[]
+	var desired := 0.0
+	var witnesses := 0
+	for points in weighted_contact.sole_world_points():
+		var support := weighted_support.sample_foot(actor,points,true,floor_y)
+		before.append(support)
+		if bool(support.get("supported",false)):
+			witnesses+=1
+			desired=maxf(desired,NativeTerrainSupport3D.TARGET_CLEARANCE-float(support["clearance"]))
+	if witnesses==0:
+		return
+	var available := maxf(0.0,FULL_SPEED_MAX_TOTAL_LIFT-grounding_lift)
+	var target := clampf(desired,0.0,available)
+	# Acquisition is safety-prioritized. Release may ease for at most a
+	# 12mm residual gap, so stale visual lift cannot float a planted foot.
+	full_speed_residual_lift=minf(available,minf(target+.012,maxf(target,move_toward(previous,target,1.8*minf(delta,.05)))))
+	position.y+=full_speed_residual_lift
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
+	var after: Array[Dictionary]=[]
+	for points in weighted_contact.sole_world_points():
+		after.append(weighted_support.sample_foot(actor,points,true,floor_y))
+	last_weighted_report["full_speed_residual"]={"lift_m":full_speed_residual_lift,"previous_m":previous,"required_m":desired,"total_lift_m":grounding_lift+full_speed_residual_lift,"witnesses":witnesses,"before":before,"after":after,"classification":classification}
+
+func _apply_standing_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
 	grounding_reset_applied=false
 	if not weighted_contact_enabled:
 		return
@@ -634,6 +692,7 @@ func reset_authored_motion() -> void:
 	grounding_reset_sequence=-1
 	grounding_reset_ticks=3 if grounding_reset_enabled and grounding_start_enabled and grounding_v2_enabled and weighted_contact_enabled else 0
 	grounding_reset_applied=false
+	full_speed_residual_lift=0.0
 	jump_consumed=false
 	action_weight=0.0
 	writing_height_offset=0.0
