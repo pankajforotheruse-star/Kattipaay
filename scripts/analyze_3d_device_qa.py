@@ -11,6 +11,9 @@ FLAGS = ("3d_contact_follow_candidate", "3d_terrain_visual_handoff",
          "3d_directional_grounding_v2", "3d_directional_grounding_start",
          "3d_directional_grounding_reset", "3d_directional_writing_stance", "3d_directional_packaged_asset")
 DIGEST = "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
+FULL_SPEED_DIGEST = "d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72"
+FULL_SPEED_FLAGS = ("3d_directional_full_speed","3d_directional_fast_transition_study","3d_directional_slope_leg_priority_study","3d_camera_composition_v2")
+JUMP_FLAG = "3d_directional_jump_arm_study"
 
 def require(ok, message):
     if not ok:
@@ -26,6 +29,9 @@ def percentile(hist, q):
     raise ValueError("empty histogram")
 
 def summarize(rows, last, candidate, minimum=1800):
+    require(candidate in (False,True,"full-speed"),"unknown device profile")
+    full_speed = candidate=="full-speed"
+    requested = bool(candidate)
     session = last.get("qa_session_id")
     require(bool(session), "missing live session ID")
     segments = {}
@@ -52,10 +58,14 @@ def summarize(rows, last, candidate, minimum=1800):
         require(row["schema"]=="chalk_gaon_3d_perf_v1" and row["platform"]=="Android", "not an Android runtime report")
         require(row["qa_build_revision"]==revision and row["qa_quality"]==quality, "mixed revisions or quality tiers")
         status = row["qa_candidate"]
-        require(bool(status["requested"])==candidate, "wrong QA profile")
-        require(all(status["flags"].get(k) is candidate for k in FLAGS), "missing or unexpected QA flags")
-        if candidate:
-            require(status["qualified"] and status["installed"] and status["packaged_asset_verified"] and status["asset_sha256"]==DIGEST, "candidate fallback or wrong asset")
+        require(status["requested"] is requested, "wrong QA profile")
+        require(all(status["flags"].get(k) is requested for k in FLAGS), "missing or unexpected QA flags")
+        require(all(status["flags"].get(k,False) is full_speed for k in FULL_SPEED_FLAGS), "wrong full-speed profile flags")
+        require(status["flags"].get(JUMP_FLAG,False) is False,"unqualified jump study enabled")
+        if full_speed:
+            require(status.get("profile")=="full-speed" and status.get("clip_count")==31 and status["flags"].get(JUMP_FLAG) is False,"missing exact full-speed runtime witness")
+        if requested:
+            require(status["qualified"] and status["installed"] and status["packaged_asset_verified"] and status["asset_sha256"]==(FULL_SPEED_DIGEST if full_speed else DIGEST), "candidate fallback or wrong asset")
             require(row["candidate_fallback_samples"]==0 and row["candidate_observed_samples"]>0, "missing candidate sampling")
             observed += row["candidate_observed_samples"]
         h = row["active_frame_histogram_0_5ms"]
@@ -96,7 +106,7 @@ def summarize(rows, last, candidate, minimum=1800):
     require(all(b[0]-a[1]<=120 for a,b in zip(intervals,intervals[1:])), "long break between scenes")
     require(phase_seconds.get("DRAWING",0)>=min(60,minimum/4) and phase_seconds.get("SEARCHING",0)>=min(60,minimum/4), "insufficient actual match activity")
     require(stalls>=0 and stalls<=frames and interrupted==0, "invalid stall or interruption count")
-    return {"revision":revision,"quality":quality,"active_seconds":seconds,"wall_span_seconds":span,"segments":len(segments),"frames":frames,"p50_ms":percentile(hist,.5),"p95_ms":percentile(hist,.95),"p99_ms":percentile(hist,.99),"mean_fps":frames/seconds,"stalls_over_200ms":stalls,"interrupted_intervals":interrupted,"phase_seconds":phase_seconds,"candidate_samples":observed}
+    return {"revision":revision,"quality":quality,"profile":"full-speed" if full_speed else "candidate" if requested else "baseline","active_seconds":seconds,"wall_span_seconds":span,"segments":len(segments),"frames":frames,"p50_ms":percentile(hist,.5),"p95_ms":percentile(hist,.95),"p99_ms":percentile(hist,.99),"mean_fps":frames/seconds,"stalls_over_200ms":stalls,"interrupted_intervals":interrupted,"phase_seconds":phase_seconds,"candidate_samples":observed}
 
 def physical_identity(serial, properties):
     props=dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]$",properties,re.M))
@@ -109,11 +119,13 @@ def physical_identity(serial, properties):
     return (serial,fingerprint,model)
 
 def validate_installed_apk(manifest, hash_line, report, candidate):
-    package="com.chalkgaon.ghostlines"+(".candidateqa" if candidate else "")
+    package="com.chalkgaon.ghostlines"+(".fullspeedqa" if candidate=="full-speed" else ".candidateqa" if candidate else "")
     require(manifest["status"]=="signed_manifest_verified_not_device_qualified","APK manifest not signed/verified")
     require(manifest["package"]==package and manifest["revision"]==report["revision"] and manifest["quality"]==report["quality"],"APK manifest identity mismatch")
     if candidate:
-        require(manifest["asset_sha256"]==DIGEST,"APK manifest asset mismatch")
+        require(manifest["asset_sha256"]==(FULL_SPEED_DIGEST if candidate=="full-speed" else DIGEST),"APK manifest asset mismatch")
+    if candidate=="full-speed":
+        require(manifest.get("profile")=="full-speed" and manifest.get("clip_count")==31 and report.get("profile")=="full-speed","wrong full-speed manifest profile")
     parts=hash_line.split()
     require(bool(parts) and re.fullmatch(r"[a-f0-9]{64}",parts[0]) is not None and parts[0]==manifest["apk_sha256"],"installed APK hash mismatch")
 
@@ -137,9 +149,10 @@ def main():
     parser.add_argument("--baseline-manifest",required=True)
     parser.add_argument("--candidate-manifest",required=True)
     parser.add_argument("--target-fps",type=int,choices=(30,60),required=True)
+    parser.add_argument("--candidate-profile",choices=("candidate","full-speed"),default="candidate")
     args=parser.parse_args()
     base_device,base=load(args.baseline,False,args.baseline_manifest)
-    cand_device,cand=load(args.candidate,True,args.candidate_manifest)
+    cand_device,cand=load(args.candidate,"full-speed" if args.candidate_profile=="full-speed" else True,args.candidate_manifest)
     require(base_device==cand_device,"baseline and candidate must use the same device")
     require(base["revision"]==cand["revision"] and base["quality"]==cand["quality"],"build or quality mismatch")
     budget=1000/args.target_fps

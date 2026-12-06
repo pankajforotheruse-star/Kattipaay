@@ -5,10 +5,12 @@ extends ProductionHuman3D
 const DIRECTIONAL_ASSET := "res://assets/3d/production/human-directional-candidate.glb"
 const PACKAGED_ASSET := "res://assets/3d/production/human-directional-candidate.bin"
 const FULL_SPEED_ASSET := "res://assets/3d/production/human-full-speed-candidate.glb"
+const FULL_SPEED_PACKAGED_ASSET := "res://assets/3d/production/human-full-speed-candidate.bin"
 const FULL_SPEED_SHA256 := "d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72"
 var full_speed_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_full_speed",false))
 const PACKAGED_SHA256 := "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
 var packaged_asset_verified := false
+var packaged_asset_digest := ""
 var driver := NativeLocomotion3D.new()
 var jump_consumed := false
 var authored_updates := 0
@@ -69,7 +71,7 @@ var stable_carry_basis := Basis.IDENTITY
 
 func _asset_path() -> String:
 	if full_speed_enabled:
-		return FULL_SPEED_ASSET
+		return FULL_SPEED_PACKAGED_ASSET if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)) else FULL_SPEED_ASSET
 	return PACKAGED_ASSET if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)) else DIRECTIONAL_ASSET
 
 ## Use the identical GLTFDocument generation path proven with this
@@ -81,18 +83,22 @@ func _load_model_scene(path: String) -> Node3D:
 	var document := GLTFDocument.new()
 	var state := GLTFState.new()
 	var code: Error
-	if path==PACKAGED_ASSET:
+	packaged_asset_verified=false
+	packaged_asset_digest=""
+	if path in [PACKAGED_ASSET,FULL_SPEED_PACKAGED_ASSET]:
+		var expected_digest := FULL_SPEED_SHA256 if path==FULL_SPEED_PACKAGED_ASSET else PACKAGED_SHA256
 		# The QA APK contains raw bytes, not a second editor-imported GLB.
 		# FileAccess works for packed res:// paths; verify before decoding.
 		var bytes := FileAccess.get_file_as_bytes(path)
 		var hash := HashingContext.new()
-		if bytes.is_empty() or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(bytes)!=OK or hash.finish().hex_encode()!=PACKAGED_SHA256:
+		if bytes.is_empty() or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(bytes)!=OK or hash.finish().hex_encode()!=expected_digest:
 			print("LIVE_DIRECTIONAL_PACKAGED_REJECTED: digest mismatch")
 			return null
 		code=document.append_from_buffer(bytes,path.get_base_dir(),state)
 		packaged_asset_verified=code==OK
 		if packaged_asset_verified:
-			print("LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=",PACKAGED_SHA256)
+			packaged_asset_digest=expected_digest
+			print("LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=",packaged_asset_digest)
 	else:
 		# Desktop and editor must use the same immutable bytes as Android.
 		# A correctly named but changed GLB is not a qualified candidate.

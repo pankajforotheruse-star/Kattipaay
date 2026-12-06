@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump]
+        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump, rendered-jump]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -82,7 +82,7 @@ jobs:
           if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority combined); fi
           if [[ "$MODE" == rendered-slope ]]; then variants=(reference candidate slope-priority); fi
           if [[ "$MODE" == rendered-combined ]]; then variants=(reference candidate combined); fi
-          if [[ "$MODE" == headless-jump ]]; then variants=(reference candidate jump-arm); fi
+          if [[ "$MODE" == headless-jump || "$MODE" == rendered-jump ]]; then variants=(reference candidate jump-arm); fi
           for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
             if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
@@ -125,7 +125,7 @@ jobs:
           elif [[ "$MODE" == rendered-combined ]]; then
             python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-combined.json speed-combined-comparison.json
             python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-combined.json speed-combined-refinement.json --combined-only
-          elif [[ "$MODE" == headless-jump ]]; then
+          elif [[ "$MODE" == headless-jump || "$MODE" == rendered-jump ]]; then
             python3 tools/asset_pipeline/animations/verify_full_speed_jump.py speed-reference.json speed-candidate.json speed-jump-arm.json speed-jump-comparison.json
           fi
       - uses: actions/upload-artifact@v4

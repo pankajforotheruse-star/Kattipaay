@@ -155,12 +155,15 @@ func _frame_percentile(percentile: float) -> float:
 func _candidate_status() -> Dictionary:
 	var requested := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_human_candidate",false))
 	var flags: Dictionary={}
-	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset","3d_directional_writing_stance","3d_directional_packaged_asset"]:
+	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset","3d_directional_writing_stance","3d_directional_packaged_asset","3d_directional_full_speed","3d_directional_fast_transition_study","3d_directional_slope_leg_priority_study","3d_directional_jump_arm_study","3d_camera_composition_v2"]:
 		flags[key]=bool(ProjectSettings.get_setting("chalk_gaon/"+key,false))
 	var world := get_parent()
 	var installed := false
 	var verified := false
 	var active := false
+	var digest := ""
+	var clip_count := 0
+	var full_speed := bool(flags["3d_directional_full_speed"])
 	if is_instance_valid(world) and world.has_method("_revalidate_contact_after_reposition"):
 		var actor := world.get("walker") as CharacterBody3D
 		if is_instance_valid(actor):
@@ -170,9 +173,16 @@ func _candidate_status() -> Dictionary:
 				if model!=null:
 					installed=model.installed
 					verified=model.packaged_asset_verified
+					digest=model.packaged_asset_digest if verified else ""
+					clip_count=model.driver.clips.size()
 					active=model.weighted_contact_enabled and model.grounding_v2_enabled and model.grounding_start_enabled==bool(flags["3d_directional_grounding_start"]) and model.grounding_reset_enabled==bool(flags["3d_directional_grounding_reset"]) and model.writing_stance_enabled==bool(flags["3d_directional_writing_stance"]) and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
-	var qualified := requested and installed and verified and active
-	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":DirectionalHumanCandidate3D.PACKAGED_SHA256 if verified else ""}
+					active=active and model.full_speed_enabled==full_speed and model.driver.full_speed_enabled==full_speed and clip_count==(31 if full_speed else 15)
+					active=active and model.driver.fast_transition_study==bool(flags["3d_directional_fast_transition_study"]) and model.slope_leg_priority_study==bool(flags["3d_directional_slope_leg_priority_study"]) and model.jump_arm_study==bool(flags["3d_directional_jump_arm_study"])
+					var camera_rig = world.get("camera_rig")
+					active=active and is_instance_valid(camera_rig) and bool(camera_rig.get("composition_enabled"))==bool(flags["3d_camera_composition_v2"])
+	var expected := DirectionalHumanCandidate3D.FULL_SPEED_SHA256 if full_speed else DirectionalHumanCandidate3D.PACKAGED_SHA256
+	var qualified := requested and installed and verified and active and digest==expected
+	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":digest,"clip_count":clip_count,"profile":"full-speed" if full_speed else "candidate" if requested else "baseline"}
 
 func summary() -> Dictionary:
 	var frames: Array[float] = []

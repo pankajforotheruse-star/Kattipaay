@@ -1,7 +1,7 @@
 """Synthetic evidence parser tests, not handset performance evidence."""
 import copy
 import unittest
-from analyze_3d_device_qa import summarize, FLAGS, DIGEST, physical_identity, validate_installed_apk
+from analyze_3d_device_qa import summarize, FLAGS, DIGEST, FULL_SPEED_FLAGS, FULL_SPEED_DIGEST, JUMP_FLAG, physical_identity, validate_installed_apk
 
 def row(segment="a",sequence=1,begin=100.,candidate=True):
     hist=[0]*401
@@ -81,6 +81,32 @@ class DeviceEvidence(unittest.TestCase):
         for serial,extra in [("emulator-5554",""),("serial","\n[ro.kernel.qemu]: [1]"),("serial","\n[ro.hardware]: [ranchu]")]:
             with self.assertRaises(ValueError):
                 physical_identity(serial,props+extra)
+    def test_full_speed_profile(self):
+        a=row()
+        status=a["qa_candidate"]
+        status.update(profile="full-speed",clip_count=31,asset_sha256=FULL_SPEED_DIGEST)
+        status["flags"].update(dict.fromkeys(FULL_SPEED_FLAGS,True))
+        status["flags"][JUMP_FLAG]=False
+        report=summarize([a],a,"full-speed",minimum=10)
+        self.assertEqual(report["profile"],"full-speed")
+        m={"status":"signed_manifest_verified_not_device_qualified","package":"com.chalkgaon.ghostlines.fullspeedqa","revision":"a"*40,"quality":"balanced","asset_sha256":FULL_SPEED_DIGEST,"apk_sha256":"b"*64,"profile":"full-speed","clip_count":31}
+        validate_installed_apk(m,"b"*64+"  /data/app/base.apk",report,"full-speed")
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+        for key,value in (("clip_count",15),("asset_sha256",DIGEST),("profile","candidate")):
+            bad=copy.deepcopy(a)
+            bad["qa_candidate"][key]=value
+            with self.assertRaises(ValueError):
+                summarize([bad],bad,"full-speed",minimum=10)
+        for flag in (*FULL_SPEED_FLAGS,JUMP_FLAG):
+            bad=copy.deepcopy(a)
+            bad["qa_candidate"]["flags"][flag]=not bad["qa_candidate"]["flags"][flag]
+            with self.assertRaises(ValueError):
+                summarize([bad],bad,"full-speed",minimum=10)
+        m["clip_count"]=15
+        with self.assertRaises(ValueError):
+            validate_installed_apk(m,"b"*64,report,"full-speed")
+
     def test_installed_hash(self):
         a=row()
         report=summarize([a],a,True,minimum=10)

@@ -9,12 +9,17 @@ package="com.chalkgaon.ghostlines"
 if [[ "$mode" == "build" ]]; then
   quality="${2:-balanced}"
   profile="${3:-baseline}"
-  case "$profile" in baseline|candidate) ;; *) echo "Profile must be baseline or candidate"; exit 2;; esac
+  case "$profile" in baseline|candidate|full-speed) ;; *) echo "Profile must be baseline, candidate or full-speed"; exit 2;; esac
   raw_asset="assets/3d/production/human-directional-candidate.bin"
-  if [[ "$profile" == "candidate" ]]; then
+  asset_digest="912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
+  if [[ "$profile" == "full-speed" ]]; then
+    raw_asset="assets/3d/production/human-full-speed-candidate.bin"
+    asset_digest="d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72"
+  fi
+  if [[ "$profile" != "baseline" ]]; then
     test -n "${CANDIDATE_GLB:-}" && test -s "$CANDIDATE_GLB"
     test ! -e "$raw_asset"
-    echo "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1  $CANDIDATE_GLB" | sha256sum --check --status
+    echo "$asset_digest  $CANDIDATE_GLB" | sha256sum --check --status
   fi
   case "$quality" in low|balanced|high) ;; *) echo "Quality must be low, balanced or high"; exit 2;; esac
   godot_bin="${GODOT_BIN:-godot}"
@@ -29,10 +34,10 @@ if [[ "$mode" == "build" ]]; then
     cp "$original_project" project.godot
     cp "$original_export" export_presets.cfg
     rm -f "$original_project" "$original_export"
-    if [[ "$profile" == "candidate" ]]; then rm -f "$raw_asset"; fi
+    if [[ "$profile" != "baseline" ]]; then rm -f "$raw_asset"; fi
   }
   trap cleanup EXIT
-  if [[ "$profile" == "candidate" ]]; then cp "$CANDIDATE_GLB" "$raw_asset"; fi
+  if [[ "$profile" != "baseline" ]]; then cp "$CANDIDATE_GLB" "$raw_asset"; fi
   revision="$(git rev-parse HEAD)"
   python3 - "$quality" "$profile" "$revision" <<'PY'
 import pathlib, sys
@@ -43,8 +48,10 @@ assert 'run/main_scene="res://scenes/main.tscn"' in s
 # Exercise the same home/3D launch flow as the desktop build.
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_profile_enabled=true\n3d_quality_tier="'+quality+'"\n3d_sound_enabled=true\n3d_art_quality='+('0' if quality=='low' else '2' if quality=='high' else '1'))
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_qa_build_revision="'+revision+'"',1)
-if profile=='candidate':
+if profile!='baseline':
     flags=['3d_contact_follow_candidate','3d_terrain_visual_handoff','3d_directional_human_candidate','3d_directional_weighted_contact','3d_directional_grounding_v2','3d_directional_grounding_start','3d_directional_grounding_reset','3d_directional_writing_stance','3d_directional_packaged_asset']
+    if profile=='full-speed':
+        flags+=['3d_directional_full_speed','3d_directional_fast_transition_study','3d_directional_slope_leg_priority_study','3d_camera_composition_v2']
     s=s.replace('[chalk_gaon]','[chalk_gaon]\n'+'\n'.join(k+'=true' for k in flags),1)
 p.write_text(s)
 e=pathlib.Path("export_presets.cfg")
@@ -54,12 +61,15 @@ s=e.read_text().replace('gradle_build/use_gradle_build=true','gradle_build/use_g
 s=s.replace('gradle_build/min_sdk="26"','gradle_build/min_sdk=""')
 s=s.replace('gradle_build/target_sdk="34"','gradle_build/target_sdk=""')
 s=s.replace('package/show_as_launcher_app=false','package/show_as_launcher_app=true')
-if profile=='candidate':
+if profile!='baseline':
     original='include_filter="assets/3d/production/THIRD_PARTY_NOTICES.md,assets/3d/production/*-provenance.json"'
     assert original in s
-    s=s.replace(original,original[:-1]+',assets/3d/production/human-directional-candidate.bin"')
-    s=s.replace('package/unique_name="com.chalkgaon.ghostlines"','package/unique_name="com.chalkgaon.ghostlines.candidateqa"')
-    s=s.replace('package/name="Chalk Gaon: Ghost Lines"','package/name="Chalk Gaon: Candidate QA"')
+    asset='human-full-speed-candidate.bin' if profile=='full-speed' else 'human-directional-candidate.bin'
+    suffix='fullspeedqa' if profile=='full-speed' else 'candidateqa'
+    title='Full Speed QA' if profile=='full-speed' else 'Candidate QA'
+    s=s.replace(original,original[:-1]+',assets/3d/production/'+asset+'"')
+    s=s.replace('package/unique_name="com.chalkgaon.ghostlines"','package/unique_name="com.chalkgaon.ghostlines.'+suffix+'"')
+    s=s.replace('package/name="Chalk Gaon: Ghost Lines"','package/name="Chalk Gaon: '+title+'"')
 e.write_text(s)
 PY
   "$godot_bin" --headless --path . --import --log-file "build/qa-import-$profile.log"
@@ -77,21 +87,43 @@ PY
     grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' build/qa-candidate-writing.log
     if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' build/qa-candidate-writing.log; then exit 1; fi
   fi
+  if [[ "$profile" == "full-speed" ]]; then
+    # Match the actual packaged raw model and combined flags, not a GLB
+    # provisioned outside the package. Keep jump experiment off.
+    export FULL_SPEED_REPORT="$PWD/build/qa-full-speed-buffer.json"
+    "$godot_bin" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file build/qa-full-speed-buffer.log -- --terrain-visual-handoff --directional-human-candidate --full-speed-study --full-speed-candidate --short-fast-blend-study --slope-leg-priority-study
+    grep -Fq "LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=$asset_digest" build/qa-full-speed-buffer.log
+    grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed clips=31' build/qa-full-speed-buffer.log
+    grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' build/qa-full-speed-buffer.log
+    python3 - "$FULL_SPEED_REPORT" <<'PY'
+import json,sys
+r=json.load(open(sys.argv[1]))
+assert r['candidate'] and r['short_fast_blend'] and r['slope_leg_priority'] and not r['jump_arm_study']
+assert len(r['routes'])==16 and len(r['terrain'])==8 and len(r['transitions']['stages'])==12
+assert all(x['peak_penetration_m']<=.012 for x in r['routes']+r['terrain']+r['transitions']['stages'])
+PY
+    "$godot_bin" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file build/qa-full-speed-writing.log -- --directional-human-candidate --natural-writing-stance --full-speed-candidate --combined-movement-refinement --camera-composition
+    grep -Fq "LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=$asset_digest" build/qa-full-speed-writing.log
+    grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' build/qa-full-speed-writing.log
+    if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' build/qa-full-speed-{buffer,writing}.log; then exit 1; fi
+  fi
   apk="build/chalk-gaon-3d-qa-${quality}.apk"
-  if [[ "$profile" == "candidate" ]]; then apk="build/chalk-gaon-3d-candidate-qa-${quality}.apk"; fi
+  if [[ "$profile" != "baseline" ]]; then apk="build/chalk-gaon-3d-${profile}-qa-${quality}.apk"; fi
   "$godot_bin" --headless --path . --export-debug Android "$apk" --log-file "build/qa-export-$profile.log"
   test -s "$apk"
-  if [[ "$profile" == "candidate" ]]; then
-    python3 - "$apk" "$revision" "$quality" <<'PY'
+  if [[ "$profile" != "baseline" ]]; then
+    python3 - "$apk" "$revision" "$quality" "$profile" "$asset_digest" "$raw_asset" <<'PY'
 import hashlib,json,pathlib,sys,zipfile
 apk=pathlib.Path(sys.argv[1])
-expected="912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
+profile,expected,raw_asset=sys.argv[4:]
 with zipfile.ZipFile(apk) as z:
-    names=[n for n in z.namelist() if n.endswith("/assets/3d/production/human-directional-candidate.bin")]
+    names=[n for n in z.namelist() if n.endswith("/"+raw_asset)]
+    other="human-directional-candidate.bin" if profile=="full-speed" else "human-full-speed-candidate.bin"
+    assert not any(n.endswith("/"+other) for n in z.namelist()),"unexpected second QA model"
     assert len(names)==1,names
     assert hashlib.sha256(z.read(names[0])).hexdigest()==expected
     assert any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in z.namelist())
-manifest={"revision":sys.argv[2],"quality":sys.argv[3],"package":"com.chalkgaon.ghostlines.candidateqa","asset_sha256":expected,"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"status":"packaging_verified_not_device_qualified"}
+manifest={"revision":sys.argv[2],"quality":sys.argv[3],"package":"com.chalkgaon.ghostlines."+("fullspeedqa" if profile=="full-speed" else "candidateqa"),"profile":profile,"clip_count":31 if profile=="full-speed" else 15,"asset_sha256":expected,"apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"status":"packaging_verified_not_device_qualified"}
 apk.with_suffix(".json").write_text(json.dumps(manifest,indent=2))
 print("CANDIDATE_APK_CONTENT: PASS",json.dumps(manifest))
 PY
@@ -109,7 +141,7 @@ elif [[ "$mode" == "collect" ]]; then
   command -v adb >/dev/null || { echo "adb is required"; exit 2; }
   output="${2:-build/android-qa-$(date +%Y%m%d-%H%M%S)}"
   profile="${3:-baseline}"
-  case "$profile" in baseline) ;; candidate) package="com.chalkgaon.ghostlines.candidateqa";; *) exit 2;; esac
+  case "$profile" in baseline) ;; candidate) package="com.chalkgaon.ghostlines.candidateqa";; full-speed) package="com.chalkgaon.ghostlines.fullspeedqa";; *) exit 2;; esac
   mkdir -p "$output"
   adb devices -l > "$output/adb-devices.txt"
   adb shell getprop > "$output/device-properties.txt"
@@ -137,6 +169,6 @@ elif [[ "$mode" == "collect" ]]; then
   echo "F9 exports CSV/JSON; F10 captures a screenshot in the QA build."
   echo "Thermal service fields vary by OEM. Measure a sustained 30-minute session."
 else
-  echo "Usage: $0 build [low|balanced|high] [baseline|candidate] | collect [output-directory] [baseline|candidate]"
+  echo "Usage: $0 build [low|balanced|high] [baseline|candidate|full-speed] | collect [output-directory] [baseline|candidate|full-speed]"
   exit 2
 fi
