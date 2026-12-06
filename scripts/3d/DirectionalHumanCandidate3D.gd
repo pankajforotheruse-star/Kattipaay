@@ -42,6 +42,11 @@ var writing_height_offset := 0.0
 var writing_spine_additive := Quaternion.IDENTITY
 var writing_pose_report: Dictionary = {}
 var writing_leg_additives: Dictionary = {}
+# Independent floor-writing posture candidate. The existing physical
+# contact arm and accepted chalk samples remain authoritative.
+var writing_stance_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_stance",false))
+var writing_squat_weight := 0.0
+var writing_neutral_ankles: Array[Basis]=[]
 
 func _asset_path() -> String:
 	return PACKAGED_ASSET if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)) else DIRECTIONAL_ASSET
@@ -150,18 +155,29 @@ func _install_weighted_contact() -> bool:
 		var mesh := node as MeshInstance3D
 		if mesh.is_visible_in_tree() and mesh.skin!=null:
 			meshes.append(mesh)
-	return weighted_contact.install(skeleton,meshes,feet,actor.global_position.y-.85)
+	if not weighted_contact.install(skeleton,meshes,feet,actor.global_position.y-.85):
+		return false
+	skeleton.force_update_all_bone_transforms()
+	writing_neutral_ankles.clear()
+	for chain in weighted_chains:
+		writing_neutral_ankles.append(skeleton.get_bone_global_pose(chain.z).basis.orthonormalized())
+	return writing_neutral_ankles.size()==2
 
 ## The current rig uses a .535m imported arm versus the longer proxy
 ## reach. The grip IK misses its clamped theoretical target by <1mm;
 ## correct the actual stance and shoulder, not the physical chalk tip.
 func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> void:
-	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001 and writing_leg_additives.is_empty():
+	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001 and writing_leg_additives.is_empty() and writing_squat_weight<=.00001:
 		return
 	var actor := proxy.get_parent() as CharacterBody3D
 	var supported := bool(proxy.get("terrain_physical_supported")) if bool(proxy.get("terrain_motion_valid")) else actor.is_on_floor()
 	var floor_y := actor.global_position.y-.85
 	var flat := supported and weighted_support.classify_ground(actor,floor_y)=="flat"
+	var contact: Vector3=proxy.get("contact_point")
+	var normal: Vector3=proxy.get("contact_normal")
+	var squat := writing_stance_enabled and writing and flat and normal.y>.65 and contact.y<actor.global_position.y-.35
+	if writing_stance_enabled:
+		_apply_writing_squat(proxy,delta,squat,flat)
 	var goal_height := 0.0
 	# The parent has just reset the model transform and procedural legs.
 	# Evaluate this fresh stance, not the preceding rendered pose.
@@ -217,6 +233,8 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 			var desired_reach := actual_reach-.015
 			var desired_angle := acos(clampf((radius*radius+distance*distance-desired_reach*desired_reach)/(2.0*radius*distance),-1.0,1.0))
 			var max_bend := WRITE_MAX_FLOOR_BEND if target.y<actor.global_position.y-.35 else WRITE_MAX_WALL_BEND
+			if squat:
+				max_bend=.48
 			var bend := clampf(angle-desired_angle,0.0,max_bend)
 			if angle>.00001 and bend>.00001:
 				var turn := Quaternion(u,v)
@@ -258,7 +276,46 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	if writing and flat:
 		for points in weighted_contact.sole_world_points():
 			final_support.append(weighted_support.sample_foot(actor,points,supported,floor_y,true))
-	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"pre_final_clearances_m":[pre_final_sole.x-floor_y,pre_final_sole.y-floor_y],"before_leg_clearances_m":[before_legs.x-floor_y,before_legs.y-floor_y],"leg_settle":leg_report,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach}
+	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"pre_final_clearances_m":[pre_final_sole.x-floor_y,pre_final_sole.y-floor_y],"before_leg_clearances_m":[before_legs.x-floor_y,before_legs.y-floor_y],"leg_settle":leg_report,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach,"natural_squat":squat,"squat_weight":writing_squat_weight}
+
+## The legacy proxy's deep writing angles place the knees behind the
+## facing direction. Reconstruct the native human's lower body with a
+## forward knee and backward shin, a neutral anatomical shoe basis,
+## and the existing measured sole/root and fixed-length leg solve.
+## No skeleton position/scale or actor transform changes.
+func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -> void:
+	if not flat:
+		writing_squat_weight=0.0
+		return
+	writing_squat_weight=move_toward(writing_squat_weight,1.0 if acquire else 0.0,maxf(0.0,delta)*8.0)
+	var blend := minf(writing_squat_weight,leg_pose_weight)
+	if blend<=.00001 or writing_neutral_ankles.size()!=2:
+		return
+	var forward := -proxy.global_basis.z
+	forward.y=0.0
+	if forward.length_squared()<.001:
+		return
+	forward=forward.normalized()
+	# Deep bilateral squat: flex the knees toward the target, keep the
+	# ankle under the pelvis rather than behind the visible torso.
+	var theta := 1.29
+	var thigh := forward*sin(theta)+Vector3.DOWN*cos(theta)
+	var shin := -forward*sin(theta)+Vector3.DOWN*cos(theta)
+	for side in range(2):
+		var prefix := "left" if side==0 else "right"
+		_align(prefix+"upleg",prefix+"leg",thigh,blend)
+		skeleton.force_update_all_bone_transforms()
+		_align(prefix+"leg",prefix+"foot",shin,blend)
+		skeleton.force_update_all_bone_transforms()
+		var chain := weighted_chains[side]
+		var before := skeleton.get_bone_pose_rotation(chain.z)
+		var current := skeleton.get_bone_global_pose(chain.z).basis.orthonormalized().get_rotation_quaternion()
+		var neutral := writing_neutral_ankles[side].get_rotation_quaternion()
+		if not native_rotations.has(chain.z):
+			native_rotations[chain.z]=before
+		if not weighted_solver._set_global_rotation(skeleton,chain.z,Basis(current.slerp(neutral,blend).normalized())):
+			skeleton.set_bone_pose_rotation(chain.z,before)
+		skeleton.force_update_all_bone_transforms()
 
 ## Stationary writing only: after the common visual root settles the
 ## lower shoe, independently lower the higher one with the validated
@@ -467,6 +524,7 @@ func reset_authored_motion() -> void:
 	writing_spine_additive=Quaternion.IDENTITY
 	writing_pose_report.clear()
 	writing_leg_additives.clear()
+	writing_squat_weight=0.0
 	if weighted_contact_enabled:
 		_clear_weighted_contact("reset")
 	if is_instance_valid(player) and is_instance_valid(skeleton):

@@ -4,6 +4,7 @@ extends SceneTree
 var failures: Array[String] = []
 var rendered := false
 var directional := false
+var natural_stance := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
 var pose_samples: Array[Dictionary] = []
@@ -14,6 +15,8 @@ func _initialize() -> void:
 func _run() -> void:
 	rendered = DisplayServer.get_name() != "headless"
 	directional="--directional-human-candidate" in OS.get_cmdline_user_args()
+	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",natural_stance)
 	grip_diagnostic=directional or "--grip-diagnostic" in OS.get_cmdline_user_args()
 	if grip_diagnostic:
 		ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
@@ -218,6 +221,31 @@ func _human_fixture() -> void:
 		var clearance := float(model.writing_pose_report.get("lowest_sole_clearance_m",INF))
 		_check(bool(model.writing_pose_report.get("flat",false)) and clearance>=-.006 and clearance<=.04,"Floor writing stance grounds actual shoe skin without penetration")
 		_verify_writing_support(model,actor,"floor")
+		if natural_stance:
+			var forward := -human.global_basis.z
+			forward.y=0.0
+			forward=forward.normalized()
+			var hips := model.skeleton.to_global(model._bone("hips").origin)
+			var spine := model.skeleton.to_global(model._bone("spine").origin)
+			var head := model.skeleton.to_global(model._bone("head").origin)
+			var knees: Array[float]=[]
+			var ankles: Array[Vector3]=[]
+			for prefix in ["left","right"]:
+				var hip := model.skeleton.to_global(model._bone(prefix+"upleg").origin)
+				var knee := model.skeleton.to_global(model._bone(prefix+"leg").origin)
+				var ankle := model.skeleton.to_global(model._bone(prefix+"foot").origin)
+				knees.append((knee-hip).dot(forward))
+				ankles.append(ankle)
+				_check((knee-hip).dot(forward)>.08,"Natural floor stance has anatomically forward knee "+prefix)
+				_check(knee.y>=actor.global_position.y-.85-.006,"Knee not below verified floor "+prefix)
+			var spine_up := (head-spine).normalized().dot(Vector3.UP)
+			var midpoint := (ankles[0]+ankles[1])*.5
+			var balance := Vector2(hips.x-midpoint.x,hips.z-midpoint.z).length()
+			_check(model.writing_stance_enabled and model.writing_squat_weight>=.99,"Natural floor stance actually active")
+			_check(head.y-hips.y>=.24 and spine_up>=.40,"Natural floor stance is not a horizontal torso")
+			_check(balance<=.25,"Pelvis remains over the shoe stance")
+			_check(model.grip_error<=.05,"Natural floor stance preserves visible wrist contact within 5cm")
+			directional_evidence["natural_stance"]={"knee_forward_m":knees,"spine_up_dot":spine_up,"head_above_hips_m":head.y-hips.y,"pelvis_ankle_midpoint_m":balance,"wrist_error_m":model.grip_error}
 	await _capture("04_human_ground_contact")
 	if rendered and directional:
 		await _capture_writing_profile(camera,human,actor,"04_human_ground_contact")
@@ -252,7 +280,7 @@ func _human_fixture() -> void:
 		for i in range(16):
 			human._process(1.0/60.0)
 		_check(model.action_weight==0.0,"Action overlay releases back to authored locomotion")
-		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001 and model.writing_leg_additives.is_empty(),"Writing adjustment releases to native stance")
+		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001 and model.writing_leg_additives.is_empty() and model.writing_squat_weight<=.00001,"Writing adjustment releases to native stance")
 		directional_evidence["actions"]=action_reports
 		await _capture("action_release")
 		human.set_process(true)

@@ -113,6 +113,18 @@ func _run() -> void:
 					failures.append("Invalid rendered transform at frame %d phase %s" % [frame, game.phase])
 					break
 				var phase_key := str(game.phase) + ("_%d" % game.search_number if game.phase == "SEARCHING" else "")
+				# Keep phase-entry proof, and also capture real play after the
+				# transition tint/banner has cleared. Earlier first-frame
+				# screenshots alone obscured the search presentation.
+				var settled_key := phase_key+"_PLAY"
+				if game.phase in ["DRAWING","SEARCHING"] and game.phase_banner_seconds<=0.0:
+					var phase_total: float=game.configured_draw_seconds if game.phase=="DRAWING" else game.configured_search_seconds
+					if game.phase_left<=phase_total-3.0 and not captured_phases.has(settled_key):
+						captured_phases[settled_key]=true
+						await RenderingServer.frame_post_draw
+						var play_image := root.get_texture().get_image()
+						if play_image==null or play_image.is_empty() or play_image.save_png("res://3d-full-clock-frames/%d_%s.png" % [match_index,settled_key])!=OK:
+							failures.append("Unable to capture settled play "+settled_key)
 				if not captured_phases.has(phase_key):
 					captured_phases[phase_key] = true
 					await RenderingServer.frame_post_draw
@@ -121,7 +133,7 @@ func _run() -> void:
 						failures.append("Unable to capture " + phase_key)
 		game.mobile_move = Vector2.ZERO
 		if rendered_acceptance:
-			for required in ["DRAWING", "MEETING", "COIN_RESULT", "SEARCHING_1", "SEARCHING_2", "RESULT"]:
+			for required in ["DRAWING", "MEETING", "COIN_RESULT", "SEARCHING_1", "SEARCHING_2", "RESULT", "DRAWING_PLAY", "SEARCHING_1_PLAY", "SEARCHING_2_PLAY"]:
 				if not captured_phases.has(required):
 					failures.append("Rendered phase missing: " + required)
 			if game.phase == "RESULT" and (not game.result_panel.visible or game.phase_hud.visible or game.action_panel.visible or game.aiming_reticle.visible):

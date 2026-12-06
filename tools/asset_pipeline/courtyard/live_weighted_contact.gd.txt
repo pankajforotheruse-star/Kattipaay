@@ -86,7 +86,14 @@ func _capture_pose(game: Node, model: DirectionalHumanCandidate3D, label: String
 	q.exclude=[human.get_rid()]
 	_check(human.get_world_3d().direct_space_state.intersect_shape(q,1).is_empty(),label+": actual camera sphere clear")
 	for view in ["game","side"]:
+		var hidden_layers: Array[CanvasLayer]=[]
 		if view=="side":
+			# Side profile is a separate diagnostic view, not a gameplay HUD.
+			for node in game.find_children("*","CanvasLayer",true,false):
+				var layer := node as CanvasLayer
+				if layer.visible:
+					hidden_layers.append(layer)
+					layer.hide()
 			review_camera.global_position=human.global_position+Vector3(0,0.65,2.7)
 			review_camera.look_at(human.global_position+Vector3(0,-.12,0))
 			review_camera.make_current()
@@ -98,11 +105,16 @@ func _capture_pose(game: Node, model: DirectionalHumanCandidate3D, label: String
 		var viewport_rect := root.get_visible_rect()
 		for key in ["head","hips","leftfoot","rightfoot"]:
 			var joint := model.skeleton.to_global(model._bone(key).origin)
-			_check(not active_camera.is_position_behind(joint) and viewport_rect.has_point(active_camera.unproject_position(joint)),label+": "+view+" frames "+key)
+			var projected := active_camera.unproject_position(joint)
+			_check(not active_camera.is_position_behind(joint) and viewport_rect.has_point(projected),label+": "+view+" frames "+key)
+			if view=="game" and game.action_panel.visible:
+				_check(not game.action_panel.get_global_rect().has_point(projected),label+": gameplay hint clear of "+key)
 		await RenderingServer.frame_post_draw
 		var image := root.get_texture().get_image()
 		var path := "res://3d-candidate-terrain-frames/%s_%s.png" % [label,view]
 		_check(image!=null and not image.is_empty() and image.save_png(path)==OK,label+": captured "+view)
+		for layer in hidden_layers:
+			layer.show()
 	camera.make_current()
 	_check(human.global_transform.is_equal_approx(original),label+": capture did not change body")
 	capture_records.append({"label":label,"body":_xyz(human.global_position),"camera":_xyz(camera.global_position),"camera_forward":_xyz(-camera.global_basis.z),"camera_fallback":game.camera_fallback,"state":model.driver.state,"bone_matrices":matrices,"soles":soles,"correction":model.last_weighted_report.duplicate(true)})

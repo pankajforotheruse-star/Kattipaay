@@ -44,7 +44,7 @@ assert 'run/main_scene="res://scenes/main.tscn"' in s
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_profile_enabled=true\n3d_quality_tier="'+quality+'"\n3d_sound_enabled=true\n3d_art_quality='+('0' if quality=='low' else '2' if quality=='high' else '1'))
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_qa_build_revision="'+revision+'"',1)
 if profile=='candidate':
-    flags=['3d_contact_follow_candidate','3d_terrain_visual_handoff','3d_directional_human_candidate','3d_directional_weighted_contact','3d_directional_grounding_v2','3d_directional_grounding_start','3d_directional_packaged_asset']
+    flags=['3d_contact_follow_candidate','3d_terrain_visual_handoff','3d_directional_human_candidate','3d_directional_weighted_contact','3d_directional_grounding_v2','3d_directional_grounding_start','3d_directional_grounding_reset','3d_directional_packaged_asset']
     s=s.replace('[chalk_gaon]','[chalk_gaon]\n'+'\n'.join(k+'=true' for k in flags),1)
 p.write_text(s)
 e=pathlib.Path("export_presets.cfg")

@@ -1706,12 +1706,15 @@ func _make_phase_hud() -> void:
 	aiming_reticle.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(aiming_reticle)
 	action_panel = Panel.new()
-	action_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	var touch := _uses_touch_controls()
+	# On landscape/mobile the old bottom-minus-400 offset placed this
+	# panel across the avatar and aim target. Keep the compact hint
+	# directly below the existing clock/territory header for touch.
+	action_panel.set_anchors_preset(Control.PRESET_CENTER_TOP if touch else Control.PRESET_CENTER_BOTTOM)
 	action_panel.offset_left = -340
 	action_panel.offset_right = 340
-	var touch := _uses_touch_controls()
-	action_panel.offset_top = -400 if touch else -77
-	action_panel.offset_bottom = -340 if touch else -17
+	action_panel.offset_top = 112 if touch else -77
+	action_panel.offset_bottom = 172 if touch else -17
 	action_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	action_panel.add_theme_stylebox_override("panel", style)
 	layer.add_child(action_panel)

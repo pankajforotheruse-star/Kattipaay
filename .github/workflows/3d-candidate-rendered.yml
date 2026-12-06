@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, full-match, full-match-v2, full-match-start, full-match-reset]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, full-match, full-match-v2, full-match-start, full-match-reset]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -83,10 +83,11 @@ jobs:
               if [[ "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-start --grounding-transition-study); fi
               if [[ "$GATE" == terrain-reset ]]; then args+=(--grounding-reset); fi
               ;;
-            writing)
+            writing|writing-natural)
               script=ChalkGaon3DWritingQA
               marker='CHALK_GAON_3D_WRITING_QA: PASS'
               args+=(--directional-human-candidate)
+              if [[ "$GATE" == writing-natural ]]; then args+=(--natural-writing-stance); fi
               engine_args+=(--verbose)
               ;;
             full-match|full-match-v2|full-match-start|full-match-reset)

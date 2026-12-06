@@ -8,7 +8,7 @@ from pathlib import Path
 FLAGS = ("3d_contact_follow_candidate", "3d_terrain_visual_handoff",
          "3d_directional_human_candidate", "3d_directional_weighted_contact",
          "3d_directional_grounding_v2", "3d_directional_grounding_start",
-         "3d_directional_packaged_asset")
+         "3d_directional_grounding_reset", "3d_directional_packaged_asset")
 DIGEST = "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
 
 def require(ok, message):

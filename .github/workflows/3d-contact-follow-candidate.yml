@@ -210,6 +210,16 @@ jobs:
           grep -Fq 'LIVE_DIRECTIONAL_ACTION_REPORT:' contact-directional-action.log
           grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' contact-directional-action.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-directional-action.log; then exit 1; fi
+      - name: Independent anatomically forward floor-writing stance
+        if: always() && steps.directional_live.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file contact-natural-writing.log -- --directional-human-candidate --natural-writing-stance
+          grep -Fq 'LIVE_DIRECTIONAL_ACTION_REPORT:' contact-natural-writing.log
+          grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' contact-natural-writing.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-natural-writing.log; then exit 1; fi
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash
         run: |
