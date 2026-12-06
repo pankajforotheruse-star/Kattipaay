@@ -339,6 +339,7 @@ func _make_walker() -> void:
 	capsule.radius = 0.35
 	capsule.height = 1.7
 	var collider := CollisionShape3D.new()
+	collider.name = "CollisionShape3D"
 	collider.shape = capsule
 	walker.add_child(collider)
 	var avatar := CharacterRig3D.new()
@@ -446,7 +447,10 @@ func _physics_process(delta: float) -> void:
 	walker.set_meta("view_yaw", yaw)
 
 func _toggle_crouch() -> void:
-	var collider := walker.get_node("CollisionShape3D") as CollisionShape3D
+	var collider := walker.get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if collider == null or not collider.shape is CapsuleShape3D:
+		push_error("Player capsule unavailable for crouch")
+		return
 	var capsule := collider.shape as CapsuleShape3D
 	if crouched:
 		var query := PhysicsShapeQueryParameters3D.new()
