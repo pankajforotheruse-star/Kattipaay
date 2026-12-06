@@ -70,7 +70,34 @@ for seed in sorted(a["traces"]):
     pairs[seed]={"legacy":summarize(left),"candidate":summarize(right),"first_difference":first_difference,
                  "legacy_match":old,"candidate_match":new}
 totals={mode:{k:sum(v[mode][k] for v in pairs.values()) for k in ("cells","inspections","distance_m","blocked_ticks")} for mode in ("legacy","candidate")}
-report={"pairs":pairs,"totals":totals}
+# Compare real collision-resolution sections (human and CPU), not
+# artificial FPS from --fixed-fps. The measurements include territory
+# checks and CPU cell bookkeeping, exclude navigation planning/animation.
+def percentile(values, fraction):
+    ordered=sorted(values)
+    return ordered[max(0,math.ceil(len(ordered)*fraction)-1)]
+
+def timing_summary(samples):
+    assert len(samples)>5000, "missing full-clock transaction timing"
+    seq=[r[0] for r in samples]
+    assert all(y>x for x,y in zip(seq,seq[1:])), "duplicate/out-of-order timing samples"
+    assert all(r[3]>=0 and r[4]>=0 for r in samples)
+    def stats(values):
+        return {"samples":len(values),"p50_us":percentile(values,.50),
+                "p95_us":percentile(values,.95),"p99_us":percentile(values,.99),
+                "max_us":max(values)}
+    return {"human":stats([r[3] for r in samples]),
+            "cpu":stats([r[4] for r in samples]),
+            "combined":stats([r[3]+r[4] for r in samples])}
+
+timings={}
+for mode,data in (("legacy",a),("candidate",b)):
+    samples=data["resolution_samples"]
+    assert set(samples)==set(data["traces"])
+    timings[mode]={seed:timing_summary(rows) for seed,rows in samples.items()}
+    for seed,summary in timings[mode].items():
+        print("CONTACT_RESOLUTION_PROFILE:",mode,seed,json.dumps(summary))
+report={"pairs":pairs,"totals":totals,"resolution_timing":timings}
 (p/"contact-search-analysis.json").write_text(json.dumps(report,indent=2))
 for seed,v in pairs.items():
     print("CONTACT_SEARCH_PAIR:",seed,json.dumps({m:v[m] for m in ("legacy","candidate")}))
@@ -82,3 +109,9 @@ print("CONTACT_SEARCH_TOTALS:",json.dumps(totals))
 assert all(v["candidate"]["longest_blocked_ticks"]<75 for v in pairs.values()),"candidate remains obstructed for 1.25s"
 assert totals["candidate"]["cells"]>=.8*totals["legacy"]["cells"],"candidate aggregate coverage regressed by >20%"
 print("CONTACT_SEARCH_COVERAGE: PASS")
+# Broad diagnostic headroom on this runner, not device FPS certification.
+# Use percentiles rather than a single scheduler-sensitive maximum.
+for seed,summary in timings["candidate"].items():
+    assert summary["combined"]["p95_us"]<4000, (seed,"collision resolution p95 exceeds 4ms")
+    assert summary["combined"]["p99_us"]<8000, (seed,"collision resolution p99 exceeds 8ms")
+print("CONTACT_RESOLUTION_PROFILE: PASS")

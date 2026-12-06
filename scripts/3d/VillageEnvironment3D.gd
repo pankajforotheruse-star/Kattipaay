@@ -39,6 +39,10 @@ var locomotion := VillageLocomotion3D.new()
 var contact_follow_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_contact_follow_candidate",false))
 var human_step_motor := CharacterStep3D.new()
 var human_contact_result: Dictionary = {}
+# Opt-in qualification timing; never drives simulation or presentation.
+var contact_motion_profile_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_contact_motion_profile",false))
+var human_resolution_us := 0
+var human_resolution_sequence := 0
 var camera_eye_height: float:
 	get: return camera_rig.camera_eye_height
 	set(value): camera_rig.camera_eye_height = value
@@ -414,6 +418,7 @@ func _physics_process(delta: float) -> void:
 		walker.velocity.y -= VillageLocomotion3D.GRAVITY * delta
 	var before_move := walker.global_position
 	var walker_grounded := on_ground
+	var resolution_start := Time.get_ticks_usec() if contact_motion_profile_enabled else 0
 	if contact_follow_enabled:
 		human_contact_result=human_step_motor.advance_contact(walker,delta,jump_now,_player_position_allowed)
 	else:
@@ -425,6 +430,9 @@ func _physics_process(delta: float) -> void:
 		if not _player_position_allowed(walker.global_position):
 			walker.global_position = before_move
 			walker.velocity = Vector3.ZERO
+	if contact_motion_profile_enabled:
+		human_resolution_us=Time.get_ticks_usec()-resolution_start
+		human_resolution_sequence+=1
 	# The accepted displacement includes step resolution and territory rollback.
 	# Presentation must never animate a rejected or obstructed movement command.
 	var accepted_motion := (walker.global_position - before_move) / maxf(delta, 0.000001)

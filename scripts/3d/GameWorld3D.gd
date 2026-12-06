@@ -26,6 +26,8 @@ var search_number := 0
 var cpu_body: CharacterBody3D
 var cpu_step_motor := CharacterStep3D.new()
 var cpu_contact_result: Dictionary = {}
+var cpu_resolution_us := 0
+var cpu_resolution_sequence := 0
 var cpu_path := PackedVector3Array()
 var cpu_route_index := 0
 var cpu_wander_target := Vector3.ZERO
@@ -321,6 +323,7 @@ func _physics_process(delta: float) -> void:
 	var old_bot_position := cpu_body.global_position
 	# Capture command before native collision recovery, for stuck detection.
 	var commanded_velocity := Vector3(cpu_body.velocity.x, 0, cpu_body.velocity.z)
+	var resolution_start := Time.get_ticks_usec() if contact_motion_profile_enabled else 0
 	if contact_follow_enabled:
 		cpu_contact_result=cpu_step_motor.advance_contact(cpu_body,delta,false,_cpu_position_allowed)
 		cpu_step_attempts+=int(cpu_contact_result["attempted"])
@@ -348,6 +351,9 @@ func _physics_process(delta: float) -> void:
 				else:
 					cpu_body.global_position = old_bot_position
 					cpu_body.velocity = Vector3.ZERO
+	if contact_motion_profile_enabled:
+		cpu_resolution_us=Time.get_ticks_usec()-resolution_start
+		cpu_resolution_sequence+=1
 	# Derive facing and perception from the accepted physical travel, not the
 	# requested route vector before collision/territory resolution.
 	var accepted_motion := (cpu_body.global_position - old_bot_position) / maxf(delta, 0.000001)

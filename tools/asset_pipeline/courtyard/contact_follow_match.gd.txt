@@ -11,10 +11,15 @@ var trace_seed := -1
 var ground_wall_run := 0
 var diagnosed_ground_stalls := 0
 var recorded_bypasses := 0
+var profile_enabled := false
+var resolution_samples: Dictionary = {}
+var last_resolution_sequence := 0
 
 func _initialize() -> void:
 	candidate_mode="--contact-follow-candidate" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",candidate_mode)
+	profile_enabled=not OS.get_environment("CONTACT_TRACE_OUT").is_empty()
+	ProjectSettings.set_setting("chalk_gaon/3d_contact_motion_profile",profile_enabled)
 	node_added.connect(_observe_world)
 	physics_frame.connect(_record_search_tick)
 	super._initialize()
@@ -29,6 +34,7 @@ func _observe_world(node: Node) -> void:
 	ground_wall_run=0
 	diagnosed_ground_stalls=0
 	recorded_bypasses=0
+	last_resolution_sequence=0
 	var enabled: bool = node.get("contact_follow_enabled")
 	if enabled!=candidate_mode:
 		push_error("CONTACT_FOLLOW_MATCH: wrong live mode")
@@ -46,9 +52,20 @@ func _record_search_tick() -> void:
 	var game = world_ref.get_ref()
 	if not is_instance_valid(game) or not is_instance_valid(game.cpu_body) or not is_instance_valid(game.walker):
 		return
+	var seed: int=game.match_seed
+	# Sample the preceding completed transaction pair once. Sequence
+	# numbers exclude paused/skipped callbacks and repeated render frames.
+	if profile_enabled and int(game.cpu_resolution_sequence)>last_resolution_sequence:
+		last_resolution_sequence=int(game.cpu_resolution_sequence)
+		if int(game.human_resolution_sequence)!=last_resolution_sequence:
+			push_error("CONTACT_RESOLUTION_PROFILE: unsynchronized controller samples")
+		else:
+			var key := str(seed)
+			if not resolution_samples.has(key):
+				resolution_samples[key]=[]
+			resolution_samples[key].append([last_resolution_sequence,str(game.phase),int(game.searcher),int(game.human_resolution_us),int(game.cpu_resolution_us)])
 	if game.phase!="SEARCHING" or game.searcher!=2 or game.phase_banner_seconds>0.0:
 		return
-	var seed: int=game.match_seed
 	if seed!=trace_seed:
 		trace_seed=seed
 		search_tick=0
@@ -107,6 +124,6 @@ func _run() -> void:
 			push_error("CONTACT_FOLLOW_MATCH: missing search trace coverage")
 			quit(1)
 			return
-		trace_file.store_string(JSON.stringify({"candidate":candidate_mode,"traces":search_traces}))
+		trace_file.store_string(JSON.stringify({"candidate":candidate_mode,"traces":search_traces,"resolution_samples":resolution_samples}))
 		trace_file.close()
 	print("CONTACT_FOLLOW_MATCH: PASS mode=",candidate_mode," worlds=",observed_worlds," human_marks=",human_marks," cpu_marks=",cpu_marks)
