@@ -4,6 +4,7 @@ extends SceneTree
 var failures: Array[String] = []
 var rendered := false
 var directional := false
+var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
 
 func _initialize() -> void:
@@ -12,10 +13,11 @@ func _initialize() -> void:
 func _run() -> void:
 	rendered = DisplayServer.get_name() != "headless"
 	directional="--directional-human-candidate" in OS.get_cmdline_user_args()
-	if directional:
+	grip_diagnostic=directional or "--grip-diagnostic" in OS.get_cmdline_user_args()
+	if grip_diagnostic:
 		ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 		ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",true)
-		ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",true)
+		ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",directional)
 	ProjectSettings.set_setting("chalk_gaon/3d_match_seed", 290013)
 	ProjectSettings.set_setting("chalk_gaon/solo_drawing_seconds", 40.0)
 	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)
@@ -34,6 +36,31 @@ func _run() -> void:
 		for issue in failures:
 			push_error("3D WRITING QA: " + issue)
 		quit(1)
+
+func _xyz(v: Vector3) -> Array:
+	return [v.x,v.y,v.z]
+
+## Compare the actual imported limb geometry, not an assumed shoulder
+## position or the hidden proxy's length. Report the theoretical reach
+## deficit separately from solver residual on exactly the accepted grip.
+func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
+	var model := rig.production_human
+	if not is_instance_valid(model):
+		_check(false,"Missing installed human for grip diagnostic")
+		return
+	model.skeleton.force_update_all_bone_transforms()
+	var actor := rig.get_parent() as CharacterBody3D
+	var shoulder := model.skeleton.to_global(model._bone("rightarm").origin)
+	var elbow := model.skeleton.to_global(model._bone("rightforearm").origin)
+	var wrist := model.skeleton.to_global(model._bone("righthand").origin)
+	var target := rig.right_wrist.global_position+rig.right_wrist.global_basis.y.normalized()*.045
+	var arm_length := shoulder.distance_to(elbow)+elbow.distance_to(wrist)
+	var deficit := maxf(0.0,shoulder.distance_to(target)-arm_length)
+	var bones_world: Dictionary = {}
+	for key in ["hips","spine","head","leftfoot","rightfoot","leftupleg","rightupleg","leftleg","rightleg"]:
+		bones_world[key]=_xyz(model.skeleton.to_global(model._bone(key).origin)-actor.global_position)
+	var report := {"mode":"directional" if directional else "original","label":label,"body":_xyz(actor.global_position),"shoulder":_xyz(shoulder-actor.global_position),"elbow":_xyz(elbow-actor.global_position),"wrist":_xyz(wrist-actor.global_position),"target":_xyz(target-actor.global_position),"proxy_shoulder":_xyz(rig.right_arm.global_position-actor.global_position),"proxy_hips":_xyz(rig.left_leg.global_position-actor.global_position),"proxy_torso_up":_xyz(rig.torso.global_basis.y),"arm_length_m":arm_length,"distance_to_target_m":shoulder.distance_to(target),"reach_deficit_m":deficit,"actual_error_m":wrist.distance_to(target),"excess_over_deficit_m":wrist.distance_to(target)-deficit,"model_position":_xyz(model.position),"model_scale":_xyz(model.scale),"bones":bones_world}
+	print("LIVE_GRIP_GEOMETRY: ",JSON.stringify(report))
 
 func _human_fixture() -> void:
 	var world := Node3D.new()
@@ -73,6 +100,7 @@ func _human_fixture() -> void:
 			world.queue_free()
 			await process_frame
 			return
+	if grip_diagnostic:
 		# This isolated actual raycast fixture has no world motor; obtain
 		# real native floor contact for presentation state before testing.
 		for i in range(8):
@@ -97,6 +125,8 @@ func _human_fixture() -> void:
 	_check(human.contact_active and human.writing_state == "contact", "Actual sample drives writing contact")
 	_check(human.contact_error < 0.045, "Wall chalk tip reaches accepted sample: %.4f m" % human.contact_error)
 	print("WRITING_WALL_TIP_ERROR_M=%.5f" % human.contact_error)
+	if grip_diagnostic:
+		_grip_geometry(human,"wall")
 	if directional:
 		directional_evidence["wall_tip_m"]=human.contact_error
 		directional_evidence["wall_wrist_m"]=model.grip_error
@@ -142,6 +172,8 @@ func _human_fixture() -> void:
 		await process_frame
 	_check(human.contact_error < 0.045, "Bent stance reaches floor without extending arm: %.4f m" % human.contact_error)
 	print("WRITING_FLOOR_TIP_ERROR_M=%.5f" % human.contact_error)
+	if grip_diagnostic:
+		_grip_geometry(human,"floor")
 	if directional:
 		directional_evidence["floor_tip_m"]=human.contact_error
 		directional_evidence["floor_wrist_m"]=model.grip_error

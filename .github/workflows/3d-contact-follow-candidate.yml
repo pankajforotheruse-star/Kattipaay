@@ -124,6 +124,15 @@ jobs:
           assert all(r['state']==r['expected'] for r in d['states'])
           print('LIVE_DIRECTIONAL_PHYSICAL_PARITY: PASS',json.dumps(d))
           PY
+      - name: Original human matched writing grip diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file contact-original-grip.log -- --grip-diagnostic
+          grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' contact-original-grip.log
+          grep -Fq 'LIVE_GRIP_GEOMETRY:' contact-original-grip.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-original-grip.log; then exit 1; fi
       - name: Pinned directional human action and physical chalk contact
         shell: bash
         run: |
