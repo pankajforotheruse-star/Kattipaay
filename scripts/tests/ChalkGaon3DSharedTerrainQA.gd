@@ -9,6 +9,9 @@ var checks := 0
 var speed_study := false
 var speed_candidate := false
 var speed_rendered := false
+var speed_motion_review := false
+var short_fast_blend := false
+var slope_leg_priority := false
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -191,6 +194,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 	if model==null:
 		_check(false,"Full speed diagnostic requires exact human")
 		return
+	_check(model.full_speed_enabled==speed_candidate and model.driver.fast_transition_study==short_fast_blend and model.slope_leg_priority_study==slope_leg_priority,"Exact full-speed refinement profile, no fallback")
 	var human: CharacterBody3D=game.walker
 	var center := Vector3(-35,FLOOR_Y,0)
 	_platform(game,center-Vector3.UP*.2,Vector3(24 if speed_study else 17,.4,24 if speed_study else 17))
@@ -352,7 +356,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 			var file := FileAccess.open(out,FileAccess.WRITE)
 			_check(file!=null,"Full speed evidence file")
 			if file!=null:
-				file.store_string(JSON.stringify({"candidate":speed_candidate,"routes":result,"transitions":transitions,"terrain":terrain}))
+				file.store_string(JSON.stringify({"candidate":speed_candidate,"short_fast_blend":short_fast_blend,"slope_leg_priority":slope_leg_priority,"routes":result,"transitions":transitions,"terrain":terrain}))
 				file.close()
 
 func _set_shift(pressed: bool) -> void:
@@ -380,14 +384,20 @@ func _speed_pose_witness(model: DirectionalHumanCandidate3D,actor: CharacterBody
 	_check(lift>=0.0 and lift<=.200001,"Full-speed bounded visual lift")
 	if not supported:
 		_check(lift==0.0,"No standing or residual lift in air")
-	return {"supported":supported,"clearances":clearances,"audit_clearances":audit_clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift}
+	return {"supported":supported,"clearances":clearances,"audit_clearances":audit_clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift,"clip":model.driver.state,"clip_phase":fposmod(model.player.current_animation_position/maxf(.001,model.player.current_animation_length),1.0),"blend_elapsed_s":model.driver.snapshot_elapsed,"blend_duration_s":model.driver.snapshot_duration,"blend_active":not model.driver.snapshot_source.is_empty()}
 
-func _speed_capture(game: Node,rig: CharacterRig3D,label: String) -> void:
+func _speed_capture(game: Node,rig: CharacterRig3D,label: String,save_sample: bool=true,save_motion: bool=false) -> void:
 	game._update_player_camera(DT,true)
 	_check(game.camera_rig.view_valid and rig.visible,"Actual transition/terrain camera valid")
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
-	_check(img!=null and not img.is_empty() and img.save_png("res://full-speed-frames/"+label+".png")==OK,"Full-speed transition/terrain rendered frame")
+	_check(img!=null and not img.is_empty(),"Full-speed rendered image")
+	if img==null or img.is_empty():
+		return
+	if save_sample:
+		_check(img.save_png("res://full-speed-frames/"+label+".png")==OK,"Full-speed transition/terrain rendered frame")
+	if save_motion:
+		_check(img.save_png("res://full-speed-motion/"+label+".png")==OK,"Full-speed continuous motion frame")
 
 ## No teleports between stages: actual acceleration, reversal, sprint
 ## entry/exit, stop, crouch and explicit jump/land are one continuous route.
@@ -473,8 +483,10 @@ func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
 					stage_samples+=1
 					stage_penetration=maxf(stage_penetration,-float(clearance))
 			trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,physical_supported])
-			if speed_rendered and i in [0,int(float(entry[3])*.5),int(entry[3])-1]:
-				await _speed_capture(game,rig,"transition_%s_%02d" % [label,i])
+			var sample_frame := speed_rendered and i in [0,int(float(entry[3])*.5),int(entry[3])-1]
+			var motion_frame := speed_motion_review and label in ["left","jump"]
+			if sample_frame or motion_frame:
+				await _speed_capture(game,rig,"transition_%s_%02d" % [label,i],sample_frame,motion_frame)
 			await physics_frame
 		reports.append({"stage":label,"states":states,"peak_pose_step_rad":stage_peak,"peak_bone":stage_bone,"peak_penetration_m":stage_penetration,"coherent_samples":stage_samples,"witnesses":witnesses})
 	_check(not game.crouched and game.human_step_motor.motor_supported(actor) and air_ticks>0,"Transition crouch release and actual jump/landing")
@@ -589,8 +601,10 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 			pose.append(q)
 		previous=pose
 		trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,supported])
-		if speed_rendered and i in [0,20,40]:
-			await _speed_capture(game,rig,"terrain_%s_%s_%02d" % [route,"sprint" if sprint else "run",i])
+		var sample_frame := speed_rendered and i in [0,20,40]
+		var motion_frame := speed_motion_review and sprint and ramp
+		if sample_frame or motion_frame:
+			await _speed_capture(game,rig,"terrain_%s_%s_%02d" % [route,"sprint" if sprint else "run",i],sample_frame,motion_frame)
 		if (actor.position.x-start.x)*direction>=8.5:
 			break
 		await physics_frame
@@ -618,6 +632,11 @@ func _run() -> void:
 	speed_study="--full-speed-study" in OS.get_cmdline_user_args()
 	speed_candidate="--full-speed-candidate" in OS.get_cmdline_user_args()
 	speed_rendered=speed_study and DisplayServer.get_name()!="headless"
+	speed_motion_review=speed_rendered and "--full-speed-motion-review" in OS.get_cmdline_user_args()
+	short_fast_blend=speed_candidate and "--short-fast-blend-study" in OS.get_cmdline_user_args()
+	slope_leg_priority=speed_candidate and "--slope-leg-priority-study" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_fast_transition_study",short_fast_blend)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",slope_leg_priority)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",speed_candidate)
 	if speed_study:
 		for key in ["3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset"]:
@@ -625,6 +644,8 @@ func _run() -> void:
 		if speed_rendered:
 			root.size=Vector2i(1280,720)
 			DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://full-speed-frames"))
+			if speed_motion_review:
+				DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://full-speed-motion"))
 	ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",visual_handoff)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",directional)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene

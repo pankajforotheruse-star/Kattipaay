@@ -8,6 +8,7 @@ on:
       - 'scripts/3d/DirectionalHumanCandidate3D.gd'
       - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
       - 'tools/asset_pipeline/animations/verify_full_speed_live.py'
+      - 'tools/asset_pipeline/animations/verify_full_speed_refinement.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,11 +17,11 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered]
+        mode: [headless, rendered, headless-refinement]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -66,7 +67,7 @@ jobs:
         if: matrix.mode == 'rendered'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri ffmpeg
       - name: Independent actual-game A/B at 5 and 8 metres per second
         shell: bash
         env:
@@ -76,17 +77,34 @@ jobs:
           set -euo pipefail
           godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
           git rev-parse HEAD > speed-revision.txt
-          for variant in reference candidate; do
+          variants=(reference candidate)
+          if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority); fi
+          for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
-            if [[ "$variant" == candidate ]]; then args+=(--full-speed-candidate); fi
+            if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
+            if [[ "$variant" == short-blend ]]; then args+=(--short-fast-blend-study); fi
+            if [[ "$variant" == slope-priority ]]; then args+=(--slope-leg-priority-study); fi
             export FULL_SPEED_REPORT="$PWD/speed-$variant.json"
             if [[ "$MODE" == rendered ]]; then
-              rm -rf full-speed-frames
-              timeout 720s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
+              rm -rf full-speed-frames full-speed-motion
+              args+=(--full-speed-motion-review)
+              timeout 900s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
               test "$(find full-speed-frames -name '*.png' -size +0c | wc -l)" -eq 140
               test "$(find full-speed-frames -name 'transition_*.png' -size +0c | wc -l)" -eq 36
               test "$(find full-speed-frames -name 'terrain_*.png' -size +0c | wc -l)" -eq 24
               mv full-speed-frames "speed-$variant-frames"
+              mkdir -p "speed-$variant-motion"
+              for sequence in transition_left transition_jump terrain_uphill_sprint terrain_downhill_sprint; do
+                count="$(find full-speed-motion -name "$sequence"_'*.png' -size +0c | wc -l)"
+                case "$sequence" in
+                  transition_left) test "$count" -eq 35 ;;
+                  transition_jump) test "$count" -eq 70 ;;
+                  *) test "$count" -ge 60 ;;
+                esac
+                ffmpeg -hide_banner -loglevel error -framerate 60 -start_number 0 -i "full-speed-motion/${sequence}_%02d.png" -frames:v "$count" -c:v libx264 -pix_fmt yuv420p "speed-$variant-motion/$sequence.mp4"
+                actual="$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of default=nw=1:nk=1 "speed-$variant-motion/$sequence.mp4")"
+                test "$actual" -eq "$count"
+              done
             else
               timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
             fi
@@ -94,6 +112,9 @@ jobs:
             if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "speed-$variant.log"; then exit 1; fi
           done
           python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-candidate.json speed-comparison.json
+          if [[ "$MODE" == headless-refinement ]]; then
+            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-short-blend.json speed-slope-priority.json speed-refinement.json
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -103,5 +124,6 @@ jobs:
             speed-*.json
             speed-revision.txt
             speed-*-frames/
+            speed-*-motion/
           if-no-files-found: error
           retention-days: 14

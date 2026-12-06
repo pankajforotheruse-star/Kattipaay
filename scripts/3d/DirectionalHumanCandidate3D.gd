@@ -34,6 +34,8 @@ const GROUNDING_MAX_LIFT := .10
 const FULL_SPEED_MAX_TOTAL_LIFT := .20
 var full_speed_residual_lift := 0.0
 var full_speed_previous_total_lift := 0.0
+# Separate experiments; neither changes the current candidate default.
+var slope_leg_priority_study := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_slope_leg_priority_study",false))
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
 var weighted_support := NativeTerrainSupport3D.new()
@@ -132,6 +134,7 @@ func install() -> bool:
 		return _install_rejected("anatomical alignment="+str(_anatomical_forward().dot(Vector3.FORWARD)))
 	driver.phase_timing_v2=true
 	driver.walk_calibration_v3=true
+	driver.fast_transition_study=full_speed_enabled and bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_fast_transition_study",false))
 	if not driver.install_eight_way(player,full_speed_enabled):
 		return _install_rejected("eight-way clip inventory="+str(player.get_animation_list()))
 	if not driver.enable_snapshot_blend(skeleton):
@@ -528,6 +531,27 @@ func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: 
 	if witnesses==0:
 		full_speed_previous_total_lift=grounding_lift
 		return
+	var pre_solve: Array[Dictionary]=[]
+	var leg_budgets: Array[float]=[NativeFootLock3D.MAX_OFFSET,NativeFootLock3D.MAX_OFFSET]
+	if slope_leg_priority_study and classification=="uneven":
+		# A tilted support can be reached by flexing the offending leg
+		# before adding more global lift. No pre-solve on flat curb tops.
+		var tilted := false
+		for support in before:
+			if bool(support.get("supported",false)):
+				var normal: Vector3=support["normal"]
+				tilted=tilted or normal.y<.999
+		if tilted and desired>.020:
+			pre_solve=_full_speed_clearance_legs(actor,floor_y,[.08,.08])
+			for item in pre_solve:
+				if bool(item.get("accepted",false)):
+					var side := int(item["side"])
+					leg_budgets[side]=maxf(0.0,leg_budgets[side]-float(item["requested_m"]))
+			desired=0.0
+			for points in weighted_contact.sole_world_points():
+				var support := weighted_support.sample_foot(actor,points,true,floor_y)
+				if bool(support.get("supported",false)):
+					desired=maxf(desired,NativeTerrainSupport3D.TARGET_CLEARANCE-float(support["clearance"]))
 	var existing := grounding_lift
 	var available := maxf(0.0,FULL_SPEED_MAX_TOTAL_LIFT-existing)
 	var target := clampf(desired,0.0,available)
@@ -544,16 +568,16 @@ func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: 
 	position.y+=total-existing
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
-	var leg_report := _full_speed_clearance_legs(actor,floor_y)
+	var leg_report := _full_speed_clearance_legs(actor,floor_y,leg_budgets)
 	var after: Array[Dictionary]=[]
 	for points in weighted_contact.sole_world_points():
 		after.append(weighted_support.sample_foot(actor,points,true,floor_y))
-	last_weighted_report["full_speed_residual"]={"lift_m":full_speed_residual_lift,"previous_m":previous,"required_m":desired,"total_lift_m":total,"previous_total_m":previous_total,"ideal_total_m":ideal,"witnesses":witnesses,"before":before,"after":after,"classification":classification,"leg_clearance":leg_report}
+	last_weighted_report["full_speed_residual"]={"lift_m":full_speed_residual_lift,"previous_m":previous,"required_m":desired,"total_lift_m":total,"previous_total_m":previous_total,"ideal_total_m":ideal,"witnesses":witnesses,"before":before,"after":after,"classification":classification,"leg_clearance":leg_report,"pre_solve":pre_solve}
 
 ## Upward-only residual IK. Fixed leg lengths and shoe orientation are
 ## verified by NativeFootLock3D; accept only a measured improvement on
 ## the same coherent static plane. Never lower a swing foot or anchor air.
-func _full_speed_clearance_legs(actor: CharacterBody3D,floor_y: float) -> Array[Dictionary]:
+func _full_speed_clearance_legs(actor: CharacterBody3D,floor_y: float,leg_budgets: Array[float]) -> Array[Dictionary]:
 	var reports: Array[Dictionary]=[]
 	for side in range(weighted_chains.size()):
 		var points := weighted_contact.sole_world_points()
@@ -568,7 +592,9 @@ func _full_speed_clearance_legs(actor: CharacterBody3D,floor_y: float) -> Array[
 		var saved: Dictionary={}
 		for bone in [chain.x,chain.y,chain.z]:
 			saved[bone]=skeleton.get_bone_pose_rotation(bone)
-		var requested := clampf(NativeTerrainSupport3D.TARGET_CLEARANCE-float(raw["clearance"]),0.0,NativeFootLock3D.MAX_OFFSET)
+		var requested := clampf(NativeTerrainSupport3D.TARGET_CLEARANCE-float(raw["clearance"]),0.0,leg_budgets[side])
+		if requested<=.002:
+			continue
 		for fraction in [1.0,.75,.5,.25]:
 			if not weighted_solver.apply_vertical_leg(skeleton,chain,requested*float(fraction)):
 				continue
