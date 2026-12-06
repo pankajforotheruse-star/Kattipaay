@@ -229,6 +229,8 @@ func _human_fixture() -> void:
 			var spine := model.skeleton.to_global(model._bone("spine").origin)
 			var head := model.skeleton.to_global(model._bone("head").origin)
 			var knees: Array[float]=[]
+			var shin_down: Array[float]=[]
+			var ankle_forward: Array[float]=[]
 			var ankles: Array[Vector3]=[]
 			for prefix in ["left","right"]:
 				var hip := model.skeleton.to_global(model._bone(prefix+"upleg").origin)
@@ -236,16 +238,20 @@ func _human_fixture() -> void:
 				var ankle := model.skeleton.to_global(model._bone(prefix+"foot").origin)
 				knees.append((knee-hip).dot(forward))
 				ankles.append(ankle)
+				shin_down.append(knee.y-ankle.y)
+				ankle_forward.append((ankle-hip).dot(forward))
+				_check(knee.y-ankle.y>=.02,"Natural squat tibia descends to shoe "+prefix)
+				_check((ankle-hip).dot(forward)>=.06 and (ankle-hip).dot(forward)<=.24,"Shoe lies in front of pelvis "+prefix)
 				_check((knee-hip).dot(forward)>.08,"Natural floor stance has anatomically forward knee "+prefix)
 				_check(knee.y>=actor.global_position.y-.85-.006,"Knee not below verified floor "+prefix)
 			var spine_up := (head-spine).normalized().dot(Vector3.UP)
 			var midpoint := (ankles[0]+ankles[1])*.5
 			var balance := Vector2(hips.x-midpoint.x,hips.z-midpoint.z).length()
-			_check(model.writing_stance_enabled and model.writing_squat_weight>=.99,"Natural floor stance actually active")
+			_check(model.writing_stance_enabled and model.writing_squat_weight>=.99 and model.writing_squat_solved==2,"Natural floor stance actually active")
 			_check(head.y-hips.y>=.24 and spine_up>=.40,"Natural floor stance is not a horizontal torso")
 			_check(balance<=.25,"Pelvis remains over the shoe stance")
 			_check(model.grip_error<=.05,"Natural floor stance preserves visible wrist contact within 5cm")
-			directional_evidence["natural_stance"]={"knee_forward_m":knees,"spine_up_dot":spine_up,"head_above_hips_m":head.y-hips.y,"pelvis_ankle_midpoint_m":balance,"wrist_error_m":model.grip_error}
+			directional_evidence["natural_stance"]={"knee_forward_m":knees,"shin_down_m":shin_down,"ankle_forward_m":ankle_forward,"spine_up_dot":spine_up,"head_above_hips_m":head.y-hips.y,"pelvis_ankle_midpoint_m":balance,"wrist_error_m":model.grip_error}
 	await _capture("04_human_ground_contact")
 	if rendered and directional:
 		await _capture_writing_profile(camera,human,actor,"04_human_ground_contact")

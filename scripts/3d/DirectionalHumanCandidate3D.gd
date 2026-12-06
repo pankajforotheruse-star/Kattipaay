@@ -46,6 +46,7 @@ var writing_leg_additives: Dictionary = {}
 # contact arm and accepted chalk samples remain authoritative.
 var writing_stance_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_stance",false))
 var writing_squat_weight := 0.0
+var writing_squat_solved := 0
 var writing_neutral_ankles: Array[Basis]=[]
 
 func _asset_path() -> String:
@@ -276,7 +277,7 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	if writing and flat:
 		for points in weighted_contact.sole_world_points():
 			final_support.append(weighted_support.sample_foot(actor,points,supported,floor_y,true))
-	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"pre_final_clearances_m":[pre_final_sole.x-floor_y,pre_final_sole.y-floor_y],"before_leg_clearances_m":[before_legs.x-floor_y,before_legs.y-floor_y],"leg_settle":leg_report,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach,"natural_squat":squat,"squat_weight":writing_squat_weight}
+	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"pre_final_clearances_m":[pre_final_sole.x-floor_y,pre_final_sole.y-floor_y],"before_leg_clearances_m":[before_legs.x-floor_y,before_legs.y-floor_y],"leg_settle":leg_report,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach,"natural_squat":squat,"squat_weight":writing_squat_weight,"squat_solved_legs":writing_squat_solved}
 
 ## The legacy proxy's deep writing angles place the knees behind the
 ## facing direction. Reconstruct the native human's lower body with a
@@ -284,6 +285,7 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 ## and the existing measured sole/root and fixed-length leg solve.
 ## No skeleton position/scale or actor transform changes.
 func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -> void:
+	writing_squat_solved=0
 	if not flat:
 		writing_squat_weight=0.0
 		return
@@ -296,25 +298,61 @@ func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -
 	if forward.length_squared()<.001:
 		return
 	forward=forward.normalized()
-	# Deep bilateral squat: flex the knees toward the target, keep the
-	# ankle under the pelvis rather than behind the visible torso.
-	var theta := 1.29
-	var thigh := forward*sin(theta)+Vector3.DOWN*cos(theta)
-	var shin := -forward*sin(theta)+Vector3.DOWN*cos(theta)
+	# Explicit ankle target in world metres relative to each hip. The
+	# knees must bend toward the writing target, the tibias must descend
+	# to the shoes, and the pelvis stays behind/over the foot support.
+	# A shallow pelvis-to-ankle height is intentional for a deep squat.
+	var world_to_rig := skeleton.global_basis.inverse()
+	var target_offset := world_to_rig*(forward*.17+Vector3.DOWN*.10)
+	var pole_direction := (world_to_rig*forward).normalized()
 	for side in range(2):
-		var prefix := "left" if side==0 else "right"
-		_align(prefix+"upleg",prefix+"leg",thigh,blend)
-		skeleton.force_update_all_bone_transforms()
-		_align(prefix+"leg",prefix+"foot",shin,blend)
-		skeleton.force_update_all_bone_transforms()
 		var chain := weighted_chains[side]
-		var before := skeleton.get_bone_pose_rotation(chain.z)
-		var current := skeleton.get_bone_global_pose(chain.z).basis.orthonormalized().get_rotation_quaternion()
-		var neutral := writing_neutral_ankles[side].get_rotation_quaternion()
-		if not native_rotations.has(chain.z):
-			native_rotations[chain.z]=before
-		if not weighted_solver._set_global_rotation(skeleton,chain.z,Basis(current.slerp(neutral,blend).normalized())):
-			skeleton.set_bone_pose_rotation(chain.z,before)
+		skeleton.force_update_all_bone_transforms()
+		var hip := skeleton.get_bone_global_pose(chain.x).origin
+		var knee := skeleton.get_bone_global_pose(chain.y).origin
+		var ankle := skeleton.get_bone_global_pose(chain.z).origin
+		var upper := hip.distance_to(knee)
+		var lower := knee.distance_to(ankle)
+		var distance := target_offset.length()
+		if minf(upper,lower)<.001 or distance<=absf(upper-lower)+.001 or distance>=upper+lower-.001:
+			continue
+		var axis := target_offset/distance
+		var pole := pole_direction-axis*pole_direction.dot(axis)
+		if pole.length_squared()<.0001:
+			continue
+		pole=pole.normalized()
+		var along := (upper*upper-lower*lower+distance*distance)/(2.0*distance)
+		var bend := sqrt(maxf(0.0,upper*upper-along*along))
+		var goal_knee := hip+axis*along+pole*bend
+		var goal_ankle := hip+target_offset
+		var saved: Dictionary={}
+		for bone in [chain.x,chain.y,chain.z]:
+			saved[bone]=skeleton.get_bone_pose_rotation(bone)
+		var solved := weighted_solver._rotate_segment(skeleton,chain.x,chain.y,goal_knee)
+		if solved:
+			solved=weighted_solver._rotate_segment(skeleton,chain.y,chain.z,goal_ankle)
+		if solved:
+			solved=weighted_solver._set_global_rotation(skeleton,chain.z,writing_neutral_ankles[side])
+		if solved:
+			var actual_knee := skeleton.get_bone_global_pose(chain.y).origin
+			var actual_ankle := skeleton.get_bone_global_pose(chain.z).origin
+			solved=actual_knee.distance_to(goal_knee)<.002 and actual_ankle.distance_to(goal_ankle)<.002 and absf(hip.distance_to(actual_knee)-upper)<.001 and absf(actual_knee.distance_to(actual_ankle)-lower)<.001
+		var goals: Dictionary={}
+		if solved:
+			writing_squat_solved+=1
+			for bone in saved:
+				goals[bone]=skeleton.get_bone_pose_rotation(bone)
+		for bone in saved:
+			var original: Quaternion=saved[bone]
+			if solved:
+				if not native_rotations.has(bone):
+					native_rotations[bone]=original
+				var goal: Quaternion=goals[bone]
+				if original.dot(goal)<0.0:
+					goal=-goal
+				skeleton.set_bone_pose_rotation(bone,original.slerp(goal,blend).normalized())
+			else:
+				skeleton.set_bone_pose_rotation(bone,original)
 		skeleton.force_update_all_bone_transforms()
 
 ## Stationary writing only: after the common visual root settles the
@@ -525,6 +563,7 @@ func reset_authored_motion() -> void:
 	writing_pose_report.clear()
 	writing_leg_additives.clear()
 	writing_squat_weight=0.0
+	writing_squat_solved=0
 	if weighted_contact_enabled:
 		_clear_weighted_contact("reset")
 	if is_instance_valid(player) and is_instance_valid(skeleton):
