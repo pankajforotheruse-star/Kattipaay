@@ -22,6 +22,7 @@ var grounding_start_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_d
 # bypass the ordinary walking/stopping correction rate.
 var grounding_reset_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_reset",false))
 var grounding_reset_ticks := 0
+var grounding_reset_sequence := -1
 var grounding_reset_applied := false
 const GROUNDING_MAX_LIFT := .10
 var weighted_contact := NativeFootContact3D.new()
@@ -200,7 +201,7 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	if writing and flat and feet_verified:
 		# Never ease through the measured floor; upward safety is immediate.
 		writing_height_offset=maxf(writing_height_offset,goal_height)
-	elif writing or not supported:
+	elif writing or not flat:
 		# No verified writing plane: do not carry a downward correction
 		# over an edge, onto an unknown support, or into the air.
 		writing_height_offset=0.0
@@ -457,8 +458,16 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	grounding_reset_applied=false
 	if not weighted_contact_enabled:
 		return
-	var reset_window := grounding_reset_ticks>0
-	grounding_reset_ticks=maxi(0,grounding_reset_ticks-1)
+	# Count fresh accepted physics packets, not display frames or time
+	# spent behind a phase banner. A reposition seed must never be based
+	# on the pre-teleport CharacterBody3D floor flag.
+	var packet_valid := bool(proxy.get("terrain_motion_valid"))
+	var packet_sequence := int(proxy.get("terrain_motion_sequence"))
+	var fresh_packet := packet_valid and packet_sequence!=grounding_reset_sequence
+	var reset_window := fresh_packet and grounding_reset_ticks>0
+	if fresh_packet:
+		grounding_reset_sequence=packet_sequence
+		grounding_reset_ticks=maxi(0,grounding_reset_ticks-1)
 	var actor := proxy.get_parent() as CharacterBody3D
 	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS
 	var eligible := standing_eligible and moving and driver.state!="idle"
@@ -554,6 +563,7 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 		_align("rightforearm","righthand",-right_elbow.global_basis.y,action_weight)
 
 func reset_authored_motion() -> void:
+	grounding_reset_sequence=-1
 	grounding_reset_ticks=3 if grounding_reset_enabled and grounding_start_enabled and grounding_v2_enabled and weighted_contact_enabled else 0
 	grounding_reset_applied=false
 	jump_consumed=false

@@ -289,10 +289,9 @@ func _clear_accepted_motion() -> void:
 	for body in [walker, cpu_body]:
 		if is_instance_valid(body):
 			body.set_meta("actual_planar_velocity", Vector3.ZERO)
-			if contact_follow_enabled:
-				var avatar := body.get_node_or_null("HumanAvatar" if body==walker else "CpuAvatar") as CharacterRig3D
-				if is_instance_valid(avatar) and avatar.terrain_motion_valid:
-					avatar.reset_terrain_motion()
+			# No spatial relocation occurred. Keep the last actual support
+			# packet and the authored blend; the real reposition path alone
+			# invalidates contact and arms the one-shot reset seed.
 
 func _physics_process(delta: float) -> void:
 	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0:
@@ -438,7 +437,7 @@ func _process(delta: float) -> void:
 	if phase != "RESULT" and phase != "COIN_RESULT" and phase_banner_seconds <= 0.0:
 		_update_player_camera(delta)
 	# The match owns action permissions.
-	draw_controller.enabled = drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
+	draw_controller.enabled = not _actions_blocked() and camera_rig.view_valid and drawing_mode and (phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3))
 	_update_chalk_carry_states()
 	_update_draw_preview(delta)
 	_update_physical_coin()
@@ -1897,8 +1896,9 @@ func _set_match_paused(paused: bool) -> void:
 			coin_tween.play()
 		_set_game_cursor()
 
-func _reset_match_input() -> void:
-	_clear_accepted_motion()
+func _reset_match_input(clear_motion: bool = true) -> void:
+	if clear_motion:
+		_clear_accepted_motion()
 	current_target = null
 	if strike_prompt != null:
 		strike_prompt.hide()
@@ -2030,9 +2030,10 @@ func _actions_blocked() -> bool:
 func _toggle_drawing() -> void:
 	if _actions_blocked() or (phase != "DRAWING" and not (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3)):
 		return
-	_reset_match_input()
+	# Switching input mode is not a teleport or a physics tick.
+	_reset_match_input(false)
 	drawing_mode = not drawing_mode
-	draw_controller.enabled = drawing_mode
+	draw_controller.enabled = drawing_mode and camera_rig.view_valid
 	_set_game_cursor()
 
 func _call_coin(face: int) -> void:
@@ -2161,6 +2162,7 @@ func _cpu_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(CPU_ID,position,phase,searcher)
 
 func _revalidate_contact_after_reposition() -> void:
+	_clear_accepted_motion()
 	if contact_follow_enabled:
 		human_step_motor.revalidate_contact(walker)
 		cpu_step_motor.revalidate_contact(cpu_body)
@@ -2198,6 +2200,8 @@ func _make_strike_prompt() -> void:
 	draw_preview.hide()
 
 func _find_human_strike_target(lines: Array[ChalkStroke3D]) -> Dictionary:
+	if not camera_rig.view_valid:
+		return {}
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	return ChalkStroke3D.select_visible_target(lines, HUMAN_ID, "SEARCHING", eye, get_world_3d().direct_space_state, -camera.global_basis.z, walker.get_rid(), ChalkMatchRules.DISCOVERY_DISTANCE_METRES, camera)
 
@@ -2272,6 +2276,8 @@ func _update_draw_preview(delta: float) -> void:
 			draw_controller.actor_rig.prepare_chalk_contact(hit["position"], hit["normal"])
 
 func _find_aimed_cover() -> RigidBody3D:
+	if not camera_rig.view_valid:
+		return null
 	var physics := get_world_3d().direct_space_state
 	var screen := get_viewport().get_visible_rect().size * 0.5
 	if drawing_mode and not _uses_touch_controls():

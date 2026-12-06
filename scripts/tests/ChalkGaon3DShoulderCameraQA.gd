@@ -113,6 +113,34 @@ func _run() -> void:
 	obstruction.queue_free()
 	side.queue_free()
 	back.queue_free()
+	await process_frame
+	await physics_frame
+	await physics_frame
+	# Also qualify the actual live follow camera, not only the isolated
+	# shoulder candidate. A low roof intersects the smoothed standing
+	# pivot but leaves a physically clear lower eye.
+	var live := VillageCamera3D.new()
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
+	_check(live.view_valid and live.position_clear(actor,view.global_position),"Live follow camera clear in open space")
+	var roof := _wall(actor.global_position+Vector3.UP*.78,Vector3(3,.24,3))
+	await physics_frame
+	await physics_frame
+	_check(not live.position_clear(actor,actor.global_position+Vector3.UP*.67),"Live camera fixture truly overlaps standing pivot")
+	live.update_view(actor,view,0.0,-.14,true,1.0/60.0)
+	_check(live.view_valid and live.position_clear(actor,view.global_position),"Live camera recovers from overlapping crouch transition")
+	var solid := _wall(actor.global_position,Vector3(2,2,2))
+	await physics_frame
+	await physics_frame
+	var previous := view.global_transform
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
+	_check(not live.view_valid and view.global_transform.is_equal_approx(previous),"Live camera explicitly rejects all blocked pivots")
+	solid.queue_free()
+	roof.queue_free()
+	await process_frame
+	await physics_frame
+	await physics_frame
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
+	_check(live.view_valid and live.position_clear(actor,view.global_position),"Live camera restores after blockage removed")
 	world.queue_free()
 	await process_frame
 	await process_frame

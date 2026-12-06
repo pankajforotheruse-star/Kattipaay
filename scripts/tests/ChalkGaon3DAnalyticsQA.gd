@@ -44,7 +44,7 @@ func _run() -> void:
 	qa._record_live_interval(.5,"RESULT")
 	var active := qa.summary()
 	_check(int(active["active_frame_count"])==3 and absf(float(active["active_seconds"])-.7)<.00001,"Active wall-clock intervals exclude pauses and background gaps")
-	_check(int(active["active_frame_over_200ms"])==1 and int(active["interrupted_intervals"])==1,"Active stalls and interrupted intervals distinguished")
+	_check(int(active["active_frame_over_200ms"])==1 and int(active["interrupted_intervals"])==1 and float(active["interrupted_seconds"])==4.0,"Active stalls and interrupted intervals distinguished, including their duration")
 	_check(absf(float(active["active_phase_seconds"]["SEARCHING"])-.684)<.00001,"Actual phase duration recorded")
 	_check(qa.export_report(), "Export QA CSV and JSON")
 	if faults.is_empty():

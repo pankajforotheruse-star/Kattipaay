@@ -11,7 +11,7 @@ def row(segment="a",sequence=1,begin=100.,candidate=True):
             "qa_candidate":{"requested":candidate,"qualified":candidate,"installed":candidate,"packaged_asset_verified":candidate,"asset_sha256":DIGEST if candidate else "","flags":dict.fromkeys(FLAGS,candidate)},
             "candidate_observed_samples":20 if candidate else 0,"candidate_fallback_samples":0,
             "active_frame_histogram_0_5ms":hist,"active_frame_count":500,"active_seconds":10.,"active_phase_seconds":{"DRAWING":5.,"SEARCHING":5.},
-            "segment_started_unix":begin,"snapshot_unix":begin+11.,"active_frame_over_200ms":0,"interrupted_intervals":0}
+            "segment_started_unix":begin,"snapshot_unix":begin+11.,"active_frame_over_200ms":0,"interrupted_intervals":0,"interrupted_seconds":0.0}
 
 class DeviceEvidence(unittest.TestCase):
     def test_dedup_and_merge(self):
@@ -53,6 +53,23 @@ class DeviceEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize([a],b,True,minimum=10)
 
+    def test_long_gap_cannot_pass(self):
+        a=row()
+        a["interrupted_intervals"]=1
+        a["interrupted_seconds"]=4.
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+    def test_histogram_duration_mismatch(self):
+        a=row()
+        a["active_frame_histogram_0_5ms"][40]=0
+        a["active_frame_histogram_0_5ms"][2]=500
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+    def test_missing_baseline_flag(self):
+        a=row(candidate=False)
+        del a["qa_candidate"]["flags"][FLAGS[0]]
+        with self.assertRaises(ValueError):
+            summarize([a],a,False,minimum=10)
     def test_practice_rejected(self):
         a=row()
         a["active_phase_seconds"]={"DRAWING":2.5,"SEARCHING":2.5,"PRACTICE":5.}

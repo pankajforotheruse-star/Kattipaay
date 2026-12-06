@@ -53,17 +53,26 @@ def summarize(rows, last, candidate, minimum=1800):
         require(row["qa_build_revision"]==revision and row["qa_quality"]==quality, "mixed revisions or quality tiers")
         status = row["qa_candidate"]
         require(bool(status["requested"])==candidate, "wrong QA profile")
-        require(all(bool(status["flags"].get(k))==candidate for k in FLAGS), "unexpected QA flags")
+        require(all(status["flags"].get(k) is candidate for k in FLAGS), "missing or unexpected QA flags")
         if candidate:
             require(status["qualified"] and status["installed"] and status["packaged_asset_verified"] and status["asset_sha256"]==DIGEST, "candidate fallback or wrong asset")
             require(row["candidate_fallback_samples"]==0 and row["candidate_observed_samples"]>0, "missing candidate sampling")
             observed += row["candidate_observed_samples"]
         h = row["active_frame_histogram_0_5ms"]
-        require(len(h)==401 and all(isinstance(n,int) and n>=0 for n in h), "invalid active histogram")
+        require(len(h)==401 and all(type(n) is int and n>=0 for n in h), "invalid active histogram")
         n = row["active_frame_count"]
-        require(sum(h)==n and n>0, "invalid active frame count")
+        require(type(n) is int and sum(h)==n and n>0, "invalid active frame count")
         duration = row["active_seconds"]
         require(math.isfinite(duration) and duration>0 and duration<=n, "invalid active duration")
+        stall_count=row["active_frame_over_200ms"]
+        gap_count=row["interrupted_intervals"]
+        gap_seconds=row["interrupted_seconds"]
+        require(type(stall_count) is int and 0<=stall_count<=h[-1],"invalid per-segment stall count")
+        require(type(gap_count) is int and gap_count>=0 and math.isfinite(gap_seconds) and gap_seconds>=gap_count,"invalid interruption evidence")
+        require(gap_count==0 and gap_seconds==0,"uninterrupted active-play timing required; long gap could conceal a stall")
+        represented=sum(i*.0005*count for i,count in enumerate(h))
+        tolerance=n*.000251+.001
+        require(represented-tolerance<=duration<=represented+tolerance+.8*stall_count,"histogram duration inconsistent with elapsed time")
         phase = row["active_phase_seconds"]
         require(set(phase)<= {"DRAWING","SEARCHING","PRACTICE"} and all(math.isfinite(v) and v>=0 for v in phase.values()), "invalid phase totals")
         require(abs(sum(phase.values())-duration)<.01, "phase duration mismatch")
@@ -86,7 +95,7 @@ def summarize(rows, last, candidate, minimum=1800):
     require(span<=seconds*1.5+60, "excessive inactive time; not sustained")
     require(all(b[0]-a[1]<=120 for a,b in zip(intervals,intervals[1:])), "long break between scenes")
     require(phase_seconds.get("DRAWING",0)>=min(60,minimum/4) and phase_seconds.get("SEARCHING",0)>=min(60,minimum/4), "insufficient actual match activity")
-    require(stalls>=0 and stalls<=frames and interrupted>=0, "invalid stall count")
+    require(stalls>=0 and stalls<=frames and interrupted==0, "invalid stall or interruption count")
     return {"revision":revision,"quality":quality,"active_seconds":seconds,"wall_span_seconds":span,"segments":len(segments),"frames":frames,"p50_ms":percentile(hist,.5),"p95_ms":percentile(hist,.95),"p99_ms":percentile(hist,.99),"mean_fps":frames/seconds,"stalls_over_200ms":stalls,"interrupted_intervals":interrupted,"phase_seconds":phase_seconds,"candidate_samples":observed}
 
 def physical_identity(serial, properties):

@@ -26,6 +26,7 @@ var active_seconds := 0.0
 var active_stalls := 0
 var active_max_ms := 0.0
 var interrupted_intervals := 0
+var interrupted_seconds := 0.0
 var prior_tick_us := 0
 var prior_active_phase := ""
 var last_candidate_status: Dictionary = {}
@@ -99,7 +100,7 @@ func _active_phase() -> String:
 	var world := get_parent()
 	if not is_instance_valid(world) or not world.has_method("_revalidate_contact_after_reposition"):
 		return ""
-	if bool(world.get("waiting_for_ready")) or bool(world.get("match_paused")):
+	if bool(world.get("waiting_for_ready")) or bool(world.get("match_paused")) or float(world.get("phase_banner_seconds"))>0.0:
 		return ""
 	var phase := str(world.get("phase"))
 	if phase not in ["DRAWING","SEARCHING"]:
@@ -113,6 +114,7 @@ func _record_live_interval(seconds: float, phase: String) -> void:
 	# satisfy the sustained active-play duration requirement.
 	if seconds>1.0:
 		interrupted_intervals+=1
+		interrupted_seconds+=seconds
 		return
 	var ms := seconds*1000.0
 	if active_frame_histogram.is_empty():
@@ -202,6 +204,7 @@ func summary() -> Dictionary:
 		"active_frame_over_200ms": active_stalls,
 		"active_max_frame_ms": active_max_ms,
 		"interrupted_intervals": interrupted_intervals,
+		"interrupted_seconds": interrupted_seconds,
 		"sample_count": count,
 		"frame_p50_ms": _frame_percentile(0.50),
 		"frame_p95_ms": _frame_percentile(0.95),

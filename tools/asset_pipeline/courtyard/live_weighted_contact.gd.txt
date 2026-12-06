@@ -169,6 +169,14 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 	rig.set_pose("idle",0.0)
 	game._revalidate_contact_after_reposition()
 	await physics_frame
+	if transition_study:
+		# Render cadence can outrun physics or remain frozen behind a phase
+		# banner. No accepted packet means no reset seed may be consumed.
+		var budget := model.grounding_reset_ticks
+		for i in range(6):
+			rig._process(DT)
+			if grounding_reset:
+				_check(model.grounding_reset_ticks==budget and not model.grounding_reset_applied,name+": reset window waits for a new physics packet")
 	var start_frames: Array=[]
 	for i in range(24):
 		game._physics_process(DT)

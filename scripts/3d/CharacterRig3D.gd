@@ -218,6 +218,17 @@ func _ready() -> void:
 
 ## Local writing envelope, same for human and robot; the 3.5m eye/raycast
 ## ceiling remains a separate rule. Ground contact uses a bent stance.
+## One movement exclusion rule for visible writing and actual scoring.
+## Native velocity may be clipped to zero after a manual step or slide;
+## accepted displacement is independently authoritative as well.
+static func actor_is_moving(actor: CharacterBody3D) -> bool:
+	if not is_instance_valid(actor):
+		return true
+	var actual: Vector3=actor.get_meta("actual_planar_velocity",actor.get_real_velocity())
+	if not actual.is_finite() or not actor.velocity.is_finite():
+		return true
+	return Vector2(actor.velocity.x,actor.velocity.z).length()>MOVING_SPEED or Vector2(actual.x,actual.z).length()>MOVING_SPEED or absf(actor.velocity.y)>.8
+
 static func can_reach_contact(actor_position: Vector3, point: Vector3) -> bool:
 	var relative := point - actor_position
 	var planar := Vector2(relative.x, relative.z).length()
@@ -347,11 +358,9 @@ func _process(delta: float) -> void:
 	var actor := get_parent() as CharacterBody3D
 	if actor == null:
 		return
-	var horizontal := Vector3(actor.velocity.x, 0, actor.velocity.z)
 	var actual_velocity: Vector3 = actor.get_meta("actual_planar_velocity", actor.get_real_velocity())
-	var speed := horizontal.length()
 	# Intent still cancels writing; authored gait is driven by actual travel.
-	var moving := speed > MOVING_SPEED or Vector2(actual_velocity.x, actual_velocity.z).length() > MOVING_SPEED or absf(actor.velocity.y) > 0.8
+	var moving := actor_is_moving(actor)
 	if moving or not carrying_chalk or (contact_active and not can_reach_contact(actor.global_position, contact_point)):
 		cancel_writing()
 	elif not contact_active and hover_left > 0.0:

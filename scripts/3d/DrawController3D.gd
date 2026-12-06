@@ -54,7 +54,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			last_screen_point = event.position
 			_begin_stroke(event.position)
 		elif not event.pressed and event.index == active_touch_id:
-			_append_stroke(event.position)
+			# Android may cancel a finger at an arbitrary screen position.
+			# Finalize already accepted samples, never invent a last segment.
+			if not event.canceled:
+				_append_stroke(event.position)
 			reset_input()
 	elif event is InputEventScreenDrag and event.index == active_touch_id:
 		_append_stroke(event.position)
@@ -70,6 +73,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_append_stroke(event.position)
 
 func _trace(screen_point: Vector2) -> Dictionary:
+	if not is_instance_valid(camera) or not is_instance_valid(player) or not screen_point.is_finite():
+		last_reject_reason=REJECT_OFF_SURFACE
+		return {}
 	var origin := camera.project_ray_origin(screen_point)
 	var end := origin + camera.project_ray_normal(screen_point) * camera_ray_length
 	var query := PhysicsRayQueryParameters3D.create(origin, end)
@@ -216,7 +222,7 @@ func _report_rejection(reason: String) -> void:
 		draw_rejected.emit(reason)
 
 func _process(_delta: float) -> void:
-	var moving := is_instance_valid(player) and (Vector2(player.velocity.x, player.velocity.z).length() > CharacterRig3D.MOVING_SPEED or absf(player.velocity.y) > 0.8)
+	var moving := CharacterRig3D.actor_is_moving(player)
 	if moving and (current != null or active_touch_id >= 0 or mouse_drawing):
 		reset_input()
 		if is_instance_valid(actor_rig):
@@ -249,7 +255,7 @@ static func chalk_contact_reject_reason(hit: Dictionary, drawing_owner: int, act
 	var reason := physical_reject_reason(hit, drawing_owner, actor, reach, physics)
 	if not reason.is_empty():
 		return reason
-	if Vector2(actor.velocity.x, actor.velocity.z).length() > CharacterRig3D.MOVING_SPEED or absf(actor.velocity.y) > 0.8:
+	if CharacterRig3D.actor_is_moving(actor):
 		return "Stop walking before drawing"
 	if not CharacterRig3D.can_reach_contact(actor.global_position, hit["position"]):
 		return "Walk closer — chalk must touch the surface"

@@ -151,6 +151,12 @@ func _human_fixture() -> void:
 	var first_screen := camera.unproject_position(first)
 	var last_screen := camera.unproject_position(last)
 	_check(not drawer._trace(first_screen).is_empty(), "Real camera ray reaches nearby wall")
+	# Native velocity alone can be zero after a collision response. The
+	# accepted physical travel must still reject writing for both actors.
+	actor.set_meta("actual_planar_velocity",Vector3(.8,0,0))
+	_check(drawer._trace(first_screen).is_empty() and drawer.last_reject_reason=="Stop walking before drawing","Accepted displacement forbids writing despite zero commanded velocity")
+	actor.set_meta("actual_planar_velocity",Vector3.ZERO)
+	_check(not drawer._trace(first_screen).is_empty(),"Writing re-arms when both movement witnesses stop")
 	drawer._begin_stroke(first_screen)
 	drawer._append_stroke(last_screen)
 	for i in range(24):

@@ -119,10 +119,15 @@ elif [[ "$mode" == "collect" ]]; then
   test -n "$apk_path"
   adb shell sha256sum "$apk_path" | tr -d '\r' > "$output/installed-apk-sha256.txt"
   test -s "$output/installed-apk-sha256.txt"
-  adb shell dumpsys gfxinfo "$package" > "$output/gfxinfo.txt" || true
-  adb shell dumpsys meminfo "$package" > "$output/meminfo.txt" || true
-  adb shell dumpsys thermalservice > "$output/thermalservice.txt" || true
-  adb shell dumpsys battery > "$output/battery.txt" || true
+  # A failed command is not diagnostic evidence. Fail closed; the
+  # operator can record unsupported OEM services separately for review.
+  adb shell dumpsys gfxinfo "$package" > "$output/gfxinfo.txt"
+  adb shell dumpsys meminfo "$package" > "$output/meminfo.txt"
+  adb shell dumpsys thermalservice > "$output/thermalservice.txt"
+  adb shell dumpsys battery > "$output/battery.txt"
+  for diagnostic in gfxinfo meminfo thermalservice battery; do
+    test -s "$output/$diagnostic.txt"
+  done
   for file in chalk_gaon_3d_perf.csv chalk_gaon_3d_perf_summary.json chalk_gaon_3d_perf_sessions.jsonl chalk_gaon_3d_match_telemetry.jsonl chalk_gaon_3d_qa_screenshot.png; do
     adb exec-out run-as "$package" cat "files/$file" > "$output/$file" 2>/dev/null || rm -f "$output/$file"
   done
