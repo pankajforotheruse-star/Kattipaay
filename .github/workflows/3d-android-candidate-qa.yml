@@ -58,8 +58,8 @@ jobs:
           EOF
       - uses: actions/download-artifact@v4
         with:
-          name: blender-godot-qualification
-          run-id: 47528775267
+          name: qualified-directional-inputs
+          run-id: 47636923143
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/directional-source
       - name: Verify pinned candidate provenance
@@ -68,6 +68,13 @@ jobs:
           python3 - "$RUNNER_TEMP/directional-source" <<'PY'
           import hashlib,json,pathlib,sys
           p=pathlib.Path(sys.argv[1])
+          manifest=json.loads((p/'archive-manifest.json').read_text())
+          assert manifest['original_run']==47528775267 and manifest['source_revision']=='1b6f130063dcd443cae51c385c6651acca95d49e'
+          expected={'playable-courtyard/BUILD_REVISION.txt':'6136502f6e9d1d31185cd30c395f8408b0731a162baddc02e5fa2621b5c4ccd8','playable-courtyard/courtyard.glb':'dddd37413481c377d2eaeeff8cd6d2a6ac77831c99671e8b28214a14e51f35ed','playable-courtyard/courtyard-collision.json':'f3305f82e5b95af84be830b40c296d14755aa45e2d2349f91366b87168d722a1','diagonal-walk/diagonal-walk-candidate.glb':'912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1','diagonal-walk/diagonal-walk-profile.json':'f1722bdb4762dbed713bb981839b02a67b62dd937198908ab7ccc69c97008273','eight-way-comparison.json':'bdbf8ea0d0f95b64fad2c72346d287a58790de7aeee8aea0f3f5d2800fc8576b'}
+          assert set(manifest['files'])==set(expected)
+          for name,digest in expected.items():
+              raw=(p/name).read_bytes()
+              assert len(raw)==manifest['files'][name]['bytes'] and hashlib.sha256(raw).hexdigest()==manifest['files'][name]['sha256']==digest,name
           assert (p/'playable-courtyard/BUILD_REVISION.txt').read_text().strip()=='1b6f130063dcd443cae51c385c6651acca95d49e'
           assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
           glb=p/'diagonal-walk/diagonal-walk-candidate.glb'

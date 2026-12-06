@@ -104,8 +104,18 @@ func _cover_and_target() -> void:
 	_check(game.practice_step == 1, "Real position change advances movement lesson")
 	game.set_process(false)
 	game.set_physics_process(false)
-	game.walker.global_position = Vector3(-25,0.75,0)
+	# Start outside the original brick, not with the capsule already
+	# interpenetrating its volume. Settle the real capsule before drawing.
+	game.walker.global_position = Vector3(-25,0.76,.22)
 	game.walker.velocity = Vector3.ZERO
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(8):
+		game.walker.velocity=Vector3(0,-.2,0)
+		game.walker.move_and_slide()
+		await physics_frame
+	game.walker.velocity=Vector3.ZERO
+	_check(DrawController3D.actor_has_writing_support(game.walker),"Guided writer has actual floor support")
 	var cover := RigidBody3D.new()
 	cover.name = "QABrick"
 	cover.freeze = true
@@ -116,6 +126,7 @@ func _cover_and_target() -> void:
 	game.add_child(cover)
 	var original := cover.global_transform
 	await physics_frame
+	_check(DrawController3D.actor_has_writing_support(game.walker),"Guided writer stands clear of closed brick")
 	# First draw independently of the cover; advance via actual stroke signal.
 	game.camera.global_position = Vector3(-25,2.1,2.0)
 	game.camera.look_at(Vector3(-25.25,-0.1,0.25))
@@ -132,6 +143,14 @@ func _cover_and_target() -> void:
 	game._request_interact()
 	_check(bool(cover.get_meta("cover_lifted", false)) and game.practice_step == 3, "V11 reticle lifts real cover and advances guided lesson")
 	await physics_frame
+	# Walk into the now-vacant footprint. The original fixture teleported
+	# into a closed brick and could not represent a valid writing stance.
+	for i in range(14):
+		game.walker.velocity=Vector3(0,-.1,-.95)
+		game.walker.move_and_slide()
+		await physics_frame
+	game.walker.velocity=Vector3.ZERO
+	_check(absf(game.walker.position.z)<.06 and DrawController3D.actor_has_writing_support(game.walker),"Guided writer physically approaches opened cover")
 	game.camera.global_position = Vector3(-25,2.1,2.0)
 	game.camera.look_at(Vector3(-25,-0.1,-0.5))
 	game.draw_controller.enabled = true

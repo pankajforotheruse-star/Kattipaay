@@ -193,7 +193,8 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 		shift.pressed=sprint
 		Input.parse_input_event(shift)
 		await process_frame
-		_check(Input.is_key_pressed(KEY_SHIFT)==sprint,"Real sprint input state")
+		# Input.parse_input_event is queued; verify the held state during
+		# actual settled motor ticks, not on the submission frame.
 		for i in range(headings.size()):
 			game.mobile_move=Vector2.ZERO
 			game.mobile_jump=false
@@ -234,6 +235,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 				prior_pose=pose
 				var points := model.weighted_contact.sole_world_points()
 				if tick>=30:
+					_check(Input.is_key_pressed(KEY_SHIFT)==sprint,"Actual sprint input state during measured movement")
 					var v: Vector3=human.get_meta("actual_planar_velocity")
 					sum_speed+=Vector2(v.x,v.z).length()
 					frames+=1
