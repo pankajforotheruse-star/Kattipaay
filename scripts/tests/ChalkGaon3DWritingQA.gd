@@ -60,6 +60,9 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 	for key in ["hips","spine","head","leftfoot","rightfoot","leftupleg","rightupleg","leftleg","rightleg"]:
 		bones_world[key]=_xyz(model.skeleton.to_global(model._bone(key).origin)-actor.global_position)
 	var report := {"mode":"directional" if directional else "original","label":label,"body":_xyz(actor.global_position),"shoulder":_xyz(shoulder-actor.global_position),"elbow":_xyz(elbow-actor.global_position),"wrist":_xyz(wrist-actor.global_position),"target":_xyz(target-actor.global_position),"proxy_shoulder":_xyz(rig.right_arm.global_position-actor.global_position),"proxy_hips":_xyz(rig.left_leg.global_position-actor.global_position),"proxy_torso_up":_xyz(rig.torso.global_basis.y),"arm_length_m":arm_length,"distance_to_target_m":shoulder.distance_to(target),"reach_deficit_m":deficit,"actual_error_m":wrist.distance_to(target),"excess_over_deficit_m":wrist.distance_to(target)-deficit,"model_position":_xyz(model.position),"model_scale":_xyz(model.scale),"bones":bones_world}
+	var candidate := model as DirectionalHumanCandidate3D
+	if candidate!=null:
+		report["writing_pose"]=candidate.writing_pose_report.duplicate(true)
 	print("LIVE_GRIP_GEOMETRY: ",JSON.stringify(report))
 
 func _human_fixture() -> void:
@@ -131,6 +134,8 @@ func _human_fixture() -> void:
 		directional_evidence["wall_tip_m"]=human.contact_error
 		directional_evidence["wall_wrist_m"]=model.grip_error
 		_check(is_finite(model.grip_error) and model.grip_error<.12,"Directional imported wrist reaches actual wall grip")
+		directional_evidence["wall_posture"]=model.writing_pose_report.duplicate(true)
+		_check(bool(model.writing_pose_report.get("flat",false)) and float(model.writing_pose_report.get("lowest_sole_clearance_m",-INF))>=-.006,"Wall writing stance does not bury actual shoe skin")
 	await _capture("01_human_wall_contact")
 	drawer.reset_input()
 	_check(drawer.strokes.size() == 1 and human.writing_state == "hover", "Release scores one mark and retains the writing posture")
@@ -178,6 +183,9 @@ func _human_fixture() -> void:
 		directional_evidence["floor_tip_m"]=human.contact_error
 		directional_evidence["floor_wrist_m"]=model.grip_error
 		_check(is_finite(model.grip_error) and model.grip_error<.12,"Directional imported wrist reaches actual floor grip")
+		directional_evidence["floor_posture"]=model.writing_pose_report.duplicate(true)
+		var clearance := float(model.writing_pose_report.get("lowest_sole_clearance_m",INF))
+		_check(bool(model.writing_pose_report.get("flat",false)) and clearance>=-.006 and clearance<=.04,"Floor writing stance grounds actual shoe skin without penetration")
 	await _capture("04_human_ground_contact")
 	_check(not CharacterRig3D.can_reach_contact(actor.global_position, actor.global_position + Vector3(1.5, 0, 0)), "Remote painting is rejected")
 	_check(is_instance_valid(wall), "Real wall remained present")
@@ -209,6 +217,7 @@ func _human_fixture() -> void:
 		for i in range(16):
 			human._process(1.0/60.0)
 		_check(model.action_weight==0.0,"Action overlay releases back to authored locomotion")
+		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001,"Writing adjustment releases to native stance")
 		directional_evidence["actions"]=action_reports
 		human.set_process(true)
 	world.queue_free()

@@ -16,6 +16,15 @@ var weighted_support := NativeTerrainSupport3D.new()
 var weighted_chains: Array[Vector3i] = []
 var last_weighted_report: Dictionary = {}
 var weighted_last_us := 0
+# Writing pose adjustment is visual-only. The accepted chalk tip, physical
+# body, bone translations/scales and segment lengths remain authoritative.
+const WRITE_MAX_LOWER := .22
+const WRITE_MAX_LIFT := .12
+const WRITE_MAX_WALL_BEND := .50
+const WRITE_MAX_FLOOR_BEND := .70
+var writing_height_offset := 0.0
+var writing_spine_additive := Quaternion.IDENTITY
+var writing_pose_report: Dictionary = {}
 
 func _asset_path() -> String:
 	return DIRECTIONAL_ASSET
@@ -69,7 +78,9 @@ func install() -> bool:
 		return _install_rejected("eight-way clip inventory="+str(player.get_animation_list()))
 	if not driver.enable_snapshot_blend(skeleton):
 		return _install_rejected("snapshot binding")
-	if weighted_contact_enabled and not _install_weighted_contact():
+	# The writing posture also needs the real visible sole geometry,
+	# independently of whether uneven-terrain locomotion IK is enabled.
+	if not _install_weighted_contact():
 		return _install_rejected("weighted skin sole or leg-chain validation")
 	print("LIVE_DIRECTIONAL_HUMAN: installed clips=",driver.clips.size())
 	return true
@@ -109,6 +120,81 @@ func _install_weighted_contact() -> bool:
 		if mesh.is_visible_in_tree() and mesh.skin!=null:
 			meshes.append(mesh)
 	return weighted_contact.install(skeleton,meshes,feet,actor.global_position.y-.85)
+
+## The current rig uses a .535m imported arm versus the longer proxy
+## reach. The grip IK misses its clamped theoretical target by <1mm;
+## correct the actual stance and shoulder, not the physical chalk tip.
+func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> void:
+	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001:
+		return
+	var actor := proxy.get_parent() as CharacterBody3D
+	var supported := bool(proxy.get("terrain_physical_supported")) if bool(proxy.get("terrain_motion_valid")) else actor.is_on_floor()
+	var floor_y := actor.global_position.y-.85
+	var flat := supported and weighted_support.classify_ground(actor,floor_y)=="flat"
+	var goal_height := 0.0
+	var raw_sole := weighted_contact.sole_heights()
+	if writing and flat and raw_sole.is_finite():
+		# Lower only the visual hovering stance; never lower through the
+		# independently verified static floor. Do not ground on unknown or
+		# uneven supports in this first writing-specific qualification.
+		goal_height=clampf(floor_y+.004-minf(raw_sole.x,raw_sole.y),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+	writing_height_offset=move_toward(writing_height_offset,goal_height,delta*1.8)
+	if flat and raw_sole.is_finite():
+		var lower_bound := clampf(floor_y+.004-minf(raw_sole.x,raw_sole.y),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+		# Immediate penetration protection takes precedence over easing.
+		writing_height_offset=maxf(writing_height_offset,lower_bound) if writing else maxf(writing_height_offset,minf(0.0,lower_bound))
+	elif not supported:
+		writing_height_offset=0.0
+	position.y+=writing_height_offset
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
+	var spine_index := int(bones["spine"])
+	var before := skeleton.get_bone_pose_rotation(spine_index)
+	var goal := Quaternion.IDENTITY
+	var reach_before := 0.0
+	var actual_reach := 0.0
+	if writing and supported:
+		var wrist := proxy.get("right_wrist") as Node3D
+		var target := wrist.global_position+wrist.global_basis.y.normalized()*.045
+		var pivot := skeleton.to_global(_bone("spine").origin)
+		var shoulder := skeleton.to_global(_bone("rightarm").origin)
+		var elbow := skeleton.to_global(_bone("rightforearm").origin)
+		var hand := skeleton.to_global(_bone("righthand").origin)
+		actual_reach=shoulder.distance_to(elbow)+elbow.distance_to(hand)
+		reach_before=shoulder.distance_to(target)
+		var from := shoulder-pivot
+		var toward := target-pivot
+		var radius := from.length()
+		var distance := toward.length()
+		if radius>.01 and distance>.01 and actual_reach>.03:
+			var u := from/radius
+			var v := toward/distance
+			var angle := acos(clampf(u.dot(v),-1.0,1.0))
+			var desired_reach := actual_reach-.015
+			var desired_angle := acos(clampf((radius*radius+distance*distance-desired_reach*desired_reach)/(2.0*radius*distance),-1.0,1.0))
+			var max_bend := WRITE_MAX_FLOOR_BEND if target.y<actor.global_position.y-.35 else WRITE_MAX_WALL_BEND
+			var bend := clampf(angle-desired_angle,0.0,max_bend)
+			if angle>.00001 and bend>.00001:
+				var turn := Quaternion(u,v)
+				if u.dot(v)<-.99999:
+					var axis := u.cross(Vector3.RIGHT if absf(u.x)<.8 else Vector3.UP).normalized()
+					turn=Quaternion(axis,PI)
+				var direction := Quaternion.IDENTITY.slerp(turn,bend/angle)*u
+				_align("spine","rightarm",direction)
+				goal=(before.inverse()*skeleton.get_bone_pose_rotation(spine_index)).normalized()
+				skeleton.set_bone_pose_rotation(spine_index,before)
+	# Keep the original authored/procedural source separate. Release the
+	# additive lean instead of freezing a writing pose into the next gait.
+	writing_spine_additive=weighted_solver.smooth_rotation_correction(writing_spine_additive,goal,delta)
+	if not supported:
+		writing_spine_additive=Quaternion.IDENTITY
+	if writing_spine_additive.angle_to(Quaternion.IDENTITY)>.000001:
+		if not native_rotations.has(spine_index):
+			native_rotations[spine_index]=before
+		skeleton.set_bone_pose_rotation(spine_index,(before*writing_spine_additive).normalized())
+	skeleton.force_update_all_bone_transforms()
+	var sole := weighted_contact.sole_heights()
+	writing_pose_report={"flat":flat,"offset_m":writing_height_offset,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"reach_before_m":reach_before,"arm_length_m":actual_reach}
 
 func _clear_weighted_contact(mode: String) -> void:
 	weighted_support.reset_temporal()
@@ -173,6 +259,9 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 func reset_authored_motion() -> void:
 	jump_consumed=false
 	action_weight=0.0
+	writing_height_offset=0.0
+	writing_spine_additive=Quaternion.IDENTITY
+	writing_pose_report.clear()
 	if weighted_contact_enabled:
 		_clear_weighted_contact("reset")
 	if is_instance_valid(player) and is_instance_valid(skeleton):

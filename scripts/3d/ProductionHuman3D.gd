@@ -155,6 +155,7 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 		_align("rightupleg","rightleg",_direction(proxy.get("right_leg"),proxy.get("knees")[1]), leg_pose_weight)
 		_align("rightleg","rightfoot",_direction(proxy.get("knees")[1],proxy.get("feet")[1]), leg_pose_weight)
 	if authored:
+		_prepare_authored_writing(proxy,delta,writing)
 		_apply_authored_feet(proxy,delta,moving,writing)
 		_apply_authored_action(proxy,delta,moving,writing)
 	if writing or action in ["inspect","strike","coin"]:
@@ -186,6 +187,9 @@ func _uses_authored_locomotion(_proxy: Node3D) -> bool:
 
 func _advance_authored_locomotion(_proxy: Node3D, _delta: float, _real: Vector3, _writing: bool) -> bool:
 	return false
+
+func _prepare_authored_writing(_proxy: Node3D, _delta: float, _writing: bool) -> void:
+	pass
 
 func _apply_authored_feet(_proxy: Node3D, _delta: float, _moving: bool, _writing: bool) -> void:
 	pass
