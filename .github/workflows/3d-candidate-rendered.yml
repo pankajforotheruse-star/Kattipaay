@@ -70,12 +70,14 @@ jobs:
           set -euo pipefail
           godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
           args=()
+          engine_args=()
           case "$GATE" in
             terrain-reference|terrain-candidate)
               script=LiveWeightedContactCandidate
               marker='LIVE_WEIGHTED_CONTACT: PASS'
               export CONTACT_WEIGHTED_OUT="$PWD/candidate-terrain.json"
               args+=(--rendered-candidate)
+              engine_args+=(--verbose)
               if [[ "$GATE" == terrain-candidate ]]; then args+=(--weighted-contact); fi
               ;;
             writing)
@@ -90,7 +92,7 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
-          timeout 1200s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/$script.gd" --log-file candidate-rendered.log -- "${args[@]}"
+          timeout 1200s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" "${engine_args[@]}" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/$script.gd" --log-file candidate-rendered.log -- "${args[@]}"
           grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' candidate-rendered.log
           grep -Fq "$marker" candidate-rendered.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' candidate-rendered.log; then exit 1; fi

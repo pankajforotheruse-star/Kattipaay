@@ -10,6 +10,10 @@ var action_weight := 0.0
 # Independently disabled until the actual game-model terrain comparison
 # passes. The previously qualified authored flat path stays unchanged.
 var weighted_contact_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_weighted_contact",false))
+# Separate default-off experiment; v1 remains the comparison baseline.
+var grounding_v2_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_v2",false))
+var grounding_lift := 0.0
+const GROUNDING_MAX_LIFT := .10
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
 var weighted_support := NativeTerrainSupport3D.new()
@@ -325,6 +329,7 @@ func _settle_writing_legs(actor: CharacterBody3D, floor_y: float, delta: float, 
 	return reports
 
 func _clear_weighted_contact(mode: String) -> void:
+	grounding_lift=0.0
 	weighted_support.reset_temporal()
 	last_weighted_report={"mode":mode,"accepted":0,"feet":[]}
 	weighted_last_us=0
@@ -340,11 +345,18 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	var began := Time.get_ticks_usec()
 	var floor_y := actor.global_position.y-.85
 	var classification := weighted_support.classify_ground(actor,floor_y)
+	var lift_report: Dictionary={}
+	if grounding_v2_enabled and classification in ["flat","uneven"]:
+		lift_report=_apply_grounding_lift(actor,floor_y,delta)
 	if classification!="uneven":
 		# Do not install flat root-lift or backward locking here. Their
 		# transition contract is a separate qualification. Unknown support
 		# fails closed; no other solver operates on this native pose.
+		# Preserve only shared visual lift, never an old terrain joint solve.
+		var retained_lift := grounding_lift if grounding_v2_enabled and classification=="flat" else 0.0
 		_clear_weighted_contact(classification)
+		grounding_lift=retained_lift
+		last_weighted_report["grounding_lift"]=lift_report
 		weighted_last_us=Time.get_ticks_usec()-began
 		return
 	skeleton.force_update_all_bone_transforms()
@@ -356,7 +368,32 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 				native_rotations[bone]=skeleton.get_bone_pose_rotation(bone)
 	last_weighted_report=weighted_support.correct_vertical_temporal(actor,skeleton,weighted_contact,weighted_solver,weighted_chains,true,floor_y,delta)
 	last_weighted_report["mode"]="uneven"
+	last_weighted_report["grounding_lift"]=lift_report
 	weighted_last_us=Time.get_ticks_usec()-began
+
+## Upward-only visual compensation before the existing uneven leg solve.
+## Acquire only from measured static sole support; never move the capsule.
+func _apply_grounding_lift(actor: CharacterBody3D, floor_y: float, delta: float) -> Dictionary:
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
+	var samples := weighted_contact.sole_world_points()
+	var desired := 0.0
+	var witnessed := 0
+	var before: Array[Dictionary]=[]
+	for points in samples:
+		var support := weighted_support.sample_foot(actor,points,true,floor_y)
+		before.append(support)
+		if support.get("supported",false):
+			witnessed+=1
+			desired=maxf(desired,NativeTerrainSupport3D.TARGET_CLEARANCE-float(support["clearance"]))
+	desired=clampf(desired,0.0,GROUNDING_MAX_LIFT)
+	var prior := grounding_lift
+	var rate := 3.0 if desired>prior else 1.8
+	grounding_lift=move_toward(prior,desired,rate*delta)
+	position.y+=grounding_lift
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
+	return {"lift_m":grounding_lift,"target_m":desired,"previous_m":prior,"witnesses":witnessed,"raw_support":before}
 
 ## The pinned locomotion library does not contain the old argument/cheer
 ## clips. Preserve the existing action intention using a bounded upper-body
