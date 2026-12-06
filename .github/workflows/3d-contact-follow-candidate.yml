@@ -16,6 +16,7 @@ on:
       - 'scripts/3d/Territory3D.gd'
       - 'scripts/3d/GroundNavigation3D.gd'
       - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
+      - 'scripts/tests/ChalkGaon3DWritingQA.gd'
       - 'scripts/tests/ChalkGaon3DCpuRoofMotion.gd'
       - 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd'
       - 'tools/asset_pipeline/courtyard/contact_follow_match.gd.txt'
@@ -123,6 +124,16 @@ jobs:
           assert all(r['state']==r['expected'] for r in d['states'])
           print('LIVE_DIRECTIONAL_PHYSICAL_PARITY: PASS',json.dumps(d))
           PY
+      - name: Pinned directional human action and physical chalk contact
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file contact-directional-action.log -- --directional-human-candidate
+          grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' contact-directional-action.log
+          grep -Fq 'LIVE_DIRECTIONAL_ACTION_REPORT:' contact-directional-action.log
+          grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' contact-directional-action.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-directional-action.log; then exit 1; fi
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash
         run: |

@@ -6,6 +6,7 @@ const DIRECTIONAL_ASSET := "res://assets/3d/production/human-directional-candida
 var driver := NativeLocomotion3D.new()
 var jump_consumed := false
 var authored_updates := 0
+var action_weight := 0.0
 
 func _asset_path() -> String:
 	return DIRECTIONAL_ASSET
@@ -82,8 +83,35 @@ func _advance_authored_locomotion(proxy: Node3D, delta: float, real: Vector3, wr
 		authored_updates+=1
 	return ok
 
+## The pinned locomotion library does not contain the old argument/cheer
+## clips. Preserve the existing action intention using a bounded upper-body
+## overlay, not a second animation player or a change to the physical rig.
+## Exact chalk contact and inspection/strike/coin solvers take precedence.
+func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
+	var action := str(proxy.get("pose"))
+	if writing or action in ["inspect","strike","coin"]:
+		action_weight=0.0
+		return
+	var actor := proxy.get_parent() as CharacterBody3D
+	var supported := bool(proxy.get("terrain_physical_supported")) if bool(proxy.get("terrain_motion_valid")) else actor.is_on_floor()
+	var target := 1.0 if supported and not moving and action in ["argue","win"] else 0.0
+	action_weight=move_toward(action_weight,target,delta*7.0)
+	if action_weight<=0.0:
+		return
+	var left := proxy.get("left_arm") as Node3D
+	var right := proxy.get("right_arm") as Node3D
+	var left_elbow := proxy.get("elbows")[0] as Node3D
+	var right_elbow := proxy.get("elbows")[1] as Node3D
+	_align("leftarm","leftforearm",_direction(left,left_elbow),action_weight)
+	_align("leftforearm","lefthand",-left_elbow.global_basis.y,action_weight)
+	# Carry already uses the exact existing right-arm/hand solver.
+	if not bool(proxy.get("carrying_chalk")):
+		_align("rightarm","rightforearm",_direction(right,right_elbow),action_weight)
+		_align("rightforearm","righthand",-right_elbow.global_basis.y,action_weight)
+
 func reset_authored_motion() -> void:
 	jump_consumed=false
+	action_weight=0.0
 	if is_instance_valid(player) and is_instance_valid(skeleton):
 		# Restore previously overridden channels before reinitializing the
 		# snapshot blend. No stale airborne or directional transition.

@@ -3,12 +3,19 @@ extends SceneTree
 ## contiguous local strokes, carry/relocation, and live CPU contact/score tests.
 var failures: Array[String] = []
 var rendered := false
+var directional := false
+var directional_evidence: Dictionary = {}
 
 func _initialize() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
 	rendered = DisplayServer.get_name() != "headless"
+	directional="--directional-human-candidate" in OS.get_cmdline_user_args()
+	if directional:
+		ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
+		ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",true)
+		ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",true)
 	ProjectSettings.set_setting("chalk_gaon/3d_match_seed", 290013)
 	ProjectSettings.set_setting("chalk_gaon/solo_drawing_seconds", 40.0)
 	ProjectSettings.set_setting("chalk_gaon/solo_cheating_enabled", false)
@@ -18,6 +25,8 @@ func _run() -> void:
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-writing-frames"))
 	await _human_fixture()
 	await _cpu_live()
+	if directional:
+		print("LIVE_DIRECTIONAL_ACTION_REPORT: ",JSON.stringify(directional_evidence))
 	if failures.is_empty():
 		print("CHALK_GAON_3D_WRITING_QA: PASS")
 		quit(0)
@@ -57,6 +66,21 @@ func _human_fixture() -> void:
 	human.set_carrying_chalk(true)
 	await physics_frame
 	await physics_frame
+	var model := human.production_human as DirectionalHumanCandidate3D
+	if directional:
+		_check(model!=null and model.installed,"Actual directional asset installed for writing; fallback forbidden")
+		if model==null:
+			world.queue_free()
+			await process_frame
+			return
+		# This isolated actual raycast fixture has no world motor; obtain
+		# real native floor contact for presentation state before testing.
+		for i in range(8):
+			actor.velocity=Vector3(0,-.2,0)
+			actor.move_and_slide()
+			await physics_frame
+		actor.velocity=Vector3.ZERO
+		_check(actor.is_on_floor(),"Directional writing fixture physically supported")
 	_check(human.visual_root.name == "HumanBody" and human.head.get_node_or_null("Face") != null, "Human has original face and non-robot body")
 	_check(human.right_wrist.get_node_or_null("Thumb") != null and human.right_wrist.get_node_or_null("IndexFinger") != null, "Chalk has a real pinching grip")
 	_check(human.chalk_tip.get_parent() == human.right_wrist, "Tip is attached to wrist grip")
@@ -73,6 +97,10 @@ func _human_fixture() -> void:
 	_check(human.contact_active and human.writing_state == "contact", "Actual sample drives writing contact")
 	_check(human.contact_error < 0.045, "Wall chalk tip reaches accepted sample: %.4f m" % human.contact_error)
 	print("WRITING_WALL_TIP_ERROR_M=%.5f" % human.contact_error)
+	if directional:
+		directional_evidence["wall_tip_m"]=human.contact_error
+		directional_evidence["wall_wrist_m"]=model.grip_error
+		_check(is_finite(model.grip_error) and model.grip_error<.12,"Directional imported wrist reaches actual wall grip")
 	await _capture("01_human_wall_contact")
 	drawer.reset_input()
 	_check(drawer.strokes.size() == 1 and human.writing_state == "hover", "Release scores one mark and retains the writing posture")
@@ -95,6 +123,11 @@ func _human_fixture() -> void:
 	_check(drawer.current == null and drawer.strokes.size() == 2, "Movement ends existing stroke without scoring more marks")
 	_check(human.writing_state == "carry" and not human.contact_active and human.chalk_tool.visible, "While walking chalk is held normally and drawing stops")
 	_check(drawer._trace(first_screen).is_empty(), "Moving actor cannot start another stroke")
+	if directional:
+		directional_evidence["carry_attachment_m"]=model.carry_grip_error
+		_check(model.carry_grip_error<.005,"Directional carry retains chalk attachment")
+		var hand := model.skeleton.to_global(model._bone("righthand").origin)
+		_check(human.chalk_tool.global_position.distance_to(hand)<.18,"Directional chalk remains within actual hand")
 	await _capture("03_human_carry")
 	actor.velocity = Vector3.ZERO
 	var floor_point := actor.global_position + Vector3(0.25, -0.85, 0.40)
@@ -109,9 +142,43 @@ func _human_fixture() -> void:
 		await process_frame
 	_check(human.contact_error < 0.045, "Bent stance reaches floor without extending arm: %.4f m" % human.contact_error)
 	print("WRITING_FLOOR_TIP_ERROR_M=%.5f" % human.contact_error)
+	if directional:
+		directional_evidence["floor_tip_m"]=human.contact_error
+		directional_evidence["floor_wrist_m"]=model.grip_error
+		_check(is_finite(model.grip_error) and model.grip_error<.12,"Directional imported wrist reaches actual floor grip")
 	await _capture("04_human_ground_contact")
 	_check(not CharacterRig3D.can_reach_contact(actor.global_position, actor.global_position + Vector3(1.5, 0, 0)), "Remote painting is rejected")
 	_check(is_instance_valid(wall), "Real wall remained present")
+	if directional:
+		human.set_carrying_chalk(false)
+		human.set_process(false)
+		var action_reports: Dictionary = {}
+		for action in ["inspect","strike","coin","argue","win"]:
+			human.set_pose(action,1.0)
+			var before := actor.global_transform
+			for i in range(24):
+				human._process(1.0/60.0)
+			_check(actor.global_transform.is_equal_approx(before),"Action overlay never changes physical body")
+			for bone in range(model.skeleton.get_bone_count()):
+				var q := model.skeleton.get_bone_pose_rotation(bone)
+				_check(q.is_finite() and q.is_normalized(),"Directional action finite normalized rotation "+str(action))
+			var left_target := (human.elbows[0].global_position-human.left_arm.global_position).normalized()
+			var right_target := (human.elbows[1].global_position-human.right_arm.global_position).normalized()
+			var left_actual := (model.skeleton.to_global(model._bone("leftforearm").origin)-model.skeleton.to_global(model._bone("leftarm").origin)).normalized()
+			var right_actual := (model.skeleton.to_global(model._bone("rightforearm").origin)-model.skeleton.to_global(model._bone("rightarm").origin)).normalized()
+			var left_dot := left_target.dot(left_actual)
+			var right_dot := right_target.dot(right_actual)
+			if action in ["argue","win"]:
+				_check(model.action_weight>=.99 and left_dot>.97 and right_dot>.97,"Missing authored action receives intended upper-body overlay "+str(action))
+			else:
+				_check(model.action_weight==0.0 and is_finite(model.grip_error),"Exact action solver takes precedence "+str(action))
+			action_reports[action]={"left_alignment":left_dot,"right_alignment":right_dot,"overlay_weight":model.action_weight,"wrist_error_m":model.grip_error}
+		human.set_pose("idle",0.0)
+		for i in range(16):
+			human._process(1.0/60.0)
+		_check(model.action_weight==0.0,"Action overlay releases back to authored locomotion")
+		directional_evidence["actions"]=action_reports
+		human.set_process(true)
 	world.queue_free()
 	await process_frame
 
