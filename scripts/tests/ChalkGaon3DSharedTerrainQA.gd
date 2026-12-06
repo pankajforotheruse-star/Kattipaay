@@ -244,6 +244,8 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 			var raw_peak_bone := ""
 			var phase_pairs := 0
 			var phase_drift := 0.0
+			var phase_vector := Vector3.ZERO
+			var phase_debug: Array=[]
 			var prior_phase := -1.0
 			var near_frames := 0
 			var total_ticks := 80 if speed_study else 50
@@ -303,7 +305,12 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 									if foot_phase<(.24 if sprint else .30) and old_phase<(.24 if sprint else .30) and foot_phase>old_phase:
 										phase_pairs+=1
 										phase_drift+=Vector2(now.x-old.x,now.z-old.z).length()/DT
+										phase_vector+=(now-old)/DT
 					near_frames+=int(count>before_pairs)
+					if speed_study and (i==0 or i==4):
+						var left := model.skeleton.to_global(model._bone("leftfoot").origin)
+						var right := model.skeleton.to_global(model._bone("rightfoot").origin)
+						phase_debug.append({"tick":tick,"phase":phase,"actor":[human.position.x,human.position.y,human.position.z],"velocity":[v.x,v.y,v.z],"rig_yaw":rig.global_rotation.y,"model_yaw":model.global_rotation.y,"model_forward":[-model.global_basis.z.x,-model.global_basis.z.y,-model.global_basis.z.z],"left":[left.x,left.y,left.z],"right":[right.x,right.y,right.z],"leg_weight":model.leg_pose_weight,"focus":rig.focus_left,"contact":rig.contact_active,"pose":rig.pose})
 				if speed_study:
 					trace.append([human.position.x,human.position.y,human.position.z,human.velocity.x,human.velocity.y,human.velocity.z,game.human_contact_result["supported"]])
 				if speed_rendered and tick in [36,47,58,69,79]:
@@ -319,7 +326,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 			_check(frames==total_ticks-30 and absf(sum_speed/float(frames)-target)<.05,"Actual full gameplay speed reached")
 			var expected_state := ("sprint_" if sprint else "run_")+str(speed_headings[i]) if speed_candidate else str(expected[i])
 			_check(model.driver.state==expected_state,"Full speed authored direction selected: "+expected_state)
-			result.append({"sprint":sprint,"heading":speed_headings[i],"state":model.driver.state,"mean_speed_mps":sum_speed/float(frames),"playback_rate":model.driver.rate,"near_floor_vertex_pairs":count,"near_floor_frames":near_frames,"measured_frames":frames,"mean_vertex_drift_mps":sum_drift/maxi(1,count) if count>0 else -1.0,"peak_penetration_m":peak_penetration,"max_pose_step_rad":max_pose_step,"settled_pose_step_rad":settled_peak,"peak_bone":peak_bone,"peak_frame":peak_frame,"peak_clip":peak_clip,"peak_clip_position":peak_position,"raw_pose_step_rad":raw_peak,"raw_peak_bone":raw_peak_bone,"phase_pairs":phase_pairs,"phase_drift_mps":phase_drift/maxi(1,phase_pairs) if phase_pairs>0 else -1.0,"trace":trace})
+			result.append({"sprint":sprint,"heading":speed_headings[i],"state":model.driver.state,"mean_speed_mps":sum_speed/float(frames),"playback_rate":model.driver.rate,"near_floor_vertex_pairs":count,"near_floor_frames":near_frames,"measured_frames":frames,"mean_vertex_drift_mps":sum_drift/maxi(1,count) if count>0 else -1.0,"peak_penetration_m":peak_penetration,"max_pose_step_rad":max_pose_step,"settled_pose_step_rad":settled_peak,"peak_bone":peak_bone,"peak_frame":peak_frame,"peak_clip":peak_clip,"peak_clip_position":peak_position,"raw_pose_step_rad":raw_peak,"raw_peak_bone":raw_peak_bone,"phase_pairs":phase_pairs,"phase_drift_mps":phase_drift/maxi(1,phase_pairs) if phase_pairs>0 else -1.0,"phase_velocity":[phase_vector.x/maxi(1,phase_pairs),phase_vector.y/maxi(1,phase_pairs),phase_vector.z/maxi(1,phase_pairs)],"phase_debug":phase_debug,"trace":trace})
 	var release := InputEventKey.new()
 	release.keycode=KEY_SHIFT
 	release.physical_keycode=KEY_SHIFT
@@ -331,6 +338,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 	for row in result:
 		var compact: Dictionary=row.duplicate()
 		compact.erase("trace")
+		compact.erase("phase_debug")
 		diagnostics.append(compact)
 	print("LIVE_FULL_SPEED_DIAGNOSTIC: ",JSON.stringify(diagnostics))
 	if speed_study:

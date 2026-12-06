@@ -53,6 +53,9 @@ var writing_stance_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_di
 var writing_squat_weight := 0.0
 var writing_squat_solved := 0
 var writing_neutral_ankles: Array[Basis]=[]
+# Full-speed carry fixes an independently observed finger solver flip.
+var stable_carry_fingers: Dictionary={}
+var stable_carry_basis := Basis.IDENTITY
 
 func _asset_path() -> String:
 	if full_speed_enabled:
@@ -584,6 +587,47 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 	if not bool(proxy.get("carrying_chalk")):
 		_align("rightarm","rightforearm",_direction(right,right_elbow),action_weight)
 		_align("rightforearm","righthand",-right_elbow.global_basis.y,action_weight)
+
+## A rigid held chalk grip is local to the anatomical hand. Re-solving
+## finger aim in world coordinates every gait tick can flip the middle
+## finger by >1rad despite a continuous raw clip. Cache the original
+## valid local grip once and carry it with the real animated hand.
+## Exact writing/inspection grip continues through the common solver.
+func _attach_carry_chalk(chalk: MeshInstance3D, wrist: Node3D) -> void:
+	if not full_speed_enabled:
+		super._attach_carry_chalk(chalk,wrist)
+		return
+	skeleton.force_update_all_bone_transforms()
+	var hand_basis := (skeleton.global_basis*_bone("righthand").basis).orthonormalized()
+	if stable_carry_fingers.is_empty():
+		super._attach_carry_chalk(chalk,wrist)
+		stable_carry_basis=hand_basis.inverse()*chalk.global_basis.orthonormalized()
+		for digit in ["thumb","index","middle"]:
+			for joint in ["1","2"]:
+				var key := "righthand"+str(digit)+str(joint)
+				if bones.has(key):
+					var index := int(bones[key])
+					stable_carry_fingers[index]=skeleton.get_bone_pose_rotation(index)
+		return
+	for index in stable_carry_fingers:
+		if not native_rotations.has(index):
+			native_rotations[index]=skeleton.get_bone_pose_rotation(index)
+		skeleton.set_bone_pose_rotation(index,stable_carry_fingers[index])
+	skeleton.force_update_all_bone_transforms()
+	var actual_wrist := skeleton.to_global(_bone("righthand").origin)
+	var basis := (hand_basis*stable_carry_basis).orthonormalized()
+	carry_anchor=actual_wrist-basis.y*.075-basis.z*.015
+	if bones.has("righthandthumb2") and bones.has("righthandindex2"):
+		carry_anchor=(skeleton.to_global(_bone("righthandthumb2").origin)+skeleton.to_global(_bone("righthandindex2").origin))*.5
+	carry_anchor=actual_wrist+(carry_anchor-actual_wrist).limit_length(.145)
+	chalk.global_transform=Transform3D(basis,carry_anchor)
+	carry_grip_error=chalk.global_position.distance_to(carry_anchor)
+	finger_contact_error=0.0
+	for digit in ["thumb","index","middle"]:
+		var key := "righthand"+str(digit)+"3"
+		if bones.has(key):
+			var goal := carry_anchor+basis.x*(-.016 if digit=="thumb" else .016)
+			finger_contact_error=maxf(finger_contact_error,skeleton.to_global(_bone(key).origin).distance_to(goal))
 
 func reset_authored_motion() -> void:
 	awaiting_terrain_packet=true
