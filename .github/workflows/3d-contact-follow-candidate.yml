@@ -69,6 +69,14 @@ jobs:
           for key in ('human_steps','cpu_steps','human_denied','cpu_denied','human_drop_m','cpu_drop_m','jump_air_ticks','jump_height_m'):
               assert old[key]==new[key],(key,old[key],new[key])
           print('CONTACT_VISUAL_HANDOFF_PARITY: PASS',json.dumps(new))
+          def descent(path):
+              return json.loads(next(l.split('LIVE_TERRAIN_DESCENT_REPORT: ',1)[1] for l in open(path) if 'LIVE_TERRAIN_DESCENT_REPORT: {' in l))
+          old,new=descent('contact-live.log'),descent('contact-visual-handoff.log')
+          for route in ('short','long'):
+              assert old[route]['physical_trace']==new[route]['physical_trace'], route
+              assert old[route]['human_air_ticks']==new[route]['human_air_ticks']
+              assert old[route]['cpu_air_ticks']==new[route]['cpu_air_ticks']
+          print('CONTACT_DESCENT_PHYSICAL_PARITY: PASS',json.dumps({mode:{route:{k:v for k,v in data[route].items() if k!='physical_trace'} for route in ('short','long')} for mode,data in [('legacy_visual',old),('handoff',new)]}))
           PY
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash

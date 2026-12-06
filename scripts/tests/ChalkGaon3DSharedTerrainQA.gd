@@ -27,6 +27,99 @@ func _platform(parent: Node3D, center: Vector3, size: Vector3) -> void:
 	parent.add_child(body)
 	body.position=center
 
+## Repeat actual human input and actual CPU route on independent lanes.
+## The two modes share identical physical fixtures; a long drop must not
+## be made into grounded gait, and a short drop never authorizes foot IK.
+func _descent_route(game: Node, visual_handoff: bool, long_drop: bool) -> Dictionary:
+	var edge_z := 18.0 if long_drop else 8.0
+	var rise := .85 if long_drop else .18
+	var ground_y := FLOOR_Y
+	for x in [-7.0,7.0]:
+		_platform(game,Vector3(float(x),ground_y-.2,edge_z+1.0),Vector3(4,.4,8))
+		_platform(game,Vector3(float(x),ground_y+rise*.5,edge_z-1.5),Vector3(4,rise,3))
+	var human: CharacterBody3D=game.walker
+	var cpu: CharacterBody3D=game.cpu_body
+	var human_rig := human.get_node("HumanAvatar") as CharacterRig3D
+	var cpu_rig := cpu.get_node("CpuAvatar") as CharacterRig3D
+	human.position=Vector3(-7,ground_y+rise+.86,edge_z-.8)
+	cpu.position=Vector3(7,ground_y+rise+.86,edge_z-.8)
+	human.velocity=Vector3.ZERO
+	cpu.velocity=Vector3.ZERO
+	game.mobile_move=Vector2.ZERO
+	game.mobile_jump=false
+	game.cpu_draw_travelling=false
+	game.cpu_path.clear()
+	game.cpu_route_index=0
+	game.cpu_speed=1.65
+	game._revalidate_contact_after_reposition()
+	# Exercise the exact render-process pose consumer at a deterministic
+	# cadence here; separate real rendering qualification remains required.
+	human_rig.set_process(false)
+	cpu_rig.set_process(false)
+	await physics_frame
+	for i in range(24):
+		game._physics_process(DT)
+		human_rig._process(DT)
+		cpu_rig._process(DT)
+		await physics_frame
+	_check(game.human_step_motor.motor_supported(human) and game.cpu_step_motor.motor_supported(cpu),"Both descent lanes start physically grounded")
+	var origin_h := human.position
+	var origin_c := cpu.position
+	game.mobile_move=Vector2(0,.33)
+	game.cpu_draw_travelling=true
+	game.cpu_path=PackedVector3Array([Vector3(7,ground_y+.85,edge_z+3.8)])
+	game.cpu_route_index=0
+	var h_air := 0
+	var c_air := 0
+	var h_override := 0
+	var c_override := 0
+	var h_air_pose := 0
+	var c_air_pose := 0
+	var h_land_pose := 0
+	var c_land_pose := 0
+	var trace: Array = []
+	for tick in range(120):
+		game._physics_process(DT)
+		var rh: Dictionary=game.human_contact_result
+		var rc: Dictionary=game.cpu_contact_result
+		human_rig._process(DT)
+		cpu_rig._process(DT)
+		var hs: bool=rh["supported"]
+		var cs: bool=rc["supported"]
+		h_air+=int(not hs)
+		c_air+=int(not cs)
+		h_air_pose+=int(human_rig.was_airborne)
+		c_air_pose+=int(cpu_rig.was_airborne)
+		h_land_pose+=int(human_rig.landing_blend>.01)
+		c_land_pose+=int(cpu_rig.landing_blend>.01)
+		if visual_handoff:
+			_check(human_rig.terrain_physical_supported==hs and cpu_rig.terrain_physical_supported==cs,"Descent packets preserve real physical support")
+			h_override+=int(not hs and human_rig.terrain_animation_grounded)
+			c_override+=int(not cs and cpu_rig.terrain_animation_grounded)
+			if not hs:
+				_check(human_rig.grounded_foot_count==0 and human_rig.ground_foot_targets==[Vector3.INF,Vector3.INF],"Airborne human never plants proxy feet")
+			if not cs:
+				_check(cpu_rig.grounded_foot_count==0 and cpu_rig.ground_foot_targets==[Vector3.INF,Vector3.INF],"Airborne CPU never plants proxy feet")
+			if long_drop:
+				_check(human_rig.terrain_animation_grounded==hs and cpu_rig.terrain_animation_grounded==cs,"Long drop never receives gait override")
+		_check(rh["accepted"] and rc["accepted"] and not rh["stepped"] and not rc["stepped"],"Downward route never fabricates ascent or rejection")
+		trace.append({"human":[human.position.x,human.position.y,human.position.z],"cpu":[cpu.position.x,cpu.position.y,cpu.position.z],"human_velocity":[human.velocity.x,human.velocity.y,human.velocity.z],"cpu_velocity":[cpu.velocity.x,cpu.velocity.y,cpu.velocity.z],"human_supported":hs,"cpu_supported":cs,"human_native_floor":rh["native_floor"],"cpu_native_floor":rc["native_floor"]})
+		await physics_frame
+	_check(human.position.z-origin_h.z>2.0 and cpu.position.z-origin_c.z>2.0,"Both actors traverse the actual drop")
+	_check(absf(human.position.y-origin_h.y+rise)<.025 and absf(cpu.position.y-origin_c.y+rise)<.025,"Both settle at actual lower floor height")
+	_check(h_air>0 and c_air>0 and game.human_step_motor.motor_supported(human) and game.cpu_step_motor.motor_supported(cpu),"Actual airborne descent and landing exercised")
+	if visual_handoff:
+		if long_drop:
+			_check(h_override==0 and c_override==0 and h_air_pose>0 and c_air_pose>0 and h_land_pose>0 and c_land_pose>0,"Long drop retains actual airborne and landing animation")
+		else:
+			_check(h_override>0 and c_override>0,"Both real short descents exercise gait-only override")
+			_check(h_air_pose==0 and c_air_pose==0 and h_land_pose==0 and c_land_pose==0,"Short descent never triggers false jump/landing pose")
+	game.mobile_move=Vector2.ZERO
+	game.cpu_draw_travelling=false
+	human_rig.set_process(true)
+	cpu_rig.set_process(true)
+	return {"physical_trace":trace,"human_air_ticks":h_air,"cpu_air_ticks":c_air,"human_override_ticks":h_override,"cpu_override_ticks":c_override,"human_air_pose_ticks":h_air_pose,"cpu_air_pose_ticks":c_air_pose,"human_landing_ticks":h_land_pose,"cpu_landing_ticks":c_land_pose}
+
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
@@ -147,6 +240,9 @@ func _run() -> void:
 		_check(human_rig.terrain_motion_sequence>65 and cpu_rig.terrain_motion_sequence>65,"Both rigs receive fixed-tick sequence")
 		game._revalidate_contact_after_reposition()
 		_check(not human_rig.terrain_motion_valid and not cpu_rig.terrain_motion_valid and not human_rig.terrain_jump_episode and not cpu_rig.terrain_jump_episode,"Reposition invalidates presentation state")
+	var short_descent := await _descent_route(game,visual_handoff,false)
+	var long_descent := await _descent_route(game,visual_handoff,true)
+	print("LIVE_TERRAIN_DESCENT_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"short":short_descent,"long":long_descent}))
 	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
 	game.queue_free()
 	await physics_frame
