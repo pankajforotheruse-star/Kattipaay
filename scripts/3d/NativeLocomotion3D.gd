@@ -227,9 +227,19 @@ func _enter(next: String, blend: float = 0.16) -> void:
 		snapshot_duration=maxf(blend,0.20) if next=="takeoff" and phase_timing_v2 else blend
 		snapshot_elapsed=0.0
 		player.stop(true)
+		# GLTFDocument can omit constant rest channels. A previous diagonal
+		# pelvis rotation must not survive into a neutral straight clip.
+		# Preserve the displayed pose in snapshot_source, but establish
+		# the new raw clip from anatomical rest, not the previous raw pose.
+		if full_speed_enabled:
+			snapshot_rig.reset_bone_poses()
 		player.play(clips[state],0.0)
+		if full_speed_enabled:
+			player.advance(0.0)
 		if fast_to_fast:
 			player.seek(phase*player.get_animation(clips[state]).length,true)
+		if full_speed_enabled:
+			snapshot_raw=_capture_pose()
 	else:
 		player.play(clips[state], blend)
 

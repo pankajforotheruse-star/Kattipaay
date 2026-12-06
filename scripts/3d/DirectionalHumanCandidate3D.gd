@@ -650,6 +650,9 @@ func reset_authored_motion() -> void:
 		for index in native_rotations:
 			skeleton.set_bone_pose_rotation(int(index),native_rotations[index])
 		native_rotations.clear()
+		if full_speed_enabled:
+			player.stop()
+			skeleton.reset_bone_poses()
 		driver.install_eight_way(player,full_speed_enabled)
 		driver.enable_snapshot_blend(skeleton)
 		current_clip=driver.state

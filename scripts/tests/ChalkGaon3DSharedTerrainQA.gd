@@ -310,7 +310,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 					if speed_study and (i==0 or i==4):
 						var left := model.skeleton.to_global(model._bone("leftfoot").origin)
 						var right := model.skeleton.to_global(model._bone("rightfoot").origin)
-						phase_debug.append({"tick":tick,"phase":phase,"actor":[human.position.x,human.position.y,human.position.z],"velocity":[v.x,v.y,v.z],"rig_yaw":rig.global_rotation.y,"model_yaw":model.global_rotation.y,"model_forward":[-model.global_basis.z.x,-model.global_basis.z.y,-model.global_basis.z.z],"left":[left.x,left.y,left.z],"right":[right.x,right.y,right.z],"leg_weight":model.leg_pose_weight,"focus":rig.focus_left,"contact":rig.contact_active,"pose":rig.pose})
+						phase_debug.append({"tick":tick,"phase":phase,"actor":[human.position.x,human.position.y,human.position.z],"velocity":[v.x,v.y,v.z],"rig_yaw":rig.global_rotation.y,"model_yaw":model.global_rotation.y,"model_forward":[-model.global_basis.z.x,-model.global_basis.z.y,-model.global_basis.z.z],"left":[left.x,left.y,left.z],"right":[right.x,right.y,right.z],"leg_weight":model.leg_pose_weight,"hips_basis_x":[model._bone("hips").basis.x.x,model._bone("hips").basis.x.y,model._bone("hips").basis.x.z],"hips_basis_z":[model._bone("hips").basis.z.x,model._bone("hips").basis.z.y,model._bone("hips").basis.z.z],"snapshot_remaining":model.driver.snapshot_source.size(),"focus":rig.focus_left,"contact":rig.contact_active,"pose":rig.pose})
 				if speed_study:
 					trace.append([human.position.x,human.position.y,human.position.z,human.velocity.x,human.velocity.y,human.velocity.z,game.human_contact_result["supported"]])
 				if speed_rendered and tick in [36,47,58,69,79]:

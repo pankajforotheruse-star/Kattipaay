@@ -450,6 +450,8 @@ func _live_human_world() -> void:
 ## Real camera, actual input samples and accepted scores across writing
 ## heights, azimuths and reachable floor distances. No direct IK targets.
 func _live_writing_matrix() -> void:
+	# Explicitly exercise real onboarding even in headless mode.
+	ProjectSettings.set_setting("chalk_gaon/3d_test_onboarding",true)
 	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	var game := scene.instantiate()
 	root.add_child(game)
@@ -459,7 +461,7 @@ func _live_writing_matrix() -> void:
 			break
 		await process_frame
 	game._start_ready_match()
-	_check(not game.waiting_for_ready and not game.readiness_panel.visible,"Writing matrix actual readiness transition")
+	_check(not game.waiting_for_ready and is_instance_valid(game.readiness_panel) and not game.readiness_panel.visible,"Writing matrix actual readiness transition")
 	game.set_process(false)
 	game.set_physics_process(false)
 	var actor: CharacterBody3D=game.walker
@@ -469,6 +471,7 @@ func _live_writing_matrix() -> void:
 		_check(false,"Writing matrix requires installed native human")
 		game.queue_free()
 		await process_frame
+		ProjectSettings.set_setting("chalk_gaon/3d_test_onboarding",false)
 		return
 	human.set_process(false)
 	var drawer: DrawController3D=game.draw_controller
@@ -560,6 +563,7 @@ func _live_writing_matrix() -> void:
 	game.queue_free()
 	await process_frame
 	await process_frame
+	ProjectSettings.set_setting("chalk_gaon/3d_test_onboarding",false)
 
 func _cpu_live() -> void:
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
