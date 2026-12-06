@@ -1,0 +1,44 @@
+name: Full-speed directional gait - offline qualification
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths:
+      - '.github/workflows/3d-full-speed-gait.yml'
+      - 'tools/asset_pipeline/animations/author_full_speed_gait.py'
+      - 'tools/asset_pipeline/animations/author_lateral_gait.py'
+      - 'tools/asset_pipeline/animations/gait_contact_profile.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualified-directional-inputs
+          run-id: 47636923143
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/qualified
+      - name: Author and independently measure sixteen run/sprint clips
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-numpy
+          out="$RUNNER_TEMP/full-speed"
+          mkdir -p "$out"
+          printf '%s\n' "$GITHUB_SHA" > "$out/revision.txt"
+          /usr/bin/python3 tools/asset_pipeline/animations/author_full_speed_gait.py "$RUNNER_TEMP/qualified/diagonal-walk/diagonal-walk-candidate.glb" "$out" | tee "$out/author.log"
+          grep -Fq 'FULL_SPEED_AUTHORING: PASS' "$out/author.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-speed-gait-study
+          path: ${{ runner.temp }}/full-speed/
+          if-no-files-found: error
+          retention-days: 30
