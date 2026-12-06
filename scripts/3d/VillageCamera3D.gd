@@ -15,11 +15,15 @@ var camera_eye_height := 0.67
 var camera_yaw := 0.0
 var camera_pitch := -0.14
 var camera_collision_shape := SphereShape3D.new()
+# Independently disabled until actual game framing and chalk rays qualify.
+var composition_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_camera_composition_v2",false))
+var composition_side := 1.0
+var composition_shoulder := .45
 
 func _init() -> void:
 	camera_collision_shape.radius = 0.22
 
-func update_view(walker: CharacterBody3D, camera: Camera3D, yaw: float, pitch: float, crouched: bool, delta: float, snap: bool = false) -> void:
+func update_view(walker: CharacterBody3D, camera: Camera3D, yaw: float, pitch: float, crouched: bool, delta: float, snap: bool = false, drawing: bool = false) -> void:
 	view_valid=false
 	if not is_instance_valid(walker) or not walker.is_inside_tree() or not is_instance_valid(camera) or not is_finite(yaw) or not is_finite(pitch) or not is_finite(delta) or delta<0.0:
 		return
@@ -45,6 +49,19 @@ func update_view(walker: CharacterBody3D, camera: Camera3D, yaw: float, pitch: f
 			return
 	var forward := Vector3(-sin(camera_yaw), 0.0, -cos(camera_yaw))
 	var offset := -forward * 4.3 * cos(camera_pitch) + Vector3.UP * (1.1 - sin(camera_pitch) * 3.1)
+	if composition_enabled:
+		# Closer shoulder composition with the entire avatar still visible.
+		# No automatic target tracking or mode-dependent camera jump: chalk
+		# continues using the exact same camera projection as exploration.
+		var right := Vector3(cos(camera_yaw),0,-sin(camera_yaw))
+		var rear := -forward*3.35*cos(camera_pitch)+Vector3.UP*(.64-sin(camera_pitch)*2.65)
+		if not drawing:
+			var here := _safe_camera_position(walker,target,target+rear+right*.45*composition_side).distance_to(target)
+			var other := _safe_camera_position(walker,target,target+rear-right*.45*composition_side).distance_to(target)
+			if other>here+.40:
+				composition_side=-composition_side
+		composition_shoulder=lerpf(composition_shoulder,.45*composition_side,blend)
+		offset=rear+right*composition_shoulder
 	# Sweep along the current viewing ray. Interpolating world positions can
 	# cut across corners when yaw changes, or swing through the avatar.
 	var desired := _safe_camera_position(walker, target, target + offset)
@@ -59,6 +76,8 @@ func update_view(walker: CharacterBody3D, camera: Camera3D, yaw: float, pitch: f
 		return
 	camera_follow_distance = candidate.distance_to(target)
 	view_valid=true
+	if composition_enabled:
+		camera.fov=70.0
 	# Hysteresis prevents rapid first/third-person flickering at corners.
 	camera_fallback = _camera_should_use_eye(camera_follow_distance, camera_fallback)
 	var avatar := walker.get_node_or_null("HumanAvatar") as Node3D

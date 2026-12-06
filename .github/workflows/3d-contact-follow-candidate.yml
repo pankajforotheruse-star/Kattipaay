@@ -227,6 +227,19 @@ jobs:
           grep -Fq 'LIVE_DIRECTIONAL_ACTION_REPORT:' contact-natural-writing.log
           grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' contact-natural-writing.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-natural-writing.log; then exit 1; fi
+      - name: Broader real writing height and camera composition comparison
+        if: always() && steps.directional_live.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          for mode in reference camera; do
+            args=(--directional-human-candidate --natural-writing-stance --writing-matrix)
+            if [[ "$mode" == camera ]]; then args+=(--camera-composition); fi
+            timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file "contact-writing-matrix-$mode.log" -- "${args[@]}"
+            grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' "contact-writing-matrix-$mode.log"
+            if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-writing-matrix-$mode.log"; then exit 1; fi
+          done
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash
         run: |

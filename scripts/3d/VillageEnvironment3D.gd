@@ -518,7 +518,7 @@ func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(ChalkMatchRules.HUMAN_ID, position, "DRAWING", ChalkMatchRules.HUMAN_ID)
 
 func _update_player_camera(delta: float, snap: bool = false) -> void:
-	camera_rig.update_view(walker, camera, yaw, pitch, crouched, delta, snap)
+	camera_rig.update_view(walker, camera, yaw, pitch, crouched, delta, snap, drawing_mode)
 
 static func _camera_should_use_eye(distance: float, was_eye: bool) -> bool:
 	return VillageCamera3D._camera_should_use_eye(distance, was_eye)

@@ -141,6 +141,24 @@ func _run() -> void:
 	await physics_frame
 	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
 	_check(live.view_valid and live.position_clear(actor,view.global_position),"Live camera restores after blockage removed")
+	var baseline_distance := live.camera_follow_distance
+	live.composition_enabled=true
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
+	_check(live.view_valid and live.position_clear(actor,view.global_position) and avatar.visible,"Composition candidate keeps safe visible avatar")
+	_check(live.camera_follow_distance<baseline_distance*.9 and view.fov==70.0,"Closer actual shoulder composition")
+	var stable := view.global_transform
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true,true)
+	_check(view.global_transform.is_equal_approx(stable),"Entering chalk mode does not shift camera")
+	var side_wall := _wall(Vector3(.52,1.3,1.0),Vector3(.20,2.6,6))
+	await physics_frame
+	await physics_frame
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true)
+	_check(live.view_valid and live.position_clear(actor,view.global_position),"Composition retracts/switches safely beside wall")
+	var side_before := live.composition_side
+	live.update_view(actor,view,0.0,-.14,false,1.0/60.0,true,true)
+	_check(live.composition_side==side_before,"Drawing never switches shoulder")
+	side_wall.queue_free()
+	await process_frame
 	world.queue_free()
 	await process_frame
 	await process_frame

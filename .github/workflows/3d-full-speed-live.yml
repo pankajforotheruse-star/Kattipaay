@@ -43,7 +43,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: full-speed-gait-study
-          run-id: 47638915104
+          run-id: 47639466352
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate
       - name: Provision immutable source and experimental gait after import
@@ -55,10 +55,10 @@ jobs:
           a=p/'reference/diagonal-walk/diagonal-walk-candidate.glb'
           b=p/'candidate/full-speed-candidate.glb'
           report=json.loads((p/'candidate/full-speed-profile.json').read_text())
-          assert (p/'candidate/revision.txt').read_text().strip()=='82902da1c2eee302aee7348059a99a4dbc8ba66f'
+          assert (p/'candidate/revision.txt').read_text().strip()=='705c7ad4239abd4be7e8739e8b626a1edc44aa0b'
           assert report['status']=='pass' and not report['failures']
           assert hashlib.sha256(a.read_bytes()).hexdigest()==report['source_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
-          assert hashlib.sha256(b.read_bytes()).hexdigest()==report['asset_sha256']=='45e4610b2d09804f7f879d6e5474c3ddd9a7c3b89c4ee739fa46797fe8d2bb22'
+          assert hashlib.sha256(b.read_bytes()).hexdigest()==report['asset_sha256']=='d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72'
           shutil.copyfile(a,'assets/3d/production/human-directional-candidate.glb')
           shutil.copyfile(b,'assets/3d/production/human-full-speed-candidate.glb')
           PY

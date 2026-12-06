@@ -5,6 +5,8 @@ var failures: Array[String] = []
 var rendered := false
 var directional := false
 var natural_stance := false
+var writing_matrix := false
+var composition := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
 var pose_samples: Array[Dictionary] = []
@@ -16,6 +18,9 @@ func _run() -> void:
 	rendered = DisplayServer.get_name() != "headless"
 	directional="--directional-human-candidate" in OS.get_cmdline_user_args()
 	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
+	writing_matrix="--writing-matrix" in OS.get_cmdline_user_args()
+	composition="--camera-composition" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_camera_composition_v2",composition)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",natural_stance)
 	grip_diagnostic=directional or "--grip-diagnostic" in OS.get_cmdline_user_args()
 	if grip_diagnostic:
@@ -32,6 +37,8 @@ func _run() -> void:
 	await _human_fixture()
 	if natural_stance:
 		await _live_human_world()
+	if writing_matrix:
+		await _live_writing_matrix()
 	await _cpu_live()
 	if directional:
 		directional_evidence["independent_writing_geometry"]=pose_samples
@@ -439,6 +446,120 @@ func _live_human_world() -> void:
 	await process_frame
 	await process_frame
 	print("LIVE_HUMAN_GESTURE: completed audit path")
+
+## Real camera, actual input samples and accepted scores across writing
+## heights, azimuths and reachable floor distances. No direct IK targets.
+func _live_writing_matrix() -> void:
+	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
+	var game := scene.instantiate()
+	root.add_child(game)
+	await process_frame
+	for i in range(180):
+		if game.navigation_ready:
+			break
+		await process_frame
+	game._start_ready_match()
+	_check(not game.waiting_for_ready and not game.readiness_panel.visible,"Writing matrix actual readiness transition")
+	game.set_process(false)
+	game.set_physics_process(false)
+	var actor: CharacterBody3D=game.walker
+	var human := actor.get_node("HumanAvatar") as CharacterRig3D
+	var model := human.production_human as DirectionalHumanCandidate3D
+	if model==null:
+		_check(false,"Writing matrix requires installed native human")
+		game.queue_free()
+		await process_frame
+		return
+	human.set_process(false)
+	var drawer: DrawController3D=game.draw_controller
+	drawer.set_process(false)
+	var floor_y := 12.0
+	_fixture_surface(game,Vector3(-20,floor_y-.2,0),Vector3(10,.4,10))
+	_fixture_surface(game,Vector3(-20,floor_y+1.0,-.72),Vector3(3,2,.14))
+	actor.position=Vector3(-20,floor_y+.86,0)
+	actor.velocity=Vector3.ZERO
+	game.mobile_move=Vector2.ZERO
+	game.cpu_draw_travelling=false
+	game.yaw=0.0
+	game.pitch=-.8
+	human.rotation.y=0.0
+	human.focus_left=0.0
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(24):
+		game._physics_process(1.0/60.0)
+		human._process(1.0/60.0)
+		await physics_frame
+	game._update_player_camera(0.0,true)
+	game._update_chalk_carry_states()
+	game._toggle_drawing()
+	_check(game.camera_rig.composition_enabled==composition and game.drawing_mode,"Actual requested camera mode")
+	var cases := [
+		["floor_left",Vector3(-.25,-.85,-.35),Vector3.RIGHT*.10,-.8],
+		["floor_right",Vector3(.20,-.85,-.35),Vector3.RIGHT*.10,-.8],
+		["floor_far",Vector3(.02,-.85,-.55),Vector3.RIGHT*.12,-.8],
+		["wall_low",Vector3(-.10,-.43,-.65),Vector3.RIGHT*.12,-.35],
+		["wall_mid",Vector3(-.12,.05,-.65),Vector3.RIGHT*.12,-.14],
+		["wall_high",Vector3(-.12,.45,-.65),Vector3.RIGHT*.12,.10],
+		["floor_return",Vector3(-.18,-.85,-.43),Vector3.RIGHT*.12,-.8]
+	]
+	var matrix: Array=[]
+	for entry in cases:
+		var name: String=entry[0]
+		var point := actor.global_position+(entry[1] as Vector3)
+		var end := point+(entry[2] as Vector3)
+		game.pitch=float(entry[3])
+		game._update_player_camera(0.0,true)
+		var a: Vector2=game.camera.unproject_position(point)
+		var b: Vector2=game.camera.unproject_position(end)
+		_check(game.camera_rig.view_valid and not game.camera_fallback and human.visible,name+": safe actual camera")
+		_check(root.get_visible_rect().has_point(a) and root.get_visible_rect().has_point(b),name+": both actual samples on screen")
+		var first := drawer._trace(a)
+		var last := drawer._trace(b)
+		_check(not first.is_empty() and not last.is_empty(),name+": accepted real camera rays")
+		if first.is_empty() or last.is_empty():
+			matrix.append({"case":name,"rejection":drawer.last_reject_reason})
+			continue
+		var previous: int=game.saved_human_lines.size()
+		var press := InputEventScreenTouch.new()
+		press.index=8
+		press.pressed=true
+		press.position=a
+		drawer._unhandled_input(press)
+		var drag := InputEventScreenDrag.new()
+		drag.index=8
+		drag.position=b
+		drag.relative=b-a
+		drawer._unhandled_input(drag)
+		for i in range(42):
+			game._physics_process(1.0/60.0)
+			human._process(1.0/60.0)
+			await physics_frame
+		_check(human.contact_active and human.contact_error<.045,name+": authoritative chalk tip contact")
+		_check(is_finite(model.grip_error) and model.grip_error<=.12,name+": imported wrist within 12cm")
+		_verify_writing_support(model,actor,name)
+		var projected_head: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("head").origin))
+		var projected_hip: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("hips").origin))
+		var projected_foot: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("leftfoot").origin))
+		_check(root.get_visible_rect().has_point(projected_head) and root.get_visible_rect().has_point(projected_hip) and root.get_visible_rect().has_point(projected_foot),name+": actual character landmarks framed")
+		matrix.append({"case":name,"tip_m":human.contact_error,"wrist_m":model.grip_error,"natural_squat":model.writing_squat_weight,"head": [projected_head.x,projected_head.y],"hip":[projected_hip.x,projected_hip.y],"foot":[projected_foot.x,projected_foot.y],"camera_distance":game.camera_follow_distance})
+		await _capture("matrix_"+name)
+		if rendered:
+			await _capture_writing_profile(game.camera,human,actor,"matrix_"+name)
+		var release := InputEventScreenTouch.new()
+		release.index=8
+		release.pressed=false
+		release.position=b
+		drawer._unhandled_input(release)
+		_check(game.saved_human_lines.size()==previous+1 and drawer.current==null,name+": exactly one completed mark")
+		human.cancel_writing()
+		for i in range(20):
+			human._process(1.0/60.0)
+			await physics_frame
+	directional_evidence["writing_matrix"]={"composition":composition,"cases":matrix}
+	game.queue_free()
+	await process_frame
+	await process_frame
 
 func _cpu_live() -> void:
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene

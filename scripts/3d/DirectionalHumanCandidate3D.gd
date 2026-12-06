@@ -5,7 +5,7 @@ extends ProductionHuman3D
 const DIRECTIONAL_ASSET := "res://assets/3d/production/human-directional-candidate.glb"
 const PACKAGED_ASSET := "res://assets/3d/production/human-directional-candidate.bin"
 const FULL_SPEED_ASSET := "res://assets/3d/production/human-full-speed-candidate.glb"
-const FULL_SPEED_SHA256 := "45e4610b2d09804f7f879d6e5474c3ddd9a7c3b89c4ee739fa46797fe8d2bb22"
+const FULL_SPEED_SHA256 := "d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72"
 var full_speed_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_full_speed",false))
 const PACKAGED_SHA256 := "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
 var packaged_asset_verified := false
