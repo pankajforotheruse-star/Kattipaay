@@ -35,9 +35,9 @@ def swing_cycle(p,speed,duration,duty,lift):
     # Actual weighted shoe contact extends past mathematical duty.
     # A shorter smooth lift ramp gives the normal run a true flight
     # interval without weakening the measured coverage gate.
-    ramp=np.clip(np.minimum(u,1.-u)/.17,0.,1.)
+    ramp=np.clip(np.minimum(u,1.-u)/(.17 if duty>=.30 else .15),0.,1.)
     run_lift=ramp*ramp*(3.-2.*ramp)
-    height=np.where(p<duty,0.,lift*(run_lift if duty>=.30 else np.sin(np.pi*u)**2))
+    height=np.where(p<duty,0.,lift*run_lift)
     return offset,height
 
 def turn_basis(right,up,forward,degrees):
