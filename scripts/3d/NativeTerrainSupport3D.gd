@@ -41,7 +41,7 @@ func _indices(points: PackedVector3Array, center: Vector3) -> Array[int]:
 			selected.append(i)
 	return selected
 
-func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: bool, reference_y: float) -> Dictionary:
+func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: bool, reference_y: float, flat_writing_probe: bool = false) -> Dictionary:
 	if not grounded or not is_instance_valid(actor) or not actor.is_inside_tree() or not is_finite(reference_y):
 		return _unsupported("airborne_or_invalid_actor")
 	if points.size()<3 or points.size()>1500:
@@ -66,7 +66,16 @@ func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: b
 	var rays := 0
 	for i in indices:
 		var p := points[i]
-		var ray := PhysicsRayQueryParameters3D.create(p+Vector3.UP*ABOVE,p-Vector3.UP*BELOW,actor.collision_mask,[actor.get_rid()])
+		# A stationary writing shoe can be tilted enough that its upper
+		# sampled vertices are more than BELOW above the verified floor.
+		# Probe down to the physical reference plane only in writing mode;
+		# do not extend the gait contact acquisition band or slope rays.
+		var start := p+Vector3.UP*ABOVE
+		var end := p-Vector3.UP*BELOW
+		if flat_writing_probe:
+			start.y=maxf(start.y,reference_y+ABOVE)
+			end.y=reference_y-.04
+		var ray := PhysicsRayQueryParameters3D.create(start,end,actor.collision_mask,[actor.get_rid()])
 		ray.collide_with_areas=false
 		ray.hit_from_inside=false
 		var hit := space.intersect_ray(ray)
@@ -80,6 +89,8 @@ func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: b
 		var at: Vector3 = hit["position"]
 		if not n.is_finite() or not at.is_finite() or n.y<cos(actor.floor_max_angle) or at.y-reference_y>MAX_RISE or at.y-reference_y< -MAX_DROP:
 			return _unsupported("steep_or_out_of_range",rays)
+		if flat_writing_probe and (n.y<.999 or absf(at.y-reference_y)>.012):
+			return _unsupported("writing_foot_not_on_reference_plane",rays)
 		hits.append(hit)
 	var origin: Vector3 = hits[0]["position"]
 	var normal: Vector3 = hits[0]["normal"]

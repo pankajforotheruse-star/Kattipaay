@@ -68,10 +68,30 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 		var support_probe := NativeTerrainSupport3D.new()
 		var soles: Array=[]
 		for points in candidate.weighted_contact.sole_world_points():
-			soles.append(support_probe.sample_foot(actor,points,actor.is_on_floor(),actor.global_position.y-.85))
+			soles.append(support_probe.sample_foot(actor,points,actor.is_on_floor(),actor.global_position.y-.85,true))
 		report["independent_sole_support"]=soles
 		pose_samples.append(report.duplicate(true))
 	print("LIVE_GRIP_GEOMETRY: ",JSON.stringify(report))
+
+func _verify_writing_support(model: DirectionalHumanCandidate3D, actor: CharacterBody3D, label: String) -> void:
+	var probe := NativeTerrainSupport3D.new()
+	var measured: Array[Dictionary]=[]
+	for points in model.weighted_contact.sole_world_points():
+		measured.append(probe.sample_foot(actor,points,actor.is_on_floor(),actor.global_position.y-.85,true))
+	_check(measured.size()==2,label+": two independent actual shoe supports")
+	if measured.size()!=2:
+		return
+	var lowest := INF
+	for side in range(2):
+		var item := measured[side]
+		_check(bool(item.get("supported",false)),label+": static flat support under shoe "+str(side))
+		if not item.get("supported",false):
+			continue
+		var clearance := float(item["clearance"])
+		_check(clearance>=-.006,label+": no shoe penetration "+str(side))
+		_check(clearance<=.10,label+": bounded secondary shoe hover "+str(side))
+		lowest=minf(lowest,clearance)
+	_check(lowest<=.025,label+": stance clearance tightened to 25mm")
 
 func _human_fixture() -> void:
 	var world := Node3D.new()
@@ -144,6 +164,7 @@ func _human_fixture() -> void:
 		_check(is_finite(model.grip_error) and model.grip_error<.12,"Directional imported wrist reaches actual wall grip")
 		directional_evidence["wall_posture"]=model.writing_pose_report.duplicate(true)
 		_check(bool(model.writing_pose_report.get("flat",false)) and float(model.writing_pose_report.get("lowest_sole_clearance_m",-INF))>=-.006,"Wall writing stance does not bury actual shoe skin")
+		_verify_writing_support(model,actor,"wall")
 	await _capture("01_human_wall_contact")
 	drawer.reset_input()
 	_check(drawer.strokes.size() == 1 and human.writing_state == "hover", "Release scores one mark and retains the writing posture")
@@ -194,6 +215,7 @@ func _human_fixture() -> void:
 		directional_evidence["floor_posture"]=model.writing_pose_report.duplicate(true)
 		var clearance := float(model.writing_pose_report.get("lowest_sole_clearance_m",INF))
 		_check(bool(model.writing_pose_report.get("flat",false)) and clearance>=-.006 and clearance<=.04,"Floor writing stance grounds actual shoe skin without penetration")
+		_verify_writing_support(model,actor,"floor")
 	await _capture("04_human_ground_contact")
 	_check(not CharacterRig3D.can_reach_contact(actor.global_position, actor.global_position + Vector3(1.5, 0, 0)), "Remote painting is rejected")
 	_check(is_instance_valid(wall), "Real wall remained present")

@@ -153,6 +153,10 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 	var peak_step := 0.0
 	var previous: Array[Quaternion]=[]
 	var profile: Array[int]=[]
+	var independent_clearances: Array[float]=[]
+	var independent_missing: Dictionary={}
+	var independent_peak := 0.0
+	var independent_peak_tick := -1
 	var hash := HashingContext.new()
 	hash.start(HashingContext.HASH_SHA256)
 	game.mobile_move=Vector2(0,-.33)
@@ -206,6 +210,22 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 					corrected_error+=absf(corrected-NativeTerrainSupport3D.TARGET_CLEARANCE)
 					raw_penetration=maxf(raw_penetration,-raw)
 					corrected_penetration=maxf(corrected_penetration,-corrected)
+		# Independent all-tick readback in both reference and candidate runs.
+		# Previously the reference reported zero because no solver ran.
+		# Rendered-only diagnostic: keep original headless timing tests isolated.
+		if rendered and supported:
+			var independent_points := sampler.sole_world_points()
+			for side in range(independent_points.size()):
+				var measured := probe.sample_foot(human,independent_points[side],supported,human.global_position.y-.85)
+				if not measured.get("supported",false):
+					var reason := str(measured.get("reason","unknown"))
+					independent_missing[reason]=int(independent_missing.get(reason,0))+1
+					continue
+				var clearance := float(measured["clearance"])
+				independent_clearances.append(clearance)
+				if -clearance>independent_peak:
+					independent_peak=-clearance
+					independent_peak_tick=tick
 		if rendered:
 			game._update_player_camera(DT)
 			if tick in [24,48,72,96,119]:
@@ -222,6 +242,11 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 	_check(peak_step<.8,name+": bounded visible pose change")
 	profile.sort()
 	reports[name]={"physical_trace":trace,"pose_sha":hash.finish().hex_encode(),"displacement":_xyz(moved),"modes":modes,"accepted":accepted,"near_contacts":contacts,"raw_error":raw_error,"corrected_error":corrected_error,"raw_max_penetration":raw_penetration,"corrected_max_penetration":corrected_penetration,"peak_pose_step_rad":peak_step,"profile_p95_us":profile[113],"profile_max_us":profile[-1]}
+	if rendered:
+		independent_clearances.sort()
+		_check(independent_clearances.size()>0,name+": independently sampled rendered shoe support")
+		var p05 := independent_clearances[int((independent_clearances.size()-1)*.05)] if not independent_clearances.is_empty() else 0.0
+		reports[name]["independent_support"]={"samples":independent_clearances.size(),"missing":independent_missing,"peak_penetration_m":independent_peak,"peak_tick":independent_peak_tick,"clearance_p05_m":p05}
 	game.mobile_move=Vector2.ZERO
 
 func _run() -> void:

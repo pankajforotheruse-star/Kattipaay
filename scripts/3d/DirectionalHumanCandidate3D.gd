@@ -22,6 +22,8 @@ const WRITE_MAX_LOWER := .22
 const WRITE_MAX_LIFT := .12
 const WRITE_MAX_WALL_BEND := .50
 const WRITE_MAX_FLOOR_BEND := .70
+const WRITE_SETTLE_RATE := 3.0
+const WRITE_RELEASE_RATE := 1.8
 var writing_height_offset := 0.0
 var writing_spine_additive := Quaternion.IDENTITY
 var writing_pose_report: Dictionary = {}
@@ -132,22 +134,48 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	var floor_y := actor.global_position.y-.85
 	var flat := supported and weighted_support.classify_ground(actor,floor_y)=="flat"
 	var goal_height := 0.0
+	# The parent has just reset the model transform and procedural legs.
+	# Evaluate this fresh stance, not the preceding rendered pose.
+	force_update_transform()
+	skeleton.force_update_all_bone_transforms()
 	var raw_sole := weighted_contact.sole_heights()
-	if writing and flat and raw_sole.is_finite():
-		# Lower only the visual hovering stance; never lower through the
-		# independently verified static floor. Do not ground on unknown or
-		# uneven supports in this first writing-specific qualification.
-		goal_height=clampf(floor_y+.004-minf(raw_sole.x,raw_sole.y),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
-	writing_height_offset=move_toward(writing_height_offset,goal_height,delta*1.8)
-	if flat and raw_sole.is_finite():
-		var lower_bound := clampf(floor_y+.004-minf(raw_sole.x,raw_sole.y),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
-		# Immediate penetration protection takes precedence over easing.
-		writing_height_offset=maxf(writing_height_offset,lower_bound) if writing else maxf(writing_height_offset,minf(0.0,lower_bound))
-	elif not supported:
+	var raw_support: Array[Dictionary]=[]
+	if writing and flat:
+		for points in weighted_contact.sole_world_points():
+			raw_support.append(weighted_support.sample_foot(actor,points,supported,floor_y,true))
+	var feet_verified := raw_support.size()==2
+	for item in raw_support:
+		feet_verified=feet_verified and bool(item.get("supported",false))
+	if writing and flat and feet_verified and raw_sole.is_finite():
+		goal_height=clampf(NativeTerrainSupport3D.TARGET_CLEARANCE-minf(float(raw_support[0]["clearance"]),float(raw_support[1]["clearance"])),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+	var previous_height := writing_height_offset
+	var budget := maxf(0.0,delta)*(WRITE_SETTLE_RATE if writing else WRITE_RELEASE_RATE)
+	writing_height_offset=move_toward(previous_height,goal_height,budget)
+	if writing and flat and feet_verified:
+		# Never ease through the measured floor; upward safety is immediate.
+		writing_height_offset=maxf(writing_height_offset,goal_height)
+	elif writing or not supported:
+		# No verified writing plane: do not carry a downward correction
+		# over an edge, onto an unknown support, or into the air.
 		writing_height_offset=0.0
+	elif flat and raw_sole.is_finite():
+		writing_height_offset=maxf(writing_height_offset,minf(0.0,clampf(floor_y+.004-minf(raw_sole.x,raw_sole.y),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)))
 	position.y+=writing_height_offset
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
+	if writing and flat and feet_verified:
+		# Re-evaluate the actual visible skin after the translation. A
+		# residual from a changing crouch pose can use only this tick's
+		# remaining settle budget, never an unbounded second root shift.
+		var actual := weighted_contact.sole_heights()
+		if actual.is_finite():
+			var remaining := maxf(0.0,budget-absf(writing_height_offset-previous_height))
+			var correction := floor_y+NativeTerrainSupport3D.TARGET_CLEARANCE-minf(actual.x,actual.y)
+			var next_height := clampf(writing_height_offset+maxf(correction,-remaining),-WRITE_MAX_LOWER,WRITE_MAX_LIFT)
+			position.y+=next_height-writing_height_offset
+			writing_height_offset=next_height
+			force_update_transform()
+			skeleton.force_update_all_bone_transforms()
 	var spine_index := int(bones["spine"])
 	var before := skeleton.get_bone_pose_rotation(spine_index)
 	var goal := Quaternion.IDENTITY
@@ -194,7 +222,11 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 		skeleton.set_bone_pose_rotation(spine_index,(before*writing_spine_additive).normalized())
 	skeleton.force_update_all_bone_transforms()
 	var sole := weighted_contact.sole_heights()
-	writing_pose_report={"flat":flat,"offset_m":writing_height_offset,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"reach_before_m":reach_before,"arm_length_m":actual_reach}
+	var final_support: Array[Dictionary]=[]
+	if writing and flat:
+		for points in weighted_contact.sole_world_points():
+			final_support.append(weighted_support.sample_foot(actor,points,supported,floor_y,true))
+	writing_pose_report={"flat":flat,"feet_verified":feet_verified,"foot_support":final_support,"offset_m":writing_height_offset,"target_offset_m":goal_height,"spine_bend_rad":writing_spine_additive.angle_to(Quaternion.IDENTITY),"lowest_sole_clearance_m":minf(sole.x,sole.y)-floor_y,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"reach_before_m":reach_before,"arm_length_m":actual_reach}
 
 func _clear_weighted_contact(mode: String) -> void:
 	weighted_support.reset_temporal()
