@@ -139,9 +139,9 @@ func find_local_bypass(actor: CharacterBody3D, route: PackedVector3Array, index:
 	# Try both sides, including a retreat angle when the actor is
 	# already touching a blocker. Deterministic bounded search.
 	for angle in [90.0,-90.0,135.0,-135.0,60.0,-60.0,180.0]:
-		var side := heading.rotated(Vector3.UP,deg_to_rad(angle))
+		var side: Vector3 = heading.rotated(Vector3.UP,deg_to_rad(float(angle)))
 		for distance in [1.25,1.85,2.5]:
-			var waypoint := origin.origin+side*distance
+			var waypoint: Vector3 = origin.origin+side*float(distance)
 			if not bool(allowed.call(waypoint)):
 				continue
 			var first := _ground_connector(actor,origin,waypoint,allowed)

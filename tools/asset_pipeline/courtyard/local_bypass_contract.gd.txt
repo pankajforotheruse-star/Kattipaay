@@ -1,0 +1,114 @@
+extends SceneTree
+## Actual physics, two mutually colliding character capsules. The planner
+## must be read-only and the selected route must be physically executable.
+const DT := 1.0/60.0
+var checks := 0
+var failures: Array[String] = []
+var fixture: Node3D
+var actor: CharacterBody3D
+var blocker: CharacterBody3D
+var nav := GroundNavigation3D.new()
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, label: String) -> void:
+	checks+=1
+	if not ok:
+		failures.append(label)
+
+func _capsule(at: Vector3) -> CharacterBody3D:
+	var body := CharacterBody3D.new()
+	body.collision_layer=2
+	body.collision_mask=3
+	body.floor_snap_length=.35
+	var shape := CapsuleShape3D.new()
+	shape.radius=.35
+	shape.height=1.7
+	var collision := CollisionShape3D.new()
+	collision.shape=shape
+	body.add_child(collision)
+	fixture.add_child(body)
+	body.position=at
+	return body
+
+func _allow(p: Vector3) -> bool:
+	return Territory3D.can_enter(2,p,"SEARCHING",2) and p.x<-.4
+
+func _deny(_p: Vector3) -> bool:
+	return false
+
+func _run() -> void:
+	fixture=Node3D.new()
+	root.add_child(fixture)
+	var floor_body := StaticBody3D.new()
+	floor_body.collision_layer=1
+	var box := BoxShape3D.new()
+	box.size=Vector3(14,.4,10)
+	var collision := CollisionShape3D.new()
+	collision.shape=box
+	floor_body.add_child(collision)
+	fixture.add_child(floor_body)
+	floor_body.position=Vector3(-10,-.2,0)
+	actor=_capsule(Vector3(-12,.86,0))
+	blocker=_capsule(Vector3(-11.25,.86,0))
+	await physics_frame
+	for i in range(12):
+		actor.velocity=Vector3(0,-.2,0)
+		blocker.velocity=Vector3(0,-.2,0)
+		actor.move_and_slide()
+		blocker.move_and_slide()
+		await physics_frame
+	nav.build(fixture.get_world_3d().direct_space_state,Territory3D.Zone.PLAYER,[actor.get_rid(),blocker.get_rid()])
+	_check(actor.is_on_floor() and blocker.is_on_floor(),"Both physical capsules supported")
+	var route := PackedVector3Array([Vector3(-11,0,0),Vector3(-10,0,0),Vector3(-9,0,0),Vector3(-8,0,0)])
+	var original := actor.global_transform
+	var blocker_origin := blocker.global_transform
+	var masks := Vector2i(actor.collision_layer,actor.collision_mask)
+	_check(actor.test_move(original,Vector3.RIGHT),"Direct route physically blocked")
+	var start_us := Time.get_ticks_usec()
+	var result := nav.find_local_bypass(actor,route,0,_allow)
+	var elapsed_us := Time.get_ticks_usec()-start_us
+	_check(not result.is_empty(),"Find collision-tested bypass around defender")
+	_check(actor.global_transform.is_equal_approx(original) and blocker.global_transform.is_equal_approx(blocker_origin),"Planner does not move either actor")
+	_check(nav.find_local_bypass(actor,route,0,_deny).is_empty(),"Reject forbidden route")
+	_check(nav.find_local_bypass(actor,route,-1,_allow).is_empty(),"Reject invalid route index")
+	var closest := actor.position.distance_to(blocker.position)
+	var progress := 0.0
+	var ticks := 0
+	if not result.is_empty():
+		var path: PackedVector3Array=result["path"]
+		_check(path.size()>=2 and path[-1]==route[-1],"Original route endpoint preserved")
+		var index := 0
+		var motor := CharacterStep3D.new()
+		for tick in range(240):
+			ticks=tick+1
+			if index>=path.size():
+				break
+			var goal := path[index]
+			var horizontal := Vector3(goal.x-actor.position.x,0,goal.z-actor.position.z)
+			if horizontal.length()<.18:
+				index+=1
+				continue
+			var supported := motor.motor_supported(actor)
+			var flat := VillageLocomotion3D.horizontal_velocity(actor.velocity,horizontal.normalized()*3.6,supported,DT)
+			actor.velocity=Vector3(flat.x,-.1 if supported else actor.velocity.y-VillageLocomotion3D.GRAVITY*DT,flat.z)
+			var move := motor.advance_contact(actor,DT,false,_allow)
+			closest=minf(closest,actor.position.distance_to(blocker.position))
+			_check(move["accepted"] and move["supported"],"Traversed connector stays supported and allowed")
+			_check(Vector2i(actor.collision_layer,actor.collision_mask)==masks and blocker.global_transform.is_equal_approx(blocker_origin),"Collision remains active; blocker stays in place")
+			await physics_frame
+		progress=actor.position.x-original.origin.x
+		_check(index==path.size() and progress>3.7,"Actual motor follows bypass to original goal")
+		_check(closest>=.69,"No capsule interpenetration")
+	print("LOCAL_BYPASS_REPORT: ",JSON.stringify({"checks":checks,"planner_us":elapsed_us,"closest_capsule_distance_m":closest,"progress_m":progress,"ticks":ticks,"failures":failures}))
+	fixture.queue_free()
+	await physics_frame
+	await physics_frame
+	if failures.is_empty():
+		print("LOCAL_BYPASS_CONTRACT: PASS")
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("LOCAL_BYPASS_CONTRACT: "+issue)
+		quit(1)
