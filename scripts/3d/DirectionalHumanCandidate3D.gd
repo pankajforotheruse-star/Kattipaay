@@ -76,6 +76,11 @@ func _load_model_scene(path: String) -> Node3D:
 		if packaged_asset_verified:
 			print("LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=",PACKAGED_SHA256)
 	else:
+		# Desktop and editor must use the same immutable bytes as Android.
+		# A correctly named but changed GLB is not a qualified candidate.
+		if FileAccess.get_sha256(path)!=PACKAGED_SHA256:
+			print("LIVE_DIRECTIONAL_IMPORT_REJECTED: digest mismatch")
+			return null
 		code=document.append_from_file(ProjectSettings.globalize_path(path),state)
 	if code!=OK:
 		print("LIVE_DIRECTIONAL_IMPORT_REJECTED code=",code)

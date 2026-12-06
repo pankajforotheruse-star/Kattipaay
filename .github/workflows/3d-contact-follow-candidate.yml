@@ -109,7 +109,7 @@ jobs:
           assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
           glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
           meta=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
-          assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
           shutil.copyfile(glb,'assets/3d/production/human-directional-candidate.glb')
           print('LIVE_DIRECTIONAL_ASSET: PASS',meta['asset_sha256'])
           PY

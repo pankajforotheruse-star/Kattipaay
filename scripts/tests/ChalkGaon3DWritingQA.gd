@@ -136,15 +136,14 @@ func _human_fixture() -> void:
 			world.queue_free()
 			await process_frame
 			return
-	if grip_diagnostic:
-		# This isolated actual raycast fixture has no world motor; obtain
-		# real native floor contact for presentation state before testing.
-		for i in range(8):
-			actor.velocity=Vector3(0,-.2,0)
-			actor.move_and_slide()
-			await physics_frame
-		actor.velocity=Vector3.ZERO
-		_check(actor.is_on_floor(),"Directional writing fixture physically supported")
+	# Every writing fixture requires actual capsule support, including
+	# the legacy control. No native floor bit or physics contact is faked.
+	for i in range(8):
+		actor.velocity=Vector3(0,-.2,0)
+		actor.move_and_slide()
+		await physics_frame
+	actor.velocity=Vector3.ZERO
+	_check(DrawController3D.actor_has_writing_support(actor),"Writing fixture physically supported")
 	_check(human.visual_root.name == "HumanBody" and human.head.get_node_or_null("Face") != null, "Human has original face and non-robot body")
 	_check(human.right_wrist.get_node_or_null("Thumb") != null and human.right_wrist.get_node_or_null("IndexFinger") != null, "Chalk has a real pinching grip")
 	_check(human.chalk_tip.get_parent() == human.right_wrist, "Tip is attached to wrist grip")
@@ -159,6 +158,13 @@ func _human_fixture() -> void:
 	_check(drawer._trace(first_screen).is_empty() and drawer.last_reject_reason=="Stop walking before drawing","Accepted displacement forbids writing despite zero commanded velocity")
 	actor.set_meta("actual_planar_velocity",Vector3.ZERO)
 	_check(not drawer._trace(first_screen).is_empty(),"Writing re-arms when both movement witnesses stop")
+	var ground_pose := actor.global_transform
+	actor.global_position+=Vector3.UP*.25
+	await physics_frame
+	_check(drawer._trace(first_screen).is_empty() and drawer.last_reject_reason=="Land before drawing","A stationary jump apex cannot write even with stale native floor state")
+	actor.global_transform=ground_pose
+	await physics_frame
+	_check(not drawer._trace(first_screen).is_empty(),"Actual floor support re-arms writing")
 	drawer._begin_stroke(first_screen)
 	drawer._append_stroke(last_screen)
 	for i in range(24):

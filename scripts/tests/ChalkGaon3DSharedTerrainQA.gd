@@ -169,6 +169,100 @@ func _directional_routes(game: Node, rig: CharacterRig3D) -> void:
 	rig.set_process(true)
 	print("LIVE_DIRECTIONAL_REPORT: ",JSON.stringify({"states":results,"authored_updates":model.authored_updates,"bones":model.skeleton.get_bone_count(),"skins":model.mesh_count}))
 
+## The existing eight-way fixture is at the authored walking speed.
+## Independently exercise the shipped 5m/s input and 8m/s sprint speeds.
+## Record actual weighted-sole world drift; no low-speed result may be
+## represented as full-speed visual quality. This is diagnostic evidence,
+## not a waiver or a new numerical acceptance threshold.
+func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	if model==null:
+		_check(false,"Full speed diagnostic requires exact human")
+		return
+	var human: CharacterBody3D=game.walker
+	var center := Vector3(-35,FLOOR_Y,0)
+	_platform(game,center-Vector3.UP*.2,Vector3(17,.4,17))
+	var headings := [Vector2(0,-1),Vector2(1,-1),Vector2.RIGHT,Vector2(1,1),Vector2(0,1),Vector2(-1,1),Vector2.LEFT,Vector2(-1,-1)]
+	var expected := ["jog","forward_right","strafe_right","backward_right","backward","backward_left","strafe_left","forward_left"]
+	var result: Array=[]
+	rig.set_process(false)
+	for sprint in [false,true]:
+		var shift := InputEventKey.new()
+		shift.keycode=KEY_SHIFT
+		shift.physical_keycode=KEY_SHIFT
+		shift.pressed=sprint
+		Input.parse_input_event(shift)
+		await process_frame
+		_check(Input.is_key_pressed(KEY_SHIFT)==sprint,"Real sprint input state")
+		for i in range(headings.size()):
+			game.mobile_move=Vector2.ZERO
+			game.mobile_jump=false
+			game.cpu_draw_travelling=false
+			human.position=center+Vector3.UP*.86
+			human.velocity=Vector3.ZERO
+			game.yaw=0.0
+			rig.rotation.y=0.0
+			rig.focus_left=0.0
+			rig.cancel_writing()
+			game._revalidate_contact_after_reposition()
+			await physics_frame
+			for settle in range(24):
+				game._physics_process(DT)
+				rig._process(DT)
+				await physics_frame
+			game.mobile_move=(headings[i] as Vector2).normalized()
+			var prior: Array[PackedVector3Array]=[]
+			var sum_speed := 0.0
+			var sum_drift := 0.0
+			var count := 0
+			var frames := 0
+			var peak_penetration := 0.0
+			var max_pose_step := 0.0
+			var prior_pose: Array[Quaternion]=[]
+			for tick in range(50):
+				game._physics_process(DT)
+				var pose_before := human.global_transform
+				rig._process(DT)
+				_check(human.global_transform.is_equal_approx(pose_before) and game.human_step_motor.motor_supported(human),"Full speed physics remains authoritative and supported")
+				var pose: Array[Quaternion]=[]
+				for bone in range(model.skeleton.get_bone_count()):
+					var q := model.skeleton.get_bone_pose_rotation(bone)
+					_check(q.is_finite() and q.is_normalized(),"Full speed bone rotation finite")
+					if prior_pose.size()>bone:
+						max_pose_step=maxf(max_pose_step,q.angle_to(prior_pose[bone]))
+					pose.append(q)
+				prior_pose=pose
+				var points := model.weighted_contact.sole_world_points()
+				if tick>=30:
+					var v: Vector3=human.get_meta("actual_planar_velocity")
+					sum_speed+=Vector2(v.x,v.z).length()
+					frames+=1
+					if points.size()==2 and prior.size()==2:
+						for side in range(2):
+							for j in range(points[side].size()):
+								var now: Vector3=points[side][j]
+								var old: Vector3=prior[side][j]
+								peak_penetration=maxf(peak_penetration,FLOOR_Y-now.y)
+								# Same vertex, both frames close to the verified
+								# flat floor. Unlike ankle drift this is skin data.
+								if absf(now.y-FLOOR_Y)<=.025 and absf(old.y-FLOOR_Y)<=.025:
+									sum_drift+=Vector2(now.x-old.x,now.z-old.z).length()/DT
+									count+=1
+				prior=points
+				await physics_frame
+			var target := 8.0 if sprint else 5.0
+			_check(frames==20 and absf(sum_speed/20.0-target)<.05,"Actual full gameplay speed reached")
+			_check(model.driver.state==expected[i],"Full speed authored direction selected")
+			result.append({"sprint":sprint,"state":model.driver.state,"mean_speed_mps":sum_speed/20.0,"playback_rate":model.driver.rate,"near_floor_vertex_pairs":count,"mean_vertex_drift_mps":sum_drift/maxi(1,count) if count>0 else -1.0,"peak_penetration_m":peak_penetration,"max_pose_step_rad":max_pose_step})
+	var release := InputEventKey.new()
+	release.keycode=KEY_SHIFT
+	release.physical_keycode=KEY_SHIFT
+	release.pressed=false
+	Input.parse_input_event(release)
+	game.mobile_move=Vector2.ZERO
+	rig.set_process(true)
+	print("LIVE_FULL_SPEED_DIAGNOSTIC: ",JSON.stringify(result))
+
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
@@ -301,6 +395,7 @@ func _run() -> void:
 	print("LIVE_TERRAIN_DESCENT_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"short":short_descent,"long":long_descent}))
 	if directional:
 		await _directional_routes(game,human_rig)
+		await _full_speed_diagnostic(game,human_rig)
 	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
 	game.queue_free()
 	await physics_frame

@@ -41,7 +41,7 @@ jobs:
           assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
           glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
           report=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
-          assert hashlib.sha256(glb.read_bytes()).hexdigest()==report['asset_sha256']
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==report['asset_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
           print('COURTYARD_REPLAY_SOURCE: PASS',report['asset_sha256'])
           PY
           cp "$prior/playable-courtyard/courtyard.glb" "$prior/playable-courtyard/courtyard-collision.json" "$p/"

@@ -222,8 +222,8 @@ func _report_rejection(reason: String) -> void:
 		draw_rejected.emit(reason)
 
 func _process(_delta: float) -> void:
-	var moving := CharacterRig3D.actor_is_moving(player)
-	if moving and (current != null or active_touch_id >= 0 or mouse_drawing):
+	var gesture_active := current != null or active_touch_id >= 0 or mouse_drawing
+	if gesture_active and (CharacterRig3D.actor_is_moving(player) or not actor_has_writing_support(player)):
 		reset_input()
 		if is_instance_valid(actor_rig):
 			actor_rig.cancel_writing()
@@ -249,6 +249,18 @@ static func reject_reason(hit: Dictionary, drawing_owner: int, eye: Vector3, rea
 		return REJECT_TOO_FAR
 	return ""
 
+## A jump apex can have near-zero vertical velocity without any support.
+## Prefer the actual committed motor packet, otherwise witness the capsule
+## directly (native floor flags can be stale after a manual reposition).
+static func actor_has_writing_support(actor: CharacterBody3D) -> bool:
+	if not is_instance_valid(actor) or not actor.is_inside_tree():
+		return false
+	for avatar_name in ["HumanAvatar","CpuAvatar"]:
+		var rig := actor.get_node_or_null(avatar_name) as CharacterRig3D
+		if is_instance_valid(rig) and rig.terrain_visual_enabled and rig.terrain_motion_valid:
+			return rig.terrain_physical_supported
+	return CharacterStep3D.has_immediate_support(actor,Vector3.FORWARD)
+
 ## Both participants must stop and be able to bring a physical chalk tip to
 ## the sample. This is deliberately separate from the broader eye ray limit.
 static func chalk_contact_reject_reason(hit: Dictionary, drawing_owner: int, actor: CharacterBody3D, reach: float, physics: PhysicsDirectSpaceState3D) -> String:
@@ -257,6 +269,8 @@ static func chalk_contact_reject_reason(hit: Dictionary, drawing_owner: int, act
 		return reason
 	if CharacterRig3D.actor_is_moving(actor):
 		return "Stop walking before drawing"
+	if not actor_has_writing_support(actor):
+		return "Land before drawing"
 	if not CharacterRig3D.can_reach_contact(actor.global_position, hit["position"]):
 		return "Walk closer — chalk must touch the surface"
 	return ""
