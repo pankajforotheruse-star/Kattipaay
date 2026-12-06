@@ -104,8 +104,8 @@ jobs:
           print('LIVE_DIRECTIONAL_ASSET: PASS',meta['asset_sha256'])
           PY
           godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
-          timeout 300s "$godot" --headless --path . --import --log-file contact-directional-import.log
-          if grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' contact-directional-import.log; then exit 1; fi
+          # Exact asset previously qualified with GLTFDocument.generate_scene;
+          # do not mutate it via a second editor import.
           timeout 120s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file contact-directional-live.log -- --terrain-visual-handoff --directional-human-candidate
           grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' contact-directional-live.log
           grep -Fq 'LIVE_DIRECTIONAL_REPORT:' contact-directional-live.log

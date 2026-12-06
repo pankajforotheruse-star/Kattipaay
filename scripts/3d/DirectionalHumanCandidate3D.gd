@@ -10,6 +10,20 @@ var authored_updates := 0
 func _asset_path() -> String:
 	return DIRECTIONAL_ASSET
 
+## Use the identical GLTFDocument generation path proven with this
+## exact asset. The conventional editor importer may rename channels,
+## alter ownership or wrap the scene differently.
+func _load_model_scene(path: String) -> Node3D:
+	if not FileAccess.file_exists(path):
+		return null
+	var document := GLTFDocument.new()
+	var state := GLTFState.new()
+	var code := document.append_from_file(ProjectSettings.globalize_path(path),state)
+	if code!=OK:
+		print("LIVE_DIRECTIONAL_IMPORT_REJECTED code=",code)
+		return null
+	return document.generate_scene(state,30) as Node3D
+
 func _clip_aliases() -> Dictionary:
 	var aliases := {}
 	for key in clips:
@@ -34,15 +48,17 @@ func install() -> bool:
 		return false
 	var forward := _anatomical_forward()
 	if forward==Vector3.ZERO:
-		return false
+		return _install_rejected("degenerate anatomical forward")
 	rotation.y-=atan2(-forward.x,-forward.z)
 	force_update_transform()
 	if _anatomical_forward().dot(Vector3.FORWARD)<.999:
-		return false
+		return _install_rejected("anatomical alignment="+str(_anatomical_forward().dot(Vector3.FORWARD)))
 	driver.phase_timing_v2=true
 	driver.walk_calibration_v3=true
-	if not driver.install_eight_way(player) or not driver.enable_snapshot_blend(skeleton):
-		return false
+	if not driver.install_eight_way(player):
+		return _install_rejected("eight-way clip inventory="+str(player.get_animation_list()))
+	if not driver.enable_snapshot_blend(skeleton):
+		return _install_rejected("snapshot binding")
 	print("LIVE_DIRECTIONAL_HUMAN: installed clips=",driver.clips.size())
 	return true
 

@@ -22,21 +22,26 @@ var leg_pose_weight := 0.0
 var fast_gait := false
 var gait_active := false
 
+func _load_model_scene(path: String) -> Node3D:
+	if not ResourceLoader.exists(path):
+		return null
+	var packed := ResourceLoader.load(path) as PackedScene
+	return packed.instantiate() as Node3D if packed!=null else null
+
+func _install_rejected(reason: String) -> bool:
+	print("SKIN_INSTALL_REJECTED path=",_asset_path()," reason=",reason)
+	return false
+
 func install() -> bool:
 	var path := _asset_path()
-	if not ResourceLoader.exists(path):
-		return false
-	var packed := ResourceLoader.load(path) as PackedScene
-	if packed == null:
-		return false
-	var imported := packed.instantiate() as Node3D
+	var imported := _load_model_scene(path)
 	if imported == null:
-		return false
+		return _install_rejected("model scene unavailable")
 	add_child(imported)
 	var skeletons := imported.find_children("*", "Skeleton3D", true, false)
 	var players := imported.find_children("*", "AnimationPlayer", true, false)
 	if skeletons.size() != 1 or players.is_empty():
-		return false
+		return _install_rejected("skeletons=%d players=%d" % [skeletons.size(),players.size()])
 	skeleton = skeletons[0] as Skeleton3D
 	player = players[0] as AnimationPlayer
 	for i in range(skeleton.get_bone_count()):
@@ -60,7 +65,7 @@ func install() -> bool:
 		if clips.has(clip_aliases[canonical]):
 			clips[canonical] = clips[clip_aliases[canonical]]
 	if not clips.has("idle") or not clips.has("walk"):
-		return false
+		return _install_rejected("idle/walk aliases missing; clips="+str(clips.keys()))
 	var bounds := AABB()
 	var have_bounds := false
 	for node in imported.find_children("*", "MeshInstance3D", true, false):
@@ -72,7 +77,7 @@ func install() -> bool:
 		bounds = bounds.merge(local_box) if have_bounds else local_box
 		have_bounds = true
 	if not have_bounds or bounds.size.y < 0.4 or mesh_count < 1:
-		return false
+		return _install_rejected("invalid visible skinned bounds="+str(bounds)+" count="+str(mesh_count))
 	var ratio := 1.74 / bounds.size.y
 	scale = Vector3.ONE * ratio
 	# Source avatar-studio asset faces +Z; gameplay rig faces -Z.
