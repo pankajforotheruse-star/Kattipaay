@@ -13,6 +13,8 @@ var frame_sample_count := 0
 var frame_over_200ms := 0
 var max_frame_ms := 0.0
 var display_label: Label
+var candidate_observed_samples := 0
+var candidate_fallback_samples := 0
 
 func _ready() -> void:
 	enabled = bool(ProjectSettings.get_setting("chalk_gaon/3d_profile_enabled", false))
@@ -43,9 +45,16 @@ func _process(delta: float) -> void:
 	var memory_bytes := float(Performance.get_monitor(Performance.MEMORY_STATIC))
 	var physics_ms := float(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)) * 1000.0
 	add_measurement(frame_ms, draw_calls, memory_bytes, physics_ms, false)
+	var status := _candidate_status()
+	if bool(status["requested"]):
+		if bool(status["qualified"]):
+			candidate_observed_samples+=1
+		else:
+			candidate_fallback_samples+=1
 	if display_label != null:
-		display_label.text = "QA  %d fps  |  %.1f ms  |  %d draws  |  %.0f MB" % [
-			roundi(fps), frame_ms, roundi(draw_calls), memory_bytes / 1048576.0]
+		var tag := "CANDIDATE" if bool(status["qualified"]) else "FALLBACK / INVALID" if bool(status["requested"]) else "BASELINE"
+		display_label.text = "QA %s  |  %d fps  |  %.1f ms  |  %d draws  |  %.0f MB" % [
+			tag, roundi(fps), frame_ms, roundi(draw_calls), memory_bytes / 1048576.0]
 
 func add_measurement(frame_ms: float, draw_calls: float, memory_bytes: float, physics_ms: float = 0.0, count_frame: bool = true) -> void:
 	if count_frame:
@@ -81,6 +90,30 @@ func _frame_percentile(percentile: float) -> float:
 			return float(i) * 0.5
 	return 200.0
 
+## Build intent is not proof of installation. Read the actual world rig
+## when available; isolated performance fixtures remain supported.
+func _candidate_status() -> Dictionary:
+	var requested := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_human_candidate",false))
+	var flags: Dictionary={}
+	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_packaged_asset"]:
+		flags[key]=bool(ProjectSettings.get_setting("chalk_gaon/"+key,false))
+	var world := get_parent()
+	var installed := false
+	var verified := false
+	var active := false
+	if is_instance_valid(world) and world.has_method("_revalidate_contact_after_reposition"):
+		var actor := world.get("walker") as CharacterBody3D
+		if is_instance_valid(actor):
+			var rig := actor.get_node_or_null("HumanAvatar") as CharacterRig3D
+			if rig!=null:
+				var model := rig.production_human as DirectionalHumanCandidate3D
+				if model!=null:
+					installed=model.installed
+					verified=model.packaged_asset_verified
+					active=model.weighted_contact_enabled and model.grounding_v2_enabled and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
+	var qualified := requested and installed and verified and active
+	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":DirectionalHumanCandidate3D.PACKAGED_SHA256 if verified else ""}
+
 func summary() -> Dictionary:
 	var frames: Array[float] = []
 	var draw_sum := 0.0
@@ -94,6 +127,11 @@ func summary() -> Dictionary:
 	return {
 		"schema": "chalk_gaon_3d_perf_v1",
 		"platform": OS.get_name(),
+		"qa_build_revision": str(ProjectSettings.get_setting("chalk_gaon/3d_qa_build_revision","")),
+		"qa_quality": str(ProjectSettings.get_setting("chalk_gaon/3d_quality_tier","balanced")),
+		"qa_candidate": _candidate_status(),
+		"candidate_observed_samples": candidate_observed_samples,
+		"candidate_fallback_samples": candidate_fallback_samples,
 		"sample_count": count,
 		"frame_p50_ms": _frame_percentile(0.50),
 		"frame_p95_ms": _frame_percentile(0.95),

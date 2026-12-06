@@ -337,8 +337,31 @@ func _cpu_live() -> void:
 		robot.cancel_writing()
 		robot.set_carrying_chalk(true)
 		await _capture("05_robot_carry")
+	# Actual rendered writing fixture may exit while the independent audio
+	# mixer retains playback; keep strict leak detection and verify release.
+	var audio_refs: Dictionary={}
+	if rendered and is_instance_valid(game.soundscape):
+		var sources: Array[Node]=game.soundscape.find_children("*","AudioStreamPlayer3D",true,false)
+		sources.append_array(game.soundscape.find_children("*","AudioStreamPlayer",true,false))
+		for source in sources:
+			if source.stream!=null:
+				audio_refs[str(source.name)+"/clip"]=weakref(source.stream)
+			if source.has_stream_playback():
+				audio_refs[str(source.name)+"/playback"]=weakref(source.get_stream_playback())
 	game.queue_free()
 	await process_frame
+	if rendered:
+		await process_frame
+		var deadline := Time.get_ticks_msec()+350
+		while Time.get_ticks_msec()<deadline:
+			await process_frame
+		var retained: Array[String]=[]
+		for key in audio_refs:
+			var reference := audio_refs[key] as WeakRef
+			if reference.get_ref()!=null:
+				retained.append(key)
+		print("WRITING_AUDIO_RELEASE retained=",retained)
+		_check(retained.is_empty(),"Rendered writing audio released")
 
 func _capture(label: String) -> void:
 	if not rendered:

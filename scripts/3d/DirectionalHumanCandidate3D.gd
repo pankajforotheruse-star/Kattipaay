@@ -3,6 +3,9 @@ extends ProductionHuman3D
 ## Separate opt-in live human. The exact qualified GLB is provisioned only
 ## by the pinned-artifact QA workflow. Never silently replace production art.
 const DIRECTIONAL_ASSET := "res://assets/3d/production/human-directional-candidate.glb"
+const PACKAGED_ASSET := "res://assets/3d/production/human-directional-candidate.bin"
+const PACKAGED_SHA256 := "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
+var packaged_asset_verified := false
 var driver := NativeLocomotion3D.new()
 var jump_consumed := false
 var authored_updates := 0
@@ -34,7 +37,7 @@ var writing_pose_report: Dictionary = {}
 var writing_leg_additives: Dictionary = {}
 
 func _asset_path() -> String:
-	return DIRECTIONAL_ASSET
+	return PACKAGED_ASSET if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)) else DIRECTIONAL_ASSET
 
 ## Use the identical GLTFDocument generation path proven with this
 ## exact asset. The conventional editor importer may rename channels,
@@ -44,7 +47,21 @@ func _load_model_scene(path: String) -> Node3D:
 		return null
 	var document := GLTFDocument.new()
 	var state := GLTFState.new()
-	var code := document.append_from_file(ProjectSettings.globalize_path(path),state)
+	var code: Error
+	if path==PACKAGED_ASSET:
+		# The QA APK contains raw bytes, not a second editor-imported GLB.
+		# FileAccess works for packed res:// paths; verify before decoding.
+		var bytes := FileAccess.get_file_as_bytes(path)
+		var hash := HashingContext.new()
+		if bytes.is_empty() or hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(bytes)!=OK or hash.finish().hex_encode()!=PACKAGED_SHA256:
+			print("LIVE_DIRECTIONAL_PACKAGED_REJECTED: digest mismatch")
+			return null
+		code=document.append_from_buffer(bytes,path.get_base_dir(),state)
+		packaged_asset_verified=code==OK
+		if packaged_asset_verified:
+			print("LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS sha256=",PACKAGED_SHA256)
+	else:
+		code=document.append_from_file(ProjectSettings.globalize_path(path),state)
 	if code!=OK:
 		print("LIVE_DIRECTIONAL_IMPORT_REJECTED code=",code)
 		return null

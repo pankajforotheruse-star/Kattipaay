@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, writing, full-match]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, writing, full-match, full-match-v2]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -72,23 +72,26 @@ jobs:
           args=()
           engine_args=()
           case "$GATE" in
-            terrain-reference|terrain-candidate)
+            terrain-reference|terrain-candidate|terrain-v2)
               script=LiveWeightedContactCandidate
               marker='LIVE_WEIGHTED_CONTACT: PASS'
               export CONTACT_WEIGHTED_OUT="$PWD/candidate-terrain.json"
               args+=(--rendered-candidate)
               engine_args+=(--verbose)
-              if [[ "$GATE" == terrain-candidate ]]; then args+=(--weighted-contact); fi
+              if [[ "$GATE" != terrain-reference ]]; then args+=(--weighted-contact); fi
+              if [[ "$GATE" == terrain-v2 ]]; then args+=(--grounding-study --grounding-v2); fi
               ;;
             writing)
               script=ChalkGaon3DWritingQA
               marker='CHALK_GAON_3D_WRITING_QA: PASS'
               args+=(--directional-human-candidate)
+              engine_args+=(--verbose)
               ;;
-            full-match)
+            full-match|full-match-v2)
               script=FullCandidateRendered
               marker='FULL_CANDIDATE_MATCH: PASS'
               args+=(--rounds=1 --difficulty=1 --rendered-acceptance)
+              if [[ "$GATE" == full-match-v2 ]]; then args+=(--grounding-v2); fi
               ;;
             *) exit 1 ;;
           esac
@@ -96,7 +99,7 @@ jobs:
           grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' candidate-rendered.log
           grep -Fq "$marker" candidate-rendered.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' candidate-rendered.log; then exit 1; fi
-          if [[ "$GATE" == full-match ]]; then
+          if [[ "$GATE" == full-match* ]]; then
             grep -Fq 'CHALK_GAON_3D_FULL_CLOCK_RENDERED: PASS' candidate-rendered.log
             grep -Fq 'CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS' candidate-rendered.log
             report="$(find "$HOME/.local/share/godot/app_userdata" -name 'chalk_gaon_3d_scripted_balance_1.json' -type f -print -quit)"
