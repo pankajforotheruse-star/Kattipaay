@@ -7,6 +7,15 @@ var driver := NativeLocomotion3D.new()
 var jump_consumed := false
 var authored_updates := 0
 var action_weight := 0.0
+# Independently disabled until the actual game-model terrain comparison
+# passes. The previously qualified authored flat path stays unchanged.
+var weighted_contact_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_weighted_contact",false))
+var weighted_contact := NativeFootContact3D.new()
+var weighted_solver := NativeFootLock3D.new()
+var weighted_support := NativeTerrainSupport3D.new()
+var weighted_chains: Array[Vector3i] = []
+var last_weighted_report: Dictionary = {}
+var weighted_last_us := 0
 
 func _asset_path() -> String:
 	return DIRECTIONAL_ASSET
@@ -60,6 +69,8 @@ func install() -> bool:
 		return _install_rejected("eight-way clip inventory="+str(player.get_animation_list()))
 	if not driver.enable_snapshot_blend(skeleton):
 		return _install_rejected("snapshot binding")
+	if weighted_contact_enabled and not _install_weighted_contact():
+		return _install_rejected("weighted skin sole or leg-chain validation")
 	print("LIVE_DIRECTIONAL_HUMAN: installed clips=",driver.clips.size())
 	return true
 
@@ -82,6 +93,56 @@ func _advance_authored_locomotion(proxy: Node3D, delta: float, real: Vector3, wr
 		current_clip=driver.state
 		authored_updates+=1
 	return ok
+
+func _install_weighted_contact() -> bool:
+	var actor := get_parent().get_parent() as CharacterBody3D
+	if actor==null:
+		return false
+	var feet: Array[int]=[int(bones.get("leftfoot",-1)),int(bones.get("rightfoot",-1)),int(bones.get("lefttoebase",-1)),int(bones.get("righttoebase",-1))]
+	weighted_chains=[Vector3i(int(bones.get("leftupleg",-1)),int(bones.get("leftleg",-1)),feet[0]),Vector3i(int(bones.get("rightupleg",-1)),int(bones.get("rightleg",-1)),feet[1])]
+	for chain in weighted_chains:
+		if mini(chain.x,mini(chain.y,chain.z))<0 or skeleton.get_bone_parent(chain.y)!=chain.x or skeleton.get_bone_parent(chain.z)!=chain.y:
+			return false
+	var meshes: Array[Node]=[]
+	for node in find_children("*","MeshInstance3D",true,false):
+		var mesh := node as MeshInstance3D
+		if mesh.is_visible_in_tree() and mesh.skin!=null:
+			meshes.append(mesh)
+	return weighted_contact.install(skeleton,meshes,feet,actor.global_position.y-.85)
+
+func _clear_weighted_contact(mode: String) -> void:
+	weighted_support.reset_temporal()
+	last_weighted_report={"mode":mode,"accepted":0,"feet":[]}
+	weighted_last_us=0
+
+func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
+	if not weighted_contact_enabled:
+		return
+	var actor := proxy.get_parent() as CharacterBody3D
+	var eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and moving and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS and driver.state!="idle"
+	if not eligible or not is_finite(delta) or delta<=0.0 or delta>.05:
+		_clear_weighted_contact("ineligible")
+		return
+	var began := Time.get_ticks_usec()
+	var floor_y := actor.global_position.y-.85
+	var classification := weighted_support.classify_ground(actor,floor_y)
+	if classification!="uneven":
+		# Do not install flat root-lift or backward locking here. Their
+		# transition contract is a separate qualification. Unknown support
+		# fails closed; no other solver operates on this native pose.
+		_clear_weighted_contact(classification)
+		weighted_last_us=Time.get_ticks_usec()-began
+		return
+	skeleton.force_update_all_bone_transforms()
+	# Restore these exact pre-correction channels before the next driver
+	# evaluation, including on interrupted snapshot blends or writing.
+	for chain in weighted_chains:
+		for bone in [chain.x,chain.y,chain.z]:
+			if not native_rotations.has(bone):
+				native_rotations[bone]=skeleton.get_bone_pose_rotation(bone)
+	last_weighted_report=weighted_support.correct_vertical_temporal(actor,skeleton,weighted_contact,weighted_solver,weighted_chains,true,floor_y,delta)
+	last_weighted_report["mode"]="uneven"
+	weighted_last_us=Time.get_ticks_usec()-began
 
 ## The pinned locomotion library does not contain the old argument/cheer
 ## clips. Preserve the existing action intention using a bounded upper-body
@@ -112,6 +173,8 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 func reset_authored_motion() -> void:
 	jump_consumed=false
 	action_weight=0.0
+	if weighted_contact_enabled:
+		_clear_weighted_contact("reset")
 	if is_instance_valid(player) and is_instance_valid(skeleton):
 		# Restore previously overridden channels before reinitializing the
 		# snapshot blend. No stale airborne or directional transition.

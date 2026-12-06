@@ -9,6 +9,10 @@ on:
       - 'scripts/3d/ProductionHuman3D.gd'
       - 'scripts/3d/DirectionalHumanCandidate3D.gd'
       - 'scripts/3d/NativeLocomotion3D.gd'
+      - 'scripts/3d/NativeFootContact3D.gd'
+      - 'scripts/3d/NativeFootLock3D.gd'
+      - 'tools/asset_pipeline/courtyard/live_weighted_contact.gd.txt'
+      - 'tools/asset_pipeline/courtyard/verify_live_weighted_contact.py'
       - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/VillageEnvironment3D.gd'
       - 'scripts/3d/GameWorld3D.gd'
@@ -46,6 +50,7 @@ jobs:
           grep -Fq '4.4.stable.official.4c311cbee' contact-version.log
           cp tools/asset_pipeline/courtyard/contact_follow_match.gd.txt scripts/tests/ContactFollowMatchCandidate.gd
           cp tools/asset_pipeline/courtyard/local_bypass_contract.gd.txt scripts/tests/ContactFollowLocalBypass.gd
+          cp tools/asset_pipeline/courtyard/live_weighted_contact.gd.txt scripts/tests/LiveWeightedContactCandidate.gd
           timeout 300s "$godot" --headless --path . --import --log-file contact-import.log
           if grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' contact-import.log; then exit 1; fi
           git rev-parse HEAD > contact-revision.txt
@@ -90,6 +95,7 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/directional-source
       - name: Pinned eight-way human in actual game controllers
+        id: directional_live
         shell: bash
         run: |
           set -euo pipefail
@@ -124,7 +130,22 @@ jobs:
           assert all(r['state']==r['expected'] for r in d['states'])
           print('LIVE_DIRECTIONAL_PHYSICAL_PARITY: PASS',json.dumps(d))
           PY
+      - name: Independent live weighted skin terrain contract
+        if: always() && steps.directional_live.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          for mode in reference candidate; do
+            args=()
+            if [[ "$mode" == candidate ]]; then args+=(--weighted-contact); fi
+            CONTACT_WEIGHTED_OUT="$PWD/contact-weighted-$mode.json" timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/LiveWeightedContactCandidate.gd --log-file "contact-weighted-$mode.log" -- "${args[@]}"
+            grep -Fq 'LIVE_WEIGHTED_CONTACT: PASS' "contact-weighted-$mode.log"
+            if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-weighted-$mode.log"; then exit 1; fi
+          done
+          python3 tools/asset_pipeline/courtyard/verify_live_weighted_contact.py .
       - name: Original human matched writing grip diagnostic
+        if: always() && steps.directional_live.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail
@@ -134,6 +155,7 @@ jobs:
           grep -Fq 'LIVE_GRIP_GEOMETRY:' contact-original-grip.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-original-grip.log; then exit 1; fi
       - name: Pinned directional human action and physical chalk contact
+        if: always() && steps.directional_live.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail

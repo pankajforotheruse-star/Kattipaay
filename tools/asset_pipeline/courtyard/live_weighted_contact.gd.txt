@@ -1,0 +1,220 @@
+extends SceneTree
+## Actual live world, pinned imported character and shared contact motor.
+## Off/on replays use identical input and collision geometry. Only the
+## visual-only uneven-terrain correction flag changes.
+const DT := 1.0/60.0
+const FLOOR_Y := 12.0
+const CENTER_X := -20.0
+var checks := 0
+var failures: Array[String] = []
+var fixture: Node3D
+var weighted := false
+var reports: Dictionary = {}
+var probe := NativeTerrainSupport3D.new()
+var sampler := NativeFootContact3D.new()
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+func _check(ok: bool, label: String) -> void:
+	checks+=1
+	if not ok and failures.size()<60:
+		failures.append(label)
+
+func _xyz(v: Vector3) -> Array:
+	return [v.x,v.y,v.z]
+
+func _box(at: Vector3,size: Vector3,tilt: float=0.0) -> void:
+	var body := StaticBody3D.new()
+	body.collision_layer=1
+	body.collision_mask=0
+	var collision := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size=size
+	collision.shape=box
+	body.add_child(collision)
+	fixture.add_child(body)
+	body.position=at
+	body.rotation.z=tilt
+
+func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> void:
+	if is_instance_valid(fixture):
+		fixture.queue_free()
+		await physics_frame
+		await physics_frame
+	fixture=Node3D.new()
+	game.add_child(fixture)
+	var x := 1.5 if reverse else -1.5
+	var ground := 0.0
+	var sign_direction := -1.0 if reverse else 1.0
+	if ramp:
+		var tilt := deg_to_rad(20.0)
+		var normal := Vector3(-sin(tilt),cos(tilt),0)
+		_box(Vector3(CENTER_X,FLOOR_Y,0)-normal*.2,Vector3(9,.4,4),tilt)
+		ground=x*tan(tilt)
+	else:
+		_box(Vector3(CENTER_X,FLOOR_Y-.2,0),Vector3(9,.4,4))
+		if not flat:
+			_box(Vector3(CENTER_X+2.155,FLOOR_Y+.09,0),Vector3(3.69,.18,4))
+			x=1.2 if reverse else -.7
+			ground=.18 if reverse else 0.0
+	var human: CharacterBody3D=game.walker
+	var rig := human.get_node("HumanAvatar") as CharacterRig3D
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	if model==null:
+		_check(false,"Live weighted route requires exact directional asset")
+		return
+	human.position=Vector3(CENTER_X+x,FLOOR_Y+ground+.86,0)
+	human.velocity=Vector3.ZERO
+	game.mobile_move=Vector2.ZERO
+	game.mobile_jump=false
+	game.cpu_draw_travelling=false
+	game.yaw=-PI/2.0 if not reverse else PI/2.0
+	rig.rotation.y=game.yaw
+	rig.focus_left=0.0
+	rig.set_carrying_chalk(false)
+	rig.set_pose("idle",0.0)
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(24):
+		game._physics_process(DT)
+		rig._process(DT)
+		await physics_frame
+	_check(game.human_step_motor.motor_supported(human),name+": grounded start")
+	var origin := human.position
+	var trace: Array=[]
+	var modes: Dictionary={}
+	var accepted := 0
+	var contacts := 0
+	var raw_error := 0.0
+	var corrected_error := 0.0
+	var raw_penetration := 0.0
+	var corrected_penetration := 0.0
+	var peak_step := 0.0
+	var previous: Array[Quaternion]=[]
+	var profile: Array[int]=[]
+	var hash := HashingContext.new()
+	hash.start(HashingContext.HASH_SHA256)
+	game.mobile_move=Vector2(0,-.33)
+	for tick in range(120):
+		game._physics_process(DT)
+		var result: Dictionary=game.human_contact_result
+		var physical := human.global_transform
+		rig._process(DT)
+		_check(human.global_transform.is_equal_approx(physical),name+": pose cannot move capsule")
+		var pose: Array=[]
+		var current: Array[Quaternion]=[]
+		for bone in range(model.skeleton.get_bone_count()):
+			var q := model.skeleton.get_bone_pose_rotation(bone)
+			_check(q.is_finite() and q.is_normalized(),name+": finite normalized bone")
+			current.append(q)
+			pose.append([model.skeleton.get_bone_pose_position(bone),q,model.skeleton.get_bone_pose_scale(bone)])
+			if previous.size()==model.skeleton.get_bone_count():
+				peak_step=maxf(peak_step,previous[bone].angle_to(q))
+		previous=current
+		hash.update(var_to_bytes([model.position,pose,model.driver.state]))
+		var report: Dictionary=model.last_weighted_report
+		var mode := str(report.get("mode","off"))
+		modes[mode]=int(modes.get(mode,0))+1
+		var supported: bool=result["supported"]
+		var count := int(report.get("accepted",0))
+		accepted+=count
+		profile.append(model.weighted_last_us)
+		if weighted and not supported:
+			_check(count==0 and mode!="uneven",name+": unsupported body never gets weighted planting")
+		if weighted and flat:
+			_check(count==0 and mode!="uneven",name+": flat route remains exact authored path")
+		if weighted and mode=="uneven":
+			_check(supported and report.get("feet",[]).size()==2,name+": verified support and two foot reports")
+			var points := sampler.sole_world_points()
+			_check(points.size()==2,name+": independent weighted sole evaluator")
+			if points.size()==2:
+				for side in range(2):
+					var item: Dictionary=report["feet"][side]
+					if not item.get("supported",false) or not item.get("near_contact",false):
+						continue
+					var measured := probe.sample_foot(human,points[side],supported,human.global_position.y-.85)
+					_check(measured.get("supported",false),name+": corrected sole remains on coherent support")
+					if not measured.get("supported",false):
+						continue
+					var raw: float=item["clearance"]
+					var corrected: float=measured["clearance"]
+					_check(absf(corrected-float(item.get("corrected_clearance",raw)))<.0001,name+": independently evaluated actual skin matches correction report")
+					_check(corrected>=minf(0.0,raw)-.0011,name+": no new penetration beyond solver tolerance")
+					contacts+=1
+					raw_error+=absf(raw-NativeTerrainSupport3D.TARGET_CLEARANCE)
+					corrected_error+=absf(corrected-NativeTerrainSupport3D.TARGET_CLEARANCE)
+					raw_penetration=maxf(raw_penetration,-raw)
+					corrected_penetration=maxf(corrected_penetration,-corrected)
+		trace.append({"position":_xyz(human.position),"velocity":_xyz(human.velocity),"supported":supported,"native_floor":result["native_floor"],"accepted":result["accepted"],"stepped":result["stepped"],"animation_grounded":rig.terrain_animation_grounded,"state":model.driver.state})
+		await physics_frame
+	var moved := human.position-origin
+	_check(moved.x*sign_direction>2.0,name+": actual input traverses route")
+	_check(game.human_step_motor.motor_supported(human),name+": finishes grounded")
+	if ramp:
+		_check(moved.y*sign_direction>.5,name+": actual slope height change")
+	elif not flat:
+		_check(absf(moved.y-sign_direction*.18)<.035,name+": actual curb height change")
+	_check(peak_step<.8,name+": bounded visible pose change")
+	profile.sort()
+	reports[name]={"physical_trace":trace,"pose_sha":hash.finish().hex_encode(),"displacement":_xyz(moved),"modes":modes,"accepted":accepted,"near_contacts":contacts,"raw_error":raw_error,"corrected_error":corrected_error,"raw_max_penetration":raw_penetration,"corrected_max_penetration":corrected_penetration,"peak_pose_step_rad":peak_step,"profile_p95_us":profile[113],"profile_max_us":profile[-1]}
+	game.mobile_move=Vector2.ZERO
+
+func _run() -> void:
+	weighted="--weighted-contact" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
+	ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",true)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",true)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_weighted_contact",weighted)
+	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
+	var game = scene.instantiate()
+	root.add_child(game)
+	await physics_frame
+	await process_frame
+	game.set_process(false)
+	game.set_physics_process(false)
+	game.waiting_for_ready=false
+	game.match_paused=false
+	game.practice_active=false
+	game.phase_banner_seconds=0.0
+	game.phase="DRAWING"
+	game.drawing_mode=false
+	var rig := game.walker.get_node("HumanAvatar") as CharacterRig3D
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	if model==null or model.weighted_contact_enabled!=weighted:
+		push_error("LIVE_WEIGHTED_CONTACT: incorrect actual model/mode")
+		quit(1)
+		return
+	rig.set_process(false)
+	var feet: Array[int]=[int(model.bones.get("leftfoot",-1)),int(model.bones.get("rightfoot",-1)),int(model.bones.get("lefttoebase",-1)),int(model.bones.get("righttoebase",-1))]
+	var meshes: Array[Node]=[]
+	for node in model.find_children("*","MeshInstance3D",true,false):
+		var mesh := node as MeshInstance3D
+		if mesh.is_visible_in_tree() and mesh.skin!=null:
+			meshes.append(mesh)
+	_check(sampler.install(model.skeleton,meshes,feet,game.walker.global_position.y-.85),"Independent weighted skin installation")
+	await _route(game,"flat",false,false,true)
+	await _route(game,"uphill",true,false,false)
+	await _route(game,"downhill",true,true,false)
+	await _route(game,"step_up",false,false,false)
+	await _route(game,"step_down",false,true,false)
+	var out := FileAccess.open(OS.get_environment("CONTACT_WEIGHTED_OUT"),FileAccess.WRITE)
+	_check(out!=null,"Write qualification evidence")
+	if out!=null:
+		out.store_string(JSON.stringify({"weighted":weighted,"checks":checks,"routes":reports,"failures":failures}))
+		out.close()
+	for name in reports:
+		var summary: Dictionary=reports[name].duplicate()
+		summary.erase("physical_trace")
+		print("LIVE_WEIGHTED_ROUTE: ",name," ",JSON.stringify(summary))
+	game.queue_free()
+	await physics_frame
+	await process_frame
+	await process_frame
+	if failures.is_empty():
+		print("LIVE_WEIGHTED_CONTACT: PASS checks=",checks)
+		quit(0)
+	else:
+		for issue in failures:
+			push_error("LIVE_WEIGHTED_CONTACT: "+issue)
+		quit(1)
