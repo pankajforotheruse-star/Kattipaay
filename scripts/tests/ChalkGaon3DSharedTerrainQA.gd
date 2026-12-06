@@ -29,6 +29,8 @@ func _platform(parent: Node3D, center: Vector3, size: Vector3) -> void:
 
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
+	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",visual_handoff)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	if packed==null:
 		push_error("Shared terrain scene missing")
@@ -53,6 +55,9 @@ func _run() -> void:
 	_platform(game,Vector3(1,FLOOR_Y+.14,0),Vector3(2,.28,4))
 	var human: CharacterBody3D = game.walker
 	var cpu: CharacterBody3D = game.cpu_body
+	var human_rig := human.get_node("HumanAvatar") as CharacterRig3D
+	var cpu_rig := cpu.get_node("CpuAvatar") as CharacterRig3D
+	_check(human_rig.terrain_visual_enabled==visual_handoff and cpu_rig.terrain_visual_enabled==visual_handoff,"Visual handoff opt-in applies to both live rigs")
 	human.position=Vector3(-3,FLOOR_Y+.86,0)
 	cpu.position=Vector3(3,FLOOR_Y+.86,0)
 	human.velocity=Vector3.ZERO
@@ -91,6 +96,10 @@ func _run() -> void:
 		_check(rh["displacement"].is_equal_approx(human.position-before_h) and rc["displacement"].is_equal_approx(cpu.position-before_c),"Both committed displacements match real bodies")
 		_check(Territory3D.can_enter(1,human.position,"DRAWING",1) and Territory3D.can_enter(2,cpu.position,"DRAWING",1),"Actual match territory remains authoritative")
 		_check(rh["supported"] and rc["supported"],"Both actors continuously supported")
+		if visual_handoff:
+			_check(human_rig.terrain_motion_valid and cpu_rig.terrain_motion_valid,"Both actual rigs receive committed motion")
+			_check(human_rig.terrain_physical_supported==rh["supported"] and cpu_rig.terrain_physical_supported==rc["supported"],"Physical support handoff matches transaction")
+			_check(human_rig.terrain_animation_grounded and cpu_rig.terrain_animation_grounded,"Supported curb ascent stays in grounded animation")
 		if rh["stepped"]:
 			human_steps+=1
 			_check(CharacterStep3D.has_immediate_support(human,Vector3.RIGHT),"Live human step independently supported")
@@ -128,10 +137,17 @@ func _run() -> void:
 		var rh: Dictionary = game.human_contact_result
 		_check(not rh["stepped"],"Real explicit jump cannot be a step")
 		air_ticks+=int(not rh["supported"])
+		if visual_handoff:
+			_check(human_rig.terrain_physical_supported==rh["supported"],"Explicit jump keeps physical support authoritative")
+			_check(human_rig.terrain_animation_grounded==rh["supported"],"Explicit jump never uses short-drop gait override")
 		jump_peak=maxf(jump_peak,human.position.y)
 		await physics_frame
 	_check(air_ticks>0 and jump_peak-jump_origin>.30 and game.human_step_motor.motor_supported(human),"Real human jump ascends and lands normally")
-	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
+	if visual_handoff:
+		_check(human_rig.terrain_motion_sequence>65 and cpu_rig.terrain_motion_sequence>65,"Both rigs receive fixed-tick sequence")
+		game._revalidate_contact_after_reposition()
+		_check(not human_rig.terrain_motion_valid and not cpu_rig.terrain_motion_valid and not human_rig.terrain_jump_episode and not cpu_rig.terrain_jump_episode,"Reposition invalidates presentation state")
+	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
 	game.queue_free()
 	await physics_frame
 	await process_frame

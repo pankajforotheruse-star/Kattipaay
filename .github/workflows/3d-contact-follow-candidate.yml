@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/3d-contact-follow-candidate.yml'
       - 'scripts/3d/CharacterStep3D.gd'
+      - 'scripts/3d/CharacterRig3D.gd'
+      - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/VillageEnvironment3D.gd'
       - 'scripts/3d/GameWorld3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
@@ -50,6 +52,24 @@ jobs:
           timeout 100s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file contact-live.log
           grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' contact-live.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-live.log; then exit 1; fi
+      - name: Live dual-rig visual handoff with physical parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 100s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file contact-visual-handoff.log -- --terrain-visual-handoff
+          grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' contact-visual-handoff.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-visual-handoff.log; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          def report(path):
+              return json.loads(next(l.split('SHARED_TERRAIN_REPORT: ',1)[1] for l in open(path) if 'SHARED_TERRAIN_REPORT: {' in l))
+          old,new=report('contact-live.log'),report('contact-visual-handoff.log')
+          assert old['visual_handoff'] is False and new['visual_handoff'] is True
+          for key in ('human_steps','cpu_steps','human_denied','cpu_denied','human_drop_m','cpu_drop_m','jump_air_ticks','jump_height_m'):
+              assert old[key]==new[key],(key,old[key],new[key])
+          print('CONTACT_VISUAL_HANDOFF_PARITY: PASS',json.dumps(new))
+          PY
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash
         run: |

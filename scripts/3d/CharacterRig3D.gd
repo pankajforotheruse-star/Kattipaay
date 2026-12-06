@@ -50,6 +50,16 @@ var production_robot: ProductionRobot3D
 var was_airborne := false
 var landing_blend := 0.0
 var air_pose_weight := 0.0
+# Presentation-only fixed-tick handoff. Separate flag until the live
+# animation path is qualified. Never feeds movement or chalk authority.
+var terrain_visual_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_terrain_visual_handoff",false))
+var terrain_visual_support := NativeTerrainSupport3D.new()
+var terrain_motion_valid := false
+var terrain_physical_supported := false
+var terrain_animation_grounded := false
+var terrain_recent_step_ticks := 0
+var terrain_jump_episode := false
+var terrain_motion_sequence := 0
 var right_shoulder_home := Vector3(0.26, 0.32, 0)
 @export var opponent := false
 
@@ -274,6 +284,49 @@ static func travel_facing(actual_velocity: Vector3, stationary_facing: Vector3) 
 		return planar
 	return Vector3(stationary_facing.x, 0, stationary_facing.z) if stationary_facing.is_finite() else Vector3.ZERO
 
+## Publish only the final committed physics result, once per fixed tick.
+## Real foot IK uses actual support; a short-drop override is gait-only.
+func accept_terrain_motion(result: Dictionary, velocity: Vector3, jumped: bool, delta: float) -> void:
+	if not terrain_visual_enabled:
+		return
+	var actor := get_parent() as CharacterBody3D
+	if actor==null or result.is_empty() or not velocity.is_finite() or not is_finite(delta) or delta<=0.0:
+		reset_terrain_motion()
+		return
+	terrain_motion_valid=true
+	terrain_motion_sequence+=1
+	terrain_physical_supported=bool(result.get("supported",false))
+	if jumped:
+		terrain_jump_episode=true
+	elif terrain_physical_supported:
+		terrain_jump_episode=false
+	terrain_recent_step_ticks=3 if bool(result.get("stepped",false)) else maxi(0,terrain_recent_step_ticks-1)
+	var reference_y := actor.global_position.y-.85
+	# Both production capsules use the same bottom height even when the
+	# human crouches (the shorter capsule is shifted downward).
+	var speed := Vector2(velocity.x,velocity.z).length()
+	var gait := "idle"
+	if bool(actor.get_meta("crouched",false)):
+		gait="crouch"
+	elif speed>=MOVING_SPEED:
+		gait="walk" if speed<3.0 else "jog"
+	var rejected := not bool(result.get("accepted",false))
+	terrain_animation_grounded=terrain_visual_support.visual_grounded_for_short_drop(actor,reference_y,terrain_physical_supported,terrain_jump_episode or rejected,terrain_recent_step_ticks>0,velocity,actor.velocity.y,gait,delta)
+
+func reset_terrain_motion() -> void:
+	if not terrain_visual_enabled:
+		return
+	terrain_visual_support.reset_short_drop()
+	terrain_motion_valid=false
+	terrain_physical_supported=false
+	terrain_animation_grounded=false
+	terrain_recent_step_ticks=0
+	terrain_jump_episode=false
+	was_airborne=false
+	air_pose_weight=0.0
+	landing_blend=0.0
+	ground_foot_targets=[Vector3.INF,Vector3.INF]
+
 func _process(delta: float) -> void:
 	var actor := get_parent() as CharacterBody3D
 	if actor == null:
@@ -308,8 +361,11 @@ func _process(delta: float) -> void:
 	animation_blend = lerpf(animation_blend, pace, 1.0 - exp(-8.0 * delta))
 	var cycle_length := lerpf(1.5, 3.0, clampf(gait_speed / 5.0, 0.0, 1.0))
 	stride += gait_speed * delta * TAU / (cycle_length * 3.1)
-	var airborne := not actor.is_on_floor() and (was_airborne or absf(actor.velocity.y) > 0.8)
-	if was_airborne and actor.is_on_floor():
+	var visual_grounded := terrain_animation_grounded if terrain_visual_enabled and terrain_motion_valid else actor.is_on_floor()
+	var airborne := not visual_grounded and (was_airborne or absf(actor.velocity.y) > 0.8)
+	if terrain_visual_enabled and terrain_motion_valid and terrain_jump_episode and not terrain_physical_supported:
+		airborne=true
+	if was_airborne and visual_grounded:
 		landing_blend = 1.0
 	was_airborne = airborne
 	air_pose_weight = move_toward(air_pose_weight, 1.0 if airborne else 0.0, delta * (9.0 if airborne else 7.0))
@@ -472,7 +528,8 @@ func _material(color: Color, metallic: float = 0.0) -> StandardMaterial3D:
 ## two-link leg solve, never moving the physics actor or drawing hand.
 func _update_grounded_feet(actor: CharacterBody3D, walking: bool, delta: float) -> void:
 	grounded_foot_count = 0
-	if not walking or not actor.is_on_floor():
+	var supported := terrain_physical_supported if terrain_visual_enabled and terrain_motion_valid else actor.is_on_floor()
+	if not walking or not supported:
 		ground_foot_targets = [Vector3.INF, Vector3.INF]
 		return
 	var physics := get_world_3d().direct_space_state

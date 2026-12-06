@@ -289,6 +289,10 @@ func _clear_accepted_motion() -> void:
 	for body in [walker, cpu_body]:
 		if is_instance_valid(body):
 			body.set_meta("actual_planar_velocity", Vector3.ZERO)
+			if contact_follow_enabled:
+				var avatar := body.get_node_or_null("HumanAvatar" if body==walker else "CpuAvatar") as CharacterRig3D
+				if is_instance_valid(avatar) and avatar.terrain_motion_valid:
+					avatar.reset_terrain_motion()
 
 func _physics_process(delta: float) -> void:
 	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0:
@@ -359,6 +363,10 @@ func _physics_process(delta: float) -> void:
 	var accepted_motion := (cpu_body.global_position - old_bot_position) / maxf(delta, 0.000001)
 	var actual_planar := Vector3(accepted_motion.x, 0, accepted_motion.z)
 	cpu_body.set_meta("actual_planar_velocity", actual_planar)
+	if contact_follow_enabled:
+		var avatar := cpu_body.get_node_or_null("CpuAvatar") as CharacterRig3D
+		if is_instance_valid(avatar):
+			avatar.accept_terrain_motion(cpu_contact_result,accepted_motion,false,delta)
 	if actual_planar.length_squared() > 0.08:
 		cpu_view_yaw = lerp_angle(cpu_view_yaw, atan2(-actual_planar.x, -actual_planar.z), 1.0 - exp(-10.0 * delta))
 	elif phase == "SEARCHING" and searcher == CPU_ID and argument_delay <= 0.0:
@@ -2155,6 +2163,11 @@ func _revalidate_contact_after_reposition() -> void:
 		cpu_step_motor.revalidate_contact(cpu_body)
 		human_contact_result.clear()
 		cpu_contact_result.clear()
+		for body in [walker,cpu_body]:
+			if is_instance_valid(body):
+				var avatar := body.get_node_or_null("HumanAvatar" if body==walker else "CpuAvatar") as CharacterRig3D
+				if is_instance_valid(avatar):
+					avatar.reset_terrain_motion()
 
 func _player_position_allowed(position: Vector3) -> bool:
 	return Territory3D.can_enter(HUMAN_ID, position, phase, searcher)

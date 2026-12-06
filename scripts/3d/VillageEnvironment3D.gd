@@ -437,6 +437,10 @@ func _physics_process(delta: float) -> void:
 	# Presentation must never animate a rejected or obstructed movement command.
 	var accepted_motion := (walker.global_position - before_move) / maxf(delta, 0.000001)
 	walker.set_meta("actual_planar_velocity", Vector3(accepted_motion.x, 0, accepted_motion.z))
+	if contact_follow_enabled:
+		var avatar := walker.get_node_or_null("HumanAvatar") as CharacterRig3D
+		if is_instance_valid(avatar):
+			avatar.accept_terrain_motion(human_contact_result,accepted_motion,jump_now,delta)
 	if soundscape != null:
 		soundscape.movement_step(walker, before_move, walker_grounded, delta)
 	walker.set_meta("view_yaw", yaw)
