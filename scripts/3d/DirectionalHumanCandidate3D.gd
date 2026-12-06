@@ -13,6 +13,9 @@ var driver := NativeLocomotion3D.new()
 var jump_consumed := false
 var authored_updates := 0
 var action_weight := 0.0
+# Separate, default-off visual study for the imported jump arm spread.
+var jump_arm_study := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_jump_arm_study",false))
+var jump_arm_weight := 0.0
 # Independently disabled until the actual game-model terrain comparison
 # passes. The previously qualified authored flat path stays unchanged.
 var weighted_contact_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_weighted_contact",false))
@@ -708,7 +711,48 @@ func _apply_grounding_lift(actor: CharacterBody3D, floor_y: float, delta: float,
 ## clips. Preserve the existing action intention using a bounded upper-body
 ## overlay, not a second animation player or a change to the physical rig.
 ## Exact chalk contact and inspection/strike/coin solvers take precedence.
+## Restrict excessive sideways extension of a free arm during the
+## authored jump, retaining its original sagittal motion and segment
+## lengths. This does not change legs, body movement or chalk authority.
+## The source pose is freshly evaluated each tick; _align restores its
+## original channels through native_rotations on the next evaluation.
+func _limit_jump_arm_segment(proxy: Node3D,key: String,child: String,cap: float) -> void:
+	var direction := skeleton.global_basis*(_bone(child).origin-_bone(key).origin)
+	if not direction.is_finite() or direction.length_squared()<.000001:
+		return
+	direction=direction.normalized()
+	var lateral := proxy.global_basis.x.normalized()
+	var projection := direction.dot(lateral)
+	if absf(projection)<=cap:
+		return
+	var sagittal := direction-lateral*projection
+	if sagittal.length_squared()<.0001:
+		sagittal=(-proxy.global_basis.y.normalized()-proxy.global_basis.z.normalized()*.45)
+	sagittal=sagittal.normalized()
+	var target := (sagittal*sqrt(1.0-cap*cap)+lateral*signf(projection)*cap).normalized()
+	_align(key,child,target,jump_arm_weight)
+	skeleton.force_update_all_bone_transforms()
+
+func _apply_jump_arm_study(proxy: Node3D,delta: float,writing: bool) -> void:
+	if not full_speed_enabled or not jump_arm_study:
+		return
+	# Physical writing/strike/coin and other expressive poses take priority.
+	if writing or str(proxy.get("pose"))!="idle" or not is_finite(delta) or delta<=0.0 or delta>.1:
+		jump_arm_weight=0.0
+		return
+	var in_jump := driver.state in ["takeoff","air","land"]
+	jump_arm_weight=move_toward(jump_arm_weight,1.0 if in_jump else 0.0,6.0*delta)
+	if jump_arm_weight<=.00001:
+		return
+	_limit_jump_arm_segment(proxy,"leftarm","leftforearm",.42)
+	_limit_jump_arm_segment(proxy,"leftforearm","lefthand",.50)
+	# The existing exact carry solver remains authoritative on the right.
+	if not bool(proxy.get("carrying_chalk")):
+		_limit_jump_arm_segment(proxy,"rightarm","rightforearm",.42)
+		_limit_jump_arm_segment(proxy,"rightforearm","righthand",.50)
+
 func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
+	_apply_jump_arm_study(proxy,delta,writing)
 	var action := str(proxy.get("pose"))
 	if writing or action in ["inspect","strike","coin"]:
 		action_weight=0.0
@@ -780,6 +824,7 @@ func reset_authored_motion() -> void:
 	full_speed_previous_total_lift=0.0
 	jump_consumed=false
 	action_weight=0.0
+	jump_arm_weight=0.0
 	writing_height_offset=0.0
 	writing_spine_additive=Quaternion.IDENTITY
 	writing_pose_report.clear()

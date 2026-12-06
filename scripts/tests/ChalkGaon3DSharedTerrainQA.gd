@@ -12,6 +12,7 @@ var speed_rendered := false
 var speed_motion_review := false
 var short_fast_blend := false
 var slope_leg_priority := false
+var jump_arm_study := false
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -194,7 +195,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 	if model==null:
 		_check(false,"Full speed diagnostic requires exact human")
 		return
-	_check(model.full_speed_enabled==speed_candidate and model.driver.fast_transition_study==short_fast_blend and model.slope_leg_priority_study==slope_leg_priority,"Exact full-speed refinement profile, no fallback")
+	_check(model.full_speed_enabled==speed_candidate and model.driver.fast_transition_study==short_fast_blend and model.slope_leg_priority_study==slope_leg_priority and model.jump_arm_study==jump_arm_study,"Exact full-speed refinement profile, no fallback")
 	var human: CharacterBody3D=game.walker
 	var center := Vector3(-35,FLOOR_Y,0)
 	_platform(game,center-Vector3.UP*.2,Vector3(24 if speed_study else 17,.4,24 if speed_study else 17))
@@ -356,7 +357,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 			var file := FileAccess.open(out,FileAccess.WRITE)
 			_check(file!=null,"Full speed evidence file")
 			if file!=null:
-				file.store_string(JSON.stringify({"candidate":speed_candidate,"short_fast_blend":short_fast_blend,"slope_leg_priority":slope_leg_priority,"routes":result,"transitions":transitions,"terrain":terrain}))
+				file.store_string(JSON.stringify({"candidate":speed_candidate,"short_fast_blend":short_fast_blend,"slope_leg_priority":slope_leg_priority,"jump_arm_study":jump_arm_study,"routes":result,"transitions":transitions,"terrain":terrain}))
 				file.close()
 
 func _set_shift(pressed: bool) -> void:
@@ -385,6 +386,23 @@ func _speed_pose_witness(model: DirectionalHumanCandidate3D,actor: CharacterBody
 	if not supported:
 		_check(lift==0.0,"No standing or residual lift in air")
 	return {"supported":supported,"clearances":clearances,"audit_clearances":audit_clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift,"clip":model.driver.state,"clip_phase":fposmod(model.player.current_animation_position/maxf(.001,model.player.current_animation_length),1.0),"blend_elapsed_s":model.driver.snapshot_elapsed,"blend_duration_s":model.driver.snapshot_duration,"blend_active":not model.driver.snapshot_source.is_empty()}
+
+## Final evaluated shoulder/elbow/wrist geometry, independent of the
+## candidate's requested arm direction. Normalize by actual arm lengths.
+func _jump_arm_witness(model: DirectionalHumanCandidate3D,rig: CharacterRig3D) -> Dictionary:
+	model.skeleton.force_update_all_bone_transforms()
+	var lateral := rig.global_basis.x.normalized()
+	var arms: Array[Dictionary]=[]
+	for side in ["left","right"]:
+		var shoulder := model.skeleton.to_global(model._bone(side+"arm").origin)
+		var elbow := model.skeleton.to_global(model._bone(side+"forearm").origin)
+		var wrist := model.skeleton.to_global(model._bone(side+"hand").origin)
+		var upper := elbow-shoulder
+		var lower := wrist-elbow
+		var length := upper.length()+lower.length()
+		_check(shoulder.is_finite() and elbow.is_finite() and wrist.is_finite() and upper.length()>.05 and lower.length()>.05,"Actual jump arm finite segments")
+		arms.append({"side":side,"upper_m":upper.length(),"lower_m":lower.length(),"lateral_reach":absf((wrist-shoulder).dot(lateral))/maxf(.001,length),"upper_lateral":absf(upper.normalized().dot(lateral)),"lower_lateral":absf(lower.normalized().dot(lateral))})
+	return {"arms":arms,"carrying":bool(rig.get("carrying_chalk")),"weight":model.jump_arm_weight}
 
 func _speed_capture(game: Node,rig: CharacterRig3D,label: String,save_sample: bool=true,save_motion: bool=false) -> void:
 	game._update_player_camera(DT,true)
@@ -477,6 +495,8 @@ func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
 			states[model.driver.state]=int(states.get(model.driver.state,0))+1
 			all_states[model.driver.state]=int(all_states.get(model.driver.state,0))+1
 			var witness := _speed_pose_witness(model,actor,physical_supported)
+			if label=="jump":
+				witness["jump_arms"]=_jump_arm_witness(model,rig)
 			witnesses.append(witness)
 			for clearance in witness["clearances"]:
 				if clearance!=null:
@@ -635,6 +655,8 @@ func _run() -> void:
 	speed_motion_review=speed_rendered and "--full-speed-motion-review" in OS.get_cmdline_user_args()
 	short_fast_blend=speed_candidate and "--short-fast-blend-study" in OS.get_cmdline_user_args()
 	slope_leg_priority=speed_candidate and "--slope-leg-priority-study" in OS.get_cmdline_user_args()
+	jump_arm_study=speed_candidate and "--jump-arm-study" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_jump_arm_study",jump_arm_study)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_fast_transition_study",short_fast_blend)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",slope_leg_priority)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",speed_candidate)
