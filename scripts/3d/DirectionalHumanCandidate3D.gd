@@ -33,6 +33,7 @@ const GROUNDING_MAX_LIFT := .10
 # and its 10cm root budget unchanged for the reference profile.
 const FULL_SPEED_MAX_TOTAL_LIFT := .20
 var full_speed_residual_lift := 0.0
+var full_speed_previous_total_lift := 0.0
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
 var weighted_support := NativeTerrainSupport3D.new()
@@ -493,7 +494,9 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 ## This is an experimental safety layer, not a final natural gait claim.
 func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: bool) -> void:
 	var previous := full_speed_residual_lift
+	var previous_total := full_speed_previous_total_lift
 	full_speed_residual_lift=0.0
+	full_speed_previous_total_lift=0.0
 	if not weighted_contact_enabled or not grounding_v2_enabled or writing or not is_finite(delta) or delta<=0.0 or delta>.1:
 		return
 	if not bool(proxy.get("terrain_motion_valid")) or not bool(proxy.get("terrain_physical_supported")):
@@ -503,10 +506,13 @@ func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: 
 	var mode := str(last_weighted_report.get("mode",""))
 	# Keep the already-qualified ordinary flat running path intact.
 	# During crouch/landing or release, classify physical geometry afresh.
-	if mode in ["flat","standing_flat"] and previous<=.00001:
+	var step_budget := 3.0*minf(delta,.05)
+	if mode in ["flat","standing_flat"] and previous<=.00001 and (grounding_reset_applied or absf(grounding_lift-previous_total)<=step_budget+.000001):
+		full_speed_previous_total_lift=grounding_lift
 		return
 	var classification := weighted_support.classify_ground(actor,floor_y)
 	if classification not in ["flat","uneven"]:
+		full_speed_previous_total_lift=grounding_lift
 		return
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
@@ -520,19 +526,71 @@ func _apply_full_speed_residual_clearance(proxy: Node3D, delta: float, writing: 
 			witnesses+=1
 			desired=maxf(desired,NativeTerrainSupport3D.TARGET_CLEARANCE-float(support["clearance"]))
 	if witnesses==0:
+		full_speed_previous_total_lift=grounding_lift
 		return
-	var available := maxf(0.0,FULL_SPEED_MAX_TOTAL_LIFT-grounding_lift)
+	var existing := grounding_lift
+	var available := maxf(0.0,FULL_SPEED_MAX_TOTAL_LIFT-existing)
 	var target := clampf(desired,0.0,available)
-	# Acquisition is safety-prioritized. Release may ease for at most a
-	# 12mm residual gap, so stale visual lift cannot float a planted foot.
-	full_speed_residual_lift=minf(available,minf(target+.012,maxf(target,move_toward(previous,target,1.8*minf(delta,.05)))))
-	position.y+=full_speed_residual_lift
+	var ideal := existing+minf(available,minf(target+.012,maxf(target,move_toward(previous,target,1.8*minf(delta,.05)))))
+	# Reallocate the original standing lift and residual as a single
+	# continuous root budget. Landing starts at zero; a per-leg upward
+	# solve must handle any remainder rather than teleport the whole rig.
+	var total := clampf(ideal,maxf(0.0,previous_total-step_budget),minf(FULL_SPEED_MAX_TOTAL_LIFT,previous_total+step_budget))
+	if grounding_reset_applied:
+		total=ideal
+	grounding_lift=minf(existing,total)
+	full_speed_residual_lift=total-grounding_lift
+	full_speed_previous_total_lift=total
+	position.y+=total-existing
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
+	var leg_report := _full_speed_clearance_legs(actor,floor_y)
 	var after: Array[Dictionary]=[]
 	for points in weighted_contact.sole_world_points():
 		after.append(weighted_support.sample_foot(actor,points,true,floor_y))
-	last_weighted_report["full_speed_residual"]={"lift_m":full_speed_residual_lift,"previous_m":previous,"required_m":desired,"total_lift_m":grounding_lift+full_speed_residual_lift,"witnesses":witnesses,"before":before,"after":after,"classification":classification}
+	last_weighted_report["full_speed_residual"]={"lift_m":full_speed_residual_lift,"previous_m":previous,"required_m":desired,"total_lift_m":total,"previous_total_m":previous_total,"ideal_total_m":ideal,"witnesses":witnesses,"before":before,"after":after,"classification":classification,"leg_clearance":leg_report}
+
+## Upward-only residual IK. Fixed leg lengths and shoe orientation are
+## verified by NativeFootLock3D; accept only a measured improvement on
+## the same coherent static plane. Never lower a swing foot or anchor air.
+func _full_speed_clearance_legs(actor: CharacterBody3D,floor_y: float) -> Array[Dictionary]:
+	var reports: Array[Dictionary]=[]
+	for side in range(weighted_chains.size()):
+		var points := weighted_contact.sole_world_points()
+		if points.size()!=2:
+			break
+		var raw := weighted_support.sample_foot(actor,points[side],true,floor_y)
+		var item := {"side":side,"accepted":false,"raw":raw}
+		reports.append(item)
+		if not bool(raw.get("supported",false)) or float(raw["clearance"])>=-.003:
+			continue
+		var chain := weighted_chains[side]
+		var saved: Dictionary={}
+		for bone in [chain.x,chain.y,chain.z]:
+			saved[bone]=skeleton.get_bone_pose_rotation(bone)
+		var requested := clampf(NativeTerrainSupport3D.TARGET_CLEARANCE-float(raw["clearance"]),0.0,NativeFootLock3D.MAX_OFFSET)
+		for fraction in [1.0,.75,.5,.25]:
+			if not weighted_solver.apply_vertical_leg(skeleton,chain,requested*float(fraction)):
+				continue
+			var evaluated := weighted_contact.sole_world_points()
+			var corrected := weighted_support.sample_foot(actor,evaluated[side],true,floor_y) if evaluated.size()==2 else {}
+			var same := false
+			if bool(corrected.get("supported",false)):
+				var normal: Vector3=corrected["normal"]
+				var old_normal: Vector3=raw["normal"]
+				same=normal.dot(old_normal)>=NativeTerrainSupport3D.NORMAL_COHERENCE and absf(float(corrected["height"])-float(raw["height"]))<=.004
+			if same and float(corrected["clearance"])>=float(raw["clearance"])+.002 and float(corrected["clearance"])<=.012:
+				for bone in saved:
+					if not native_rotations.has(bone):
+						native_rotations[bone]=saved[bone]
+				item["accepted"]=true
+				item["corrected"]=corrected
+				item["requested_m"]=requested*float(fraction)
+				break
+			for bone in saved:
+				skeleton.set_bone_pose_rotation(bone,saved[bone])
+			skeleton.force_update_all_bone_transforms()
+	return reports
 
 func _apply_standing_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
 	grounding_reset_applied=false
@@ -693,6 +751,7 @@ func reset_authored_motion() -> void:
 	grounding_reset_ticks=3 if grounding_reset_enabled and grounding_start_enabled and grounding_v2_enabled and weighted_contact_enabled else 0
 	grounding_reset_applied=false
 	full_speed_residual_lift=0.0
+	full_speed_previous_total_lift=0.0
 	jump_consumed=false
 	action_weight=0.0
 	writing_height_offset=0.0

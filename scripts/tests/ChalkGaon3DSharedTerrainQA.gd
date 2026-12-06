@@ -367,17 +367,20 @@ func _set_shift(pressed: bool) -> void:
 ## so a momentary lift/float cannot disappear in an aggregate.
 func _speed_pose_witness(model: DirectionalHumanCandidate3D,actor: CharacterBody3D,supported: bool) -> Dictionary:
 	var clearances: Array=[]
+	var audit_clearances: Array=[]
 	if supported:
 		for points in model.weighted_contact.sole_world_points():
 			var foot := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
 			clearances.append(float(foot["clearance"]) if foot.get("supported",false) else null)
+			var audit := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85,false,true)
+			audit_clearances.append(float(audit["clearance"]) if audit.get("supported",false) else null)
 	var lift := model.grounding_lift+model.full_speed_residual_lift
 	var offset := model.position.y-model.base_y
 	_check(is_finite(lift) and is_finite(offset),"Full-speed finite visual root")
 	_check(lift>=0.0 and lift<=.200001,"Full-speed bounded visual lift")
 	if not supported:
 		_check(lift==0.0,"No standing or residual lift in air")
-	return {"supported":supported,"clearances":clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift}
+	return {"supported":supported,"clearances":clearances,"audit_clearances":audit_clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift}
 
 func _speed_capture(game: Node,rig: CharacterRig3D,label: String) -> void:
 	game._update_player_camera(DT,true)

@@ -41,7 +41,7 @@ func _indices(points: PackedVector3Array, center: Vector3) -> Array[int]:
 			selected.append(i)
 	return selected
 
-func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: bool, reference_y: float, flat_writing_probe: bool = false) -> Dictionary:
+func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: bool, reference_y: float, flat_writing_probe: bool = false, audit_envelope: bool = false) -> Dictionary:
 	if not grounded or not is_instance_valid(actor) or not actor.is_inside_tree() or not is_finite(reference_y):
 		return _unsupported("airborne_or_invalid_actor")
 	if points.size()<3 or points.size()>1500:
@@ -75,6 +75,13 @@ func sample_foot(actor: CharacterBody3D, points: PackedVector3Array, grounded: b
 		if flat_writing_probe:
 			start.y=maxf(start.y,reference_y+ABOVE)
 			end.y=reference_y-.04
+		elif audit_envelope:
+			# QA readback only: a high swing shoe is not missing ground
+			# simply because its regular acquisition ray is too short.
+			# The original normal, height, static and coherence gates
+			# still apply. No runtime correction uses this envelope.
+			start.y=maxf(start.y,reference_y+MAX_RISE)
+			end.y=minf(end.y,reference_y-MAX_DROP)
 		var ray := PhysicsRayQueryParameters3D.create(start,end,actor.collision_mask,[actor.get_rid()])
 		ray.collide_with_areas=false
 		ray.hit_from_inside=false

@@ -6,7 +6,8 @@ def witness_summary(rows):
         assert all(math.isfinite(r[k]) for k in ('root_offset_m','total_lift_m','residual_lift_m'))
         assert 0<=r['residual_lift_m']<=r['total_lift_m']<=.200001
         assert (len(r['clearances'])==2 if r['supported'] else not r['clearances'])
-        assert all(c is None or math.isfinite(c) for c in r['clearances'])
+        assert (len(r['audit_clearances'])==2 if r['supported'] else not r['audit_clearances'])
+        assert all(c is None or math.isfinite(c) for c in r['clearances']+r['audit_clearances'])
         assert r['supported'] or r['total_lift_m']==0
     supported=[r for r in rows if r['supported']]
     observed=[r for r in supported if any(c is not None for c in r['clearances'])]
@@ -16,6 +17,8 @@ def witness_summary(rows):
         return len(r['clearances'])==2 and all(c is not None and -.012<=c<=.055 for c in r['clearances'])
     return {'ticks':len(rows),'supported_ticks':len(supported),'observed_ticks':len(observed),
             'coherent_samples':sum(c is not None for r in supported for c in r['clearances']),
+            'audit_coherent_samples':sum(c is not None for r in supported for c in r['audit_clearances']),
+            'audit_penetration_m':max([0.0]+[-c for r in supported for c in r['audit_clearances'] if c is not None]),
             'contact_ticks':sum(grounded(r) for r in supported),
             'settled_both_contact_ticks':sum(both_grounded(r) for r in rows[-10:]),
             'max_total_lift_m':max(r['total_lift_m'] for r in rows),
@@ -53,7 +56,9 @@ def verify(a,b):
         check(stage['peak_penetration_m']<=.012,label+' transition sole penetration')
         x,y=witness_summary(control['witnesses']),witness_summary(stage['witnesses'])
         check(x['ticks']==y['ticks'] and x['supported_ticks']==y['supported_ticks'],label+' witness time parity')
-        check(y['coherent_samples']==stage['coherent_samples'] and y['coherent_samples']>=.90*x['coherent_samples'],label+' clearance witness coverage')
+        check(y['coherent_samples']==stage['coherent_samples'],label+' original contact readback parity')
+        check(y['audit_coherent_samples']>=.90*x['audit_coherent_samples'],label+' clearance witness coverage')
+        check(y['audit_penetration_m']<=.012,label+' expanded audit sole penetration')
         check(y['contact_ticks']>0,label+' actual near-floor contact')
         # Provisional per-tick engineering ceiling based on the standing
         # solver's existing 3m/s acquisition rate at 60Hz, not an art signoff.
@@ -75,7 +80,9 @@ def verify(a,b):
         check(y['peak_pose_step_rad']<=.85,label+' terrain pose continuity')
         q0,q1=witness_summary(x['witnesses']),witness_summary(y['witnesses'])
         check(q0['ticks']==q1['ticks'] and q0['supported_ticks']==q1['supported_ticks'],label+' witness time parity')
-        check(q1['coherent_samples']==y['coherent_samples'] and q1['coherent_samples']>=.90*q0['coherent_samples'],label+' clearance witness coverage')
+        check(q1['coherent_samples']==y['coherent_samples'],label+' original contact readback parity')
+        check(q1['audit_coherent_samples']>=.90*q0['audit_coherent_samples'],label+' clearance witness coverage')
+        check(q1['audit_penetration_m']<=.012,label+' expanded audit sole penetration')
         check(q1['contact_ticks']>=8,label+' genuine near-floor contact')
         check(q1['max_lift_step_m']<=.050001,label+' visual lift continuity')
         terrain.append({**{k:v for k,v in y.items() if k not in ('trace','witnesses')},'quality':q1,'reference_quality':q0})
