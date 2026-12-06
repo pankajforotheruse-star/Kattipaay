@@ -19,7 +19,22 @@ def verify(a,b):
         check(y['peak_penetration_m']<=.012,label+' <=12mm actual penetration')
         check(y['settled_pose_step_rad']<=.55 and y['max_pose_step_rad']<=.75,label+' bounded pose continuity')
         summary.append({'route':label,'control_drift':x['mean_vertex_drift_mps'],'candidate_drift':y['mean_vertex_drift_mps'],'candidate_penetration':y['peak_penetration_m'],'contact_frames':y['near_floor_frames'],'settled_pose_step_rad':y['settled_pose_step_rad'],'max_pose_step_rad':y['max_pose_step_rad']})
-    return {'status':'rejected' if failures else 'pass','failures':failures,'routes':summary}
+    at,bt=a['transitions'],b['transitions']
+    check(at['trace']==bt['trace'] and len(bt['trace'])>=350,'continuous transition physical parity')
+    check(bt['air_ticks']>0 and bt['air_ticks']==at['air_ticks'],'actual jump/landing parity')
+    check(bt['peak_pose_step_rad']<=.85,'continuous transition pose continuity')
+    for stage in bt['stages']:
+        check(stage['peak_penetration_m']<=.012,stage['stage']+' transition sole penetration')
+    terrain=[]
+    check(len(a['terrain'])==len(b['terrain'])==8,'all full-speed terrain routes')
+    for x,y in zip(a['terrain'],b['terrain']):
+        label=('sprint' if y['sprint'] else 'run')+'/'+y['route']
+        check((x['sprint'],x['route'])==(y['sprint'],y['route']) and x['trace']==y['trace'],label+' terrain physical parity')
+        check(y['coherent_samples']>=20,label+' independent terrain support coverage')
+        check(y['peak_penetration_m']<=.012,label+' <=12mm terrain penetration')
+        check(y['peak_pose_step_rad']<=.85,label+' terrain pose continuity')
+        terrain.append({k:v for k,v in y.items() if k!='trace'})
+    return {'status':'rejected' if failures else 'pass','failures':failures,'routes':summary,'transitions':{k:v for k,v in bt.items() if k!='trace'},'terrain':terrain}
 if __name__=='__main__':
     a,b,out=map(pathlib.Path,sys.argv[1:])
     report=verify(json.loads(a.read_text()),json.loads(b.read_text()))

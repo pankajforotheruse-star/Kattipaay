@@ -342,13 +342,226 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 		diagnostics.append(compact)
 	print("LIVE_FULL_SPEED_DIAGNOSTIC: ",JSON.stringify(diagnostics))
 	if speed_study:
+		var transitions := await _speed_transitions(game,rig)
+		var terrain: Array=[]
+		for sprint in [false,true]:
+			for route in ["uphill","downhill","step_up","step_down"]:
+				terrain.append(await _speed_terrain_route(game,rig,route,sprint))
 		var out := OS.get_environment("FULL_SPEED_REPORT")
 		if not out.is_empty():
 			var file := FileAccess.open(out,FileAccess.WRITE)
 			_check(file!=null,"Full speed evidence file")
 			if file!=null:
-				file.store_string(JSON.stringify({"candidate":speed_candidate,"routes":result}))
+				file.store_string(JSON.stringify({"candidate":speed_candidate,"routes":result,"transitions":transitions,"terrain":terrain}))
 				file.close()
+
+func _set_shift(pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode=KEY_SHIFT
+	event.physical_keycode=KEY_SHIFT
+	event.pressed=pressed
+	Input.parse_input_event(event)
+
+## No teleports between stages: actual acceleration, reversal, sprint
+## entry/exit, stop, crouch and explicit jump/land are one continuous route.
+func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
+	var actor: CharacterBody3D=game.walker
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	rig.set_process(false)
+	game.mobile_move=Vector2.ZERO
+	game.mobile_jump=false
+	_set_shift(false)
+	actor.position=Vector3(-35,FLOOR_Y+.86,0)
+	actor.velocity=Vector3.ZERO
+	game.yaw=0.0
+	rig.rotation.y=0.0
+	rig.focus_left=0.0
+	rig.cancel_writing()
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(24):
+		game._physics_process(DT)
+		rig._process(DT)
+		await physics_frame
+	var stages := [
+		["walk",Vector2(0,-.33),false,30],
+		["run",Vector2(0,-1),false,35],
+		["sprint",Vector2(0,-1),true,35],
+		["right",Vector2.RIGHT,true,35],
+		["backward",Vector2(0,1),true,35],
+		["left",Vector2.LEFT,true,35],
+		["run_diagonal",Vector2(-1,1).normalized(),false,35],
+		["stop",Vector2.ZERO,false,35],
+		["crouch",Vector2(0,-1),false,35],
+		["crouch_sprint",Vector2(0,1),true,35],
+		["crouch_stop",Vector2.ZERO,false,25],
+		["jump",Vector2.ZERO,false,70]]
+	var trace: Array=[]
+	var reports: Array=[]
+	var previous: Array[Quaternion]=[]
+	var peak := 0.0
+	var air_ticks := 0
+	var all_states: Dictionary={}
+	for entry in stages:
+		var label: String=entry[0]
+		game.mobile_move=entry[1]
+		_set_shift(bool(entry[2]))
+		if label=="crouch" or label=="jump":
+			game._toggle_crouch()
+		var states: Dictionary={}
+		var stage_peak := 0.0
+		var stage_bone := ""
+		var stage_penetration := 0.0
+		var stage_samples := 0
+		for i in range(int(entry[3])):
+			if label=="jump":
+				game.mobile_jump=i<6
+			game._physics_process(DT)
+			var body := actor.global_transform
+			rig._process(DT)
+			_check(actor.global_transform.is_equal_approx(body),"Transition presentation cannot move actor")
+			var physical_supported: bool=game.human_contact_result["supported"]
+			air_ticks+=int(not physical_supported and label=="jump")
+			if not physical_supported:
+				_check(model.grounding_lift==0.0,"No ground correction in air")
+			var pose: Array[Quaternion]=[]
+			for bone in range(model.skeleton.get_bone_count()):
+				var q := model.skeleton.get_bone_pose_rotation(bone)
+				_check(q.is_finite() and q.is_normalized(),"Transition finite pose")
+				if previous.size()>bone:
+					var step := previous[bone].angle_to(q)
+					if step>stage_peak:
+						stage_peak=step
+						stage_bone=model.skeleton.get_bone_name(bone)
+					peak=maxf(peak,step)
+				pose.append(q)
+			previous=pose
+			states[model.driver.state]=int(states.get(model.driver.state,0))+1
+			all_states[model.driver.state]=int(all_states.get(model.driver.state,0))+1
+			if physical_supported:
+				for points in model.weighted_contact.sole_world_points():
+					var support := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
+					if support.get("supported",false):
+						stage_samples+=1
+						stage_penetration=maxf(stage_penetration,-float(support["clearance"]))
+			trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,physical_supported])
+			await physics_frame
+		reports.append({"stage":label,"states":states,"peak_pose_step_rad":stage_peak,"peak_bone":stage_bone,"peak_penetration_m":stage_penetration,"coherent_samples":stage_samples})
+	_check(not game.crouched and game.human_step_motor.motor_supported(actor) and air_ticks>0,"Transition crouch release and actual jump/landing")
+	for state in ["walk","crouch_walk","crouch_idle","idle","takeoff","air","land"]:
+		_check(all_states.has(state),"Transition actual state "+state)
+	if speed_candidate:
+		for state in ["run_forward","sprint_forward","sprint_right","sprint_backward","sprint_left","run_backward_left"]:
+			_check(all_states.has(state),"Transition full-speed state "+state)
+	game.mobile_jump=false
+	game.mobile_move=Vector2.ZERO
+	_set_shift(false)
+	rig.set_process(true)
+	print("LIVE_SPEED_TRANSITIONS: ",JSON.stringify({"stages":reports,"peak_pose_step_rad":peak,"air_ticks":air_ticks}))
+	return {"stages":reports,"trace":trace,"peak_pose_step_rad":peak,"air_ticks":air_ticks}
+
+func _terrain_box(parent: Node3D, at: Vector3, size: Vector3, tilt: float=0.0) -> void:
+	var body := StaticBody3D.new()
+	body.collision_layer=1
+	body.collision_mask=0
+	var collider := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size=size
+	collider.shape=shape
+	body.add_child(collider)
+	parent.add_child(body)
+	body.position=at
+	body.rotation.z=tilt
+
+## Actual high-speed 20 degree ramps and 18cm curbs, independent static
+## support readback. Separate elevated geometry avoids decorative obstacles.
+func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: bool) -> Dictionary:
+	var actor: CharacterBody3D=game.walker
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	var fixture := Node3D.new()
+	game.add_child(fixture)
+	var center := Vector3(-20,18,0)
+	var reverse := route in ["downhill","step_down"]
+	var ramp := route in ["uphill","downhill"]
+	var direction := -1.0 if reverse else 1.0
+	var x := 5.0 if reverse else -5.0
+	var ground := 0.0
+	if ramp:
+		var tilt := deg_to_rad(20.0)
+		var normal := Vector3(-sin(tilt),cos(tilt),0)
+		_terrain_box(fixture,center-normal*.2,Vector3(16,.4,6),tilt)
+		ground=x*tan(tilt)
+	else:
+		_terrain_box(fixture,center-Vector3.UP*.2,Vector3(16,.4,6))
+		_terrain_box(fixture,center+Vector3(4,.09,0),Vector3(8,.18,6))
+		ground=.18 if reverse else 0.0
+	rig.set_process(false)
+	game.mobile_move=Vector2.ZERO
+	game.mobile_jump=false
+	_set_shift(sprint)
+	actor.position=center+Vector3(x,ground+.86,0)
+	actor.velocity=Vector3.ZERO
+	game.yaw=PI/2.0 if reverse else -PI/2.0
+	rig.rotation.y=game.yaw
+	rig.focus_left=0.0
+	rig.cancel_writing()
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(24):
+		game._physics_process(DT)
+		rig._process(DT)
+		await physics_frame
+	var start := actor.position
+	var trace: Array=[]
+	var peak := 0.0
+	var samples := 0
+	var unsupported := 0
+	var max_step := 0.0
+	var previous: Array[Quaternion]=[]
+	game.mobile_move=Vector2(0,-1)
+	for i in range(80):
+		game._physics_process(DT)
+		var body := actor.global_transform
+		rig._process(DT)
+		_check(actor.global_transform.is_equal_approx(body),"High-speed terrain cannot move physical body")
+		var supported: bool=game.human_contact_result["supported"]
+		unsupported+=int(not supported)
+		if supported:
+			for points in model.weighted_contact.sole_world_points():
+				var support := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
+				if support.get("supported",false):
+					samples+=1
+					peak=maxf(peak,-float(support["clearance"]))
+		else:
+			_check(model.grounding_lift==0.0,"High-speed terrain no lift in air")
+		var pose: Array[Quaternion]=[]
+		for bone in range(model.skeleton.get_bone_count()):
+			var q := model.skeleton.get_bone_pose_rotation(bone)
+			_check(q.is_finite() and q.is_normalized(),"High-speed terrain finite pose")
+			if previous.size()>bone:
+				max_step=maxf(max_step,q.angle_to(previous[bone]))
+			pose.append(q)
+		previous=pose
+		trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,supported])
+		if (actor.position.x-start.x)*direction>=8.5:
+			break
+		await physics_frame
+	var moved := actor.position-start
+	_check(moved.x*direction>4.0,"High-speed terrain traversed actual route "+route)
+	_check(game.human_step_motor.motor_supported(actor),"High-speed terrain ends supported "+route)
+	if ramp:
+		_check(moved.y*direction>.8,"Actual high-speed slope elevation")
+	else:
+		_check(absf(moved.y-direction*.18)<.035,"Actual high-speed curb elevation")
+	var report := {"route":route,"sprint":sprint,"trace":trace,"peak_penetration_m":peak,"coherent_samples":samples,"unsupported_ticks":unsupported,"peak_pose_step_rad":max_step,"displacement":[moved.x,moved.y,moved.z]}
+	print("LIVE_SPEED_TERRAIN: ",JSON.stringify({"route":route,"sprint":sprint,"peak_penetration_m":peak,"samples":samples,"unsupported":unsupported,"peak_pose_step_rad":max_step}))
+	game.mobile_move=Vector2.ZERO
+	_set_shift(false)
+	rig.set_process(true)
+	fixture.queue_free()
+	await physics_frame
+	await physics_frame
+	return report
 
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
