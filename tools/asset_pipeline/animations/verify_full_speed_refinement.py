@@ -1,6 +1,6 @@
 """Compare two independent opt-in full-speed refinements against the exact
 same 31-clip baseline, not just against the old walking library."""
-import json, pathlib, sys
+import argparse, json, pathlib
 from verify_full_speed_live import verify
 
 def flight(rows):
@@ -23,13 +23,13 @@ def terrain(report):
 def peak_lift(route):
     return max(w['total_lift_m'] for w in route['witnesses'])
 
-def study(reference, baseline, short, slope):
+def study(reference, baseline, trials):
     assert not baseline['short_fast_blend'] and not baseline['slope_leg_priority']
-    assert short['short_fast_blend'] and not short['slope_leg_priority']
-    assert slope['slope_leg_priority'] and not slope['short_fast_blend']
     assert verify(reference,baseline)['status']=='pass'
     result={}
-    for name, trial in [('short_blend',short),('slope_priority',slope)]:
+    for name, trial in trials:
+        assert trial['short_fast_blend']==(name in ('short_blend','combined'))
+        assert trial['slope_leg_priority']==(name in ('slope_priority','combined'))
         full=verify(reference,trial)
         failures=list(full['failures'])
         base_stages, trial_stages=stages(baseline),stages(trial)
@@ -38,13 +38,13 @@ def study(reference, baseline, short, slope):
                  for k,v in base_stages.items()}
         lifts={f'{k[0]}/{"sprint" if k[1] else "run"}':
                [peak_lift(v),peak_lift(trial_terrain[k])] for k,v in base_terrain.items()}
-        if name=='short_blend':
+        if name in ('short_blend','combined'):
             if flights['left'][1]>min(7,flights['left'][0]-2):
                 failures.append('left reversal: meaningful reduction of prolonged dual-foot flight')
             for k,(old,new) in flights.items():
                 if new>old+2:
                     failures.append(k+': increased dual-foot flight')
-        else:
+        if name in ('slope_priority','combined'):
             if lifts['uphill/sprint'][1]>lifts['uphill/sprint'][0]-.020:
                 failures.append('uphill sprint: reduce peak root lift by at least 20mm')
             for k,(old,new) in lifts.items():
@@ -55,9 +55,19 @@ def study(reference, baseline, short, slope):
     return result
 
 if __name__=='__main__':
-    paths=list(map(pathlib.Path,sys.argv[1:]))
-    assert len(paths)==5
-    report=study(*(json.loads(p.read_text()) for p in paths[:4]))
+    parser=argparse.ArgumentParser()
+    parser.add_argument('paths',nargs='+',type=pathlib.Path)
+    parser.add_argument('--slope-only',action='store_true')
+    parser.add_argument('--combined',type=pathlib.Path)
+    args=parser.parse_args()
+    paths=args.paths
+    assert len(paths)==(4 if args.slope_only else 5)
+    reference, baseline, *inputs=[json.loads(p.read_text()) for p in paths[:-1]]
+    trials=list(zip(('slope_priority',) if args.slope_only else ('short_blend','slope_priority'),inputs))
+    if args.combined:
+        assert not args.slope_only
+        trials.append(('combined',json.loads(args.combined.read_text())))
+    report=study(reference,baseline,trials)
     paths[-1].write_text(json.dumps(report,indent=2,allow_nan=False))
     print('FULL_SPEED_REFINEMENT',json.dumps(report))
     if any(v['failures'] for v in report.values()):

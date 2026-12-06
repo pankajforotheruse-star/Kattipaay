@@ -783,10 +783,34 @@ func _run() -> void:
 		await _directional_routes(game,human_rig)
 		await _full_speed_diagnostic(game,human_rig)
 	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
+	# The rendered fixture runs a simulated 60Hz clock, but the audio
+	# mixer releases playback on real time. Mirror the independently
+	# qualified full-match/writing teardown; retain only weak references.
+	# Do not hide shutdown warnings or grant this grace to gameplay.
+	var audio_refs: Dictionary={}
+	if speed_rendered and is_instance_valid(game.soundscape):
+		var sources: Array[Node]=game.soundscape.find_children("*","AudioStreamPlayer3D",true,false)
+		sources.append_array(game.soundscape.find_children("*","AudioStreamPlayer",true,false))
+		for source in sources:
+			if source.stream!=null:
+				audio_refs[str(source.name)+"/clip"]=weakref(source.stream)
+			if source.has_stream_playback():
+				audio_refs[str(source.name)+"/playback"]=weakref(source.get_stream_playback())
 	game.queue_free()
 	await physics_frame
 	await process_frame
 	await process_frame
+	if speed_rendered:
+		var deadline := Time.get_ticks_msec()+350
+		while Time.get_ticks_msec()<deadline:
+			await process_frame
+		var retained: Array[String]=[]
+		for key in audio_refs:
+			var reference := audio_refs[key] as WeakRef
+			if reference.get_ref()!=null:
+				retained.append(key)
+		print("FULL_SPEED_AUDIO_RELEASE retained=",retained)
+		_check(retained.is_empty(),"Rendered full-speed audio released")
 	if failures.is_empty():
 		print("CHALK_GAON_3D_SHARED_TERRAIN: PASS")
 		quit(0)

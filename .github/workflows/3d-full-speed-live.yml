@@ -17,11 +17,11 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 38
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered, headless-refinement]
+        mode: [headless, rendered, headless-refinement, rendered-slope]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -64,7 +64,7 @@ jobs:
           shutil.copyfile(b,'assets/3d/production/human-full-speed-candidate.glb')
           PY
       - name: Install software-rendered fixture dependencies
-        if: matrix.mode == 'rendered'
+        if: matrix.mode == 'rendered' || matrix.mode == 'rendered-slope'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri ffmpeg
@@ -78,17 +78,18 @@ jobs:
           godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
           git rev-parse HEAD > speed-revision.txt
           variants=(reference candidate)
-          if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority); fi
+          if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority combined); fi
+          if [[ "$MODE" == rendered-slope ]]; then variants=(reference candidate slope-priority); fi
           for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
             if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
-            if [[ "$variant" == short-blend ]]; then args+=(--short-fast-blend-study); fi
-            if [[ "$variant" == slope-priority ]]; then args+=(--slope-leg-priority-study); fi
+            if [[ "$variant" == short-blend || "$variant" == combined ]]; then args+=(--short-fast-blend-study); fi
+            if [[ "$variant" == slope-priority || "$variant" == combined ]]; then args+=(--slope-leg-priority-study); fi
             export FULL_SPEED_REPORT="$PWD/speed-$variant.json"
-            if [[ "$MODE" == rendered ]]; then
+            if [[ "$MODE" == rendered || "$MODE" == rendered-slope ]]; then
               rm -rf full-speed-frames full-speed-motion
               args+=(--full-speed-motion-review)
-              timeout 900s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
+              timeout 900s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --verbose --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
               test "$(find full-speed-frames -name '*.png' -size +0c | wc -l)" -eq 140
               test "$(find full-speed-frames -name 'transition_*.png' -size +0c | wc -l)" -eq 36
               test "$(find full-speed-frames -name 'terrain_*.png' -size +0c | wc -l)" -eq 24
@@ -109,11 +110,14 @@ jobs:
               timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
             fi
             grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' "speed-$variant.log"
-            if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "speed-$variant.log"; then exit 1; fi
+            if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|Leaked instance:|resources still in use|RID allocations.*leaked' "speed-$variant.log"; then exit 1; fi
           done
           python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-candidate.json speed-comparison.json
           if [[ "$MODE" == headless-refinement ]]; then
-            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-short-blend.json speed-slope-priority.json speed-refinement.json
+            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-short-blend.json speed-slope-priority.json speed-refinement.json --combined speed-combined.json
+          elif [[ "$MODE" == rendered-slope ]]; then
+            python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-slope-priority.json speed-slope-comparison.json
+            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-slope-priority.json speed-slope-refinement.json --slope-only
           fi
       - uses: actions/upload-artifact@v4
         if: always()

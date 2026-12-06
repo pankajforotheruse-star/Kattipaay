@@ -66,6 +66,7 @@ var lateral_walk_profile := false
 var eight_way_enabled := false
 var full_speed_enabled := false
 # Isolated shorter crossfade study; default is the qualified .18s path.
+# .12s was rejected by the independent flight gate; evaluate .09s next.
 var fast_transition_study := false
 var sprinting := false
 var pending_gait := ""
@@ -216,7 +217,7 @@ func _enter(next: String, blend: float = 0.16) -> void:
 		# tier changes preserve normalized cycle phase instead of snapping.
 		phase=fposmod(player.current_animation_position/maxf(.001,player.get_animation(clips[state]).length),1.0)
 	if eight_way_enabled and is_standing_gait() and (next in STANDING_GAITS or FULL_SPEED_REQUIRED.has(next)):
-		blend=(.12 if fast_transition_study else .18) if fast_to_fast else maxf(blend,EIGHT_WAY_BLEND)
+		blend=(.09 if fast_transition_study else .18) if fast_to_fast else maxf(blend,EIGHT_WAY_BLEND)
 	state = next
 	elapsed = 0.0
 	if snapshot_blend_enabled:
