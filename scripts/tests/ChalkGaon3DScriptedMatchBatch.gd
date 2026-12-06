@@ -9,6 +9,8 @@ var match_count := 1
 var selected_difficulty := 0
 var fast_smoke := false
 var rendered_acceptance := false
+var sprint_match_study := false
+var sprint_input_held := false
 var checked_frames := 0
 var captured_phases: Dictionary = {}
 
@@ -25,6 +27,12 @@ func _run() -> void:
 			fast_smoke = true
 		elif argument == "--rendered-acceptance":
 			rendered_acceptance = true
+		elif argument == "--sprint-match-study":
+			sprint_match_study = true
+	if sprint_match_study and (not rendered_acceptance or fast_smoke):
+		push_error("Sprint match study requires rendered full clocks")
+		quit(1)
+		return
 	if rendered_acceptance:
 		if DisplayServer.get_name() == "headless" or fast_smoke:
 			push_error("Rendered acceptance requires graphics and full clocks")
@@ -107,6 +115,14 @@ func _run() -> void:
 						attempted_strikes += 1
 				else:
 					game.mobile_move = Vector2.ZERO
+			if sprint_match_study:
+				# Use the actual keyboard sprint input in legal searching
+				# time, with normal movement/collision and no teleport.
+				# Preserve the existing scripted drawing and scoring.
+				var sprint_requested: bool=game.phase=="SEARCHING" and game.searcher==1 and game.phase_banner_seconds<=0.0 and game.mobile_move.length_squared()>.05 and frame%240<120
+				if sprint_requested:
+					game.mobile_move=game.mobile_move.normalized()
+				_set_study_sprint(sprint_requested)
 			await process_frame
 			if rendered_acceptance:
 				if not _validate_rendered_frame(game):
@@ -132,6 +148,8 @@ func _run() -> void:
 					if image == null or image.is_empty() or image.save_png("res://3d-full-clock-frames/%d_%s.png" % [match_index, phase_key]) != OK:
 						failures.append("Unable to capture " + phase_key)
 		game.mobile_move = Vector2.ZERO
+		if sprint_match_study:
+			_set_study_sprint(false)
 		if rendered_acceptance:
 			for required in ["DRAWING", "MEETING", "COIN_RESULT", "SEARCHING_1", "SEARCHING_2", "RESULT", "DRAWING_PLAY", "SEARCHING_1_PLAY", "SEARCHING_2_PLAY"]:
 				if not captured_phases.has(required):
@@ -228,6 +246,16 @@ func _run() -> void:
 		for failure in failures:
 			push_error("SCRIPTED_3D_MATCH: " + failure)
 		quit(1)
+
+func _set_study_sprint(held: bool) -> void:
+	if held==sprint_input_held:
+		return
+	sprint_input_held=held
+	var event := InputEventKey.new()
+	event.keycode=KEY_SHIFT
+	event.physical_keycode=KEY_SHIFT
+	event.pressed=held
+	Input.parse_input_event(event)
 
 func _movement(frame: int, profile: int) -> Vector2:
 	var segment: int = (frame / int([105, 75, 55][profile])) % 4

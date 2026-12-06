@@ -15,6 +15,10 @@ var full_speed := false
 var camera_composition := false
 var reset_seed_frames := 0
 var stationary_grounding_frames := 0
+var sprint_frames := 0
+var sprint_peak_mps := 0.0
+var sprint_exit_frames := 0
+var sprint_previously_observed := false
 
 func _initialize() -> void:
 	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact"]:
@@ -58,6 +62,19 @@ func _validate_rendered_frame(game: Node3D) -> bool:
 			stationary_grounding_frames+=1
 	var state := candidate.driver.state
 	states[state]=int(states.get(state,0))+1
+	if sprint_match_study:
+		var accepted: Vector3=game.walker.get_meta("actual_planar_velocity",Vector3.ZERO)
+		var speed := Vector2(accepted.x,accepted.z).length()
+		if not is_finite(speed):
+			return false
+		if state.begins_with("sprint_") and Input.is_key_pressed(KEY_SHIFT) and game.phase=="SEARCHING" and game.searcher==1 and rig.terrain_physical_supported and speed>=6.70:
+			if candidate.player.current_animation!=candidate.driver.clips[state]:
+				return false
+			sprint_frames+=1
+			sprint_peak_mps=maxf(sprint_peak_mps,speed)
+			sprint_previously_observed=true
+		elif sprint_previously_observed and not state.begins_with("sprint_") and not Input.is_key_pressed(KEY_SHIFT):
+			sprint_exit_frames+=1
 	if int(candidate.last_weighted_report.get("accepted",0))>0:
 		active_weighted_frames+=1
 	var now := Time.get_ticks_usec()
@@ -72,6 +89,10 @@ func _run() -> void:
 		push_error("FULL_CANDIDATE_MATCH: missing rendered candidate coverage")
 		quit(1)
 		return
+	if sprint_match_study and (not full_speed or sprint_frames<30 or sprint_exit_frames<15 or sprint_peak_mps<7.90):
+		push_error("FULL_CANDIDATE_MATCH: insufficient accepted sprint and release coverage frames=%d exits=%d peak=%.3f" % [sprint_frames,sprint_exit_frames,sprint_peak_mps])
+		quit(1)
+		return
 	frame_intervals.sort()
 	var n := frame_intervals.size()
-	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"writing_stance":writing_stance,"full_speed":full_speed,"camera_composition":camera_composition,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
+	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"writing_stance":writing_stance,"full_speed":full_speed,"sprint_match_study":sprint_match_study,"sprint_frames":sprint_frames,"sprint_exit_frames":sprint_exit_frames,"sprint_peak_mps":sprint_peak_mps,"camera_composition":camera_composition,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
