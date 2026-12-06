@@ -10,6 +10,7 @@ var search_tick := 0
 var trace_seed := -1
 var ground_wall_run := 0
 var diagnosed_ground_stalls := 0
+var recorded_bypasses := 0
 
 func _initialize() -> void:
 	candidate_mode="--contact-follow-candidate" in OS.get_cmdline_user_args()
@@ -27,6 +28,7 @@ func _observe_world(node: Node) -> void:
 	trace_seed=-1
 	ground_wall_run=0
 	diagnosed_ground_stalls=0
+	recorded_bypasses=0
 	var enabled: bool = node.get("contact_follow_enabled")
 	if enabled!=candidate_mode:
 		push_error("CONTACT_FOLLOW_MATCH: wrong live mode")
@@ -75,6 +77,11 @@ func _record_search_tick() -> void:
 			contacts.append({"name":str(collider.name) if is_instance_valid(collider) else "unknown","normal":_xyz(collision.get_normal(i)),"point":_xyz(collision.get_position(i))})
 		record["ground_connector_probe"]={"obstructed":obstructed,"contacts":contacts,"travel":_xyz(collision.get_travel())}
 		print("CONTACT_GROUND_CONNECTOR: ",JSON.stringify({"seed":seed,"candidate":candidate_mode,"tick":search_tick,"position":_xyz(cpu.global_position),"goal":_xyz(goal),"probe":record["ground_connector_probe"]}))
+	if int(game.cpu_local_bypass_count)>recorded_bypasses:
+		recorded_bypasses=int(game.cpu_local_bypass_count)
+		var nav: GroundNavigation3D=game.human_nav if Territory3D.zone_of(cpu.global_position)==Territory3D.Zone.PLAYER else game.cpu_nav
+		record["local_bypass_profile"]=nav.last_bypass_profile.duplicate(true)
+		print("CONTACT_BYPASS_PROFILE: ",JSON.stringify({"seed":seed,"tick":search_tick,"profile":record["local_bypass_profile"]}))
 	search_traces[str(seed)].append(record)
 	search_tick+=1
 

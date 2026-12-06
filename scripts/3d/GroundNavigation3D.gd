@@ -5,6 +5,8 @@ extends RefCounted
 const CELL_SIZE := 1.25
 var graph := AStarGrid2D.new()
 var built := false
+# Diagnostic for the last bounded local recovery only, not a per-tick log.
+var last_bypass_profile: Dictionary = {}
 
 func build(physics: PhysicsDirectSpaceState3D, zone: int, ignored_bodies: Array[RID] = []) -> void:
 	graph.region = Rect2i(-43, -19, 86, 38)
@@ -88,7 +90,8 @@ func _nearest_open_cell(cell: Vector2i, radius_cells: int) -> Vector2i:
 ## The static grid deliberately ignores moving actors. Validate an actual
 ## body-sized path around a live obstruction without editing the graph,
 ## disabling collision or moving the actor during planning.
-static func _ground_connector(actor: CharacterBody3D, from: Transform3D, target: Vector3, allowed: Callable) -> Dictionary:
+static func _ground_connector(actor: CharacterBody3D, from: Transform3D, target: Vector3, allowed: Callable, stats: Dictionary) -> Dictionary:
+	stats["connectors"]+=1
 	var planar := Vector3(target.x-from.origin.x,0,target.z-from.origin.z)
 	if planar.length()<.10 or planar.length()>4.5:
 		return {}
@@ -99,13 +102,16 @@ static func _ground_connector(actor: CharacterBody3D, from: Transform3D, target:
 		# A small lifted probe avoids false floor collisions on a slope.
 		# This is only a query; the live motor still traverses every tick.
 		var lift := Vector3.UP*.12
+		stats["sweeps"]+=1
 		if actor.test_move(pose,lift):
 			return {}
 		var raised := pose.translated(lift)
+		stats["sweeps"]+=1
 		if actor.test_move(raised,increment):
 			return {}
 		var advanced := raised.translated(increment)
 		var landing := KinematicCollision3D.new()
+		stats["sweeps"]+=1
 		if not actor.test_move(advanced,Vector3.DOWN*.28,landing,actor.safe_margin,false,4):
 			return {}
 		var supported := false
@@ -126,7 +132,9 @@ static func _ground_connector(actor: CharacterBody3D, from: Transform3D, target:
 ## Try bounded alternatives around a blocked route connector; rejoin an
 ## existing ground itinerary beyond the obstruction, not the same nearest
 ## cell. No hidden target information or actor position access is needed.
-func find_local_bypass(actor: CharacterBody3D, route: PackedVector3Array, index: int, allowed: Callable) -> Dictionary:
+func find_local_bypass(actor: CharacterBody3D, route: PackedVector3Array, index: int, allowed: Callable, prune: bool = true) -> Dictionary:
+	var start_us := Time.get_ticks_usec()
+	last_bypass_profile={"connectors":0,"sweeps":0,"pruned":0,"elapsed_us":0,"found":false}
 	if not built or not is_instance_valid(actor) or not actor.is_inside_tree() or not allowed.is_valid() or index<0 or index>=route.size() or actor.global_position.y>2.1:
 		return {}
 	var origin := actor.global_transform
@@ -144,7 +152,11 @@ func find_local_bypass(actor: CharacterBody3D, route: PackedVector3Array, index:
 			var waypoint: Vector3 = origin.origin+side*float(distance)
 			if not bool(allowed.call(waypoint)):
 				continue
-			var first := _ground_connector(actor,origin,waypoint,allowed)
+			# The planar first-leg length is a lower bound on its 3D cost.
+			if prune and origin.origin.distance_to(waypoint)>=best_cost:
+				last_bypass_profile["pruned"]+=1
+				continue
+			var first := _ground_connector(actor,origin,waypoint,allowed,last_bypass_profile)
 			if first.is_empty():
 				continue
 			var first_pose: Transform3D=first["pose"]
@@ -152,14 +164,21 @@ func find_local_bypass(actor: CharacterBody3D, route: PackedVector3Array, index:
 				var target := route[rejoin]
 				if target.y>1.8 or not bool(allowed.call(target)):
 					continue
-				var second := _ground_connector(actor,first_pose,target,allowed)
-				if second.is_empty():
-					continue
+				# This is the exact existing ranking cost, independent of
+				# the second connector's swept result. A non-improving
+				# candidate cannot win (including ties), so no need to
+				# query it. Keep enumeration/tie order unchanged.
 				var cost := origin.origin.distance_to(first_pose.origin)+first_pose.origin.distance_to(target)
-				if cost>=best_cost:
+				if prune and cost>=best_cost:
+					last_bypass_profile["pruned"]+=1
+					continue
+				var second := _ground_connector(actor,first_pose,target,allowed,last_bypass_profile)
+				if second.is_empty() or cost>=best_cost:
 					continue
 				var next := PackedVector3Array([first_pose.origin])
 				next.append_array(route.slice(rejoin))
 				best={"path":next,"rejoin_index":rejoin,"waypoint":first_pose.origin}
 				best_cost=cost
+	last_bypass_profile["elapsed_us"]=Time.get_ticks_usec()-start_us
+	last_bypass_profile["found"]=not best.is_empty()
 	return best

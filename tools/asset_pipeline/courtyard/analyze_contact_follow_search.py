@@ -47,6 +47,8 @@ def summarize(rows):
             "stalls":stalls[:10],"repaths":last["repaths"],
             "step_attempts":last["step_attempts"]-rows[0]["step_attempts"],
             "step_successes":last["step_successes"]-rows[0]["step_successes"],
+            "local_bypasses":last.get("local_bypasses",0)-rows[0].get("local_bypasses",0),
+            "bypass_profiles":[r["local_bypass_profile"] for r in rows if "local_bypass_profile" in r],
             "last_route_index":last["route_index"],"last_route_size":last["route_size"]}
 
 a,b=(read(f"contact-search-{m}.json") for m in ("legacy","candidate"))

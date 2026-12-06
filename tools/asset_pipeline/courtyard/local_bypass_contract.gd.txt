@@ -66,10 +66,15 @@ func _run() -> void:
 	var blocker_origin := blocker.global_transform
 	var masks := Vector2i(actor.collision_layer,actor.collision_mask)
 	_check(actor.test_move(original,Vector3.RIGHT),"Direct route physically blocked")
-	var start_us := Time.get_ticks_usec()
+	var reference := nav.find_local_bypass(actor,route,0,_allow,false)
+	var reference_profile := nav.last_bypass_profile.duplicate(true)
 	var result := nav.find_local_bypass(actor,route,0,_allow)
-	var elapsed_us := Time.get_ticks_usec()-start_us
+	var optimized_profile := nav.last_bypass_profile.duplicate(true)
+	var elapsed_us: int=optimized_profile["elapsed_us"]
 	_check(not result.is_empty(),"Find collision-tested bypass around defender")
+	_check(result==reference,"Cost pruning selects exactly the same route as exhaustive search")
+	_check(optimized_profile["sweeps"]<reference_profile["sweeps"] and optimized_profile["connectors"]<reference_profile["connectors"],"Cost pruning strictly reduces collision query work")
+	_check(optimized_profile["pruned"]>0,"Optimization exercised")
 	_check(actor.global_transform.is_equal_approx(original) and blocker.global_transform.is_equal_approx(blocker_origin),"Planner does not move either actor")
 	_check(nav.find_local_bypass(actor,route,0,_deny).is_empty(),"Reject forbidden route")
 	_check(nav.find_local_bypass(actor,route,-1,_allow).is_empty(),"Reject invalid route index")
@@ -101,7 +106,7 @@ func _run() -> void:
 		progress=actor.position.x-original.origin.x
 		_check(index==path.size() and progress>3.7,"Actual motor follows bypass to original goal")
 		_check(closest>=.69,"No capsule interpenetration")
-	print("LOCAL_BYPASS_REPORT: ",JSON.stringify({"checks":checks,"planner_us":elapsed_us,"closest_capsule_distance_m":closest,"progress_m":progress,"ticks":ticks,"failures":failures}))
+	print("LOCAL_BYPASS_REPORT: ",JSON.stringify({"checks":checks,"planner_us":elapsed_us,"reference_profile":reference_profile,"optimized_profile":optimized_profile,"closest_capsule_distance_m":closest,"progress_m":progress,"ticks":ticks,"failures":failures}))
 	fixture.queue_free()
 	await physics_frame
 	await physics_frame
