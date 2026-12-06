@@ -16,6 +16,8 @@ var weighted_contact_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_
 # Separate default-off experiment; v1 remains the comparison baseline.
 var grounding_v2_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_v2",false))
 var grounding_lift := 0.0
+# Stationary-to-gait support study. Keep the qualified V2 behavior as control.
+var grounding_start_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_start",false))
 const GROUNDING_MAX_LIFT := .10
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
@@ -355,8 +357,10 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	if not weighted_contact_enabled:
 		return
 	var actor := proxy.get_parent() as CharacterBody3D
-	var eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and moving and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS and driver.state!="idle"
-	if not eligible or not is_finite(delta) or delta<=0.0 or delta>.05:
+	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS
+	var eligible := standing_eligible and moving and driver.state!="idle"
+	var stationary_lift := grounding_v2_enabled and grounding_start_enabled and standing_eligible and not eligible
+	if (not eligible and not stationary_lift) or not is_finite(delta) or delta<=0.0 or delta>.05:
 		_clear_weighted_contact("ineligible")
 		return
 	var began := Time.get_ticks_usec()
@@ -365,13 +369,13 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	var lift_report: Dictionary={}
 	if grounding_v2_enabled and classification in ["flat","uneven"]:
 		lift_report=_apply_grounding_lift(actor,floor_y,delta)
-	if classification!="uneven":
+	if classification!="uneven" or stationary_lift:
 		# Do not install flat root-lift or backward locking here. Their
 		# transition contract is a separate qualification. Unknown support
 		# fails closed; no other solver operates on this native pose.
 		# Preserve only shared visual lift, never an old terrain joint solve.
-		var retained_lift := grounding_lift if grounding_v2_enabled and classification=="flat" else 0.0
-		_clear_weighted_contact(classification)
+		var retained_lift := grounding_lift if grounding_v2_enabled and classification in ["flat","uneven"] else 0.0
+		_clear_weighted_contact("standing_"+classification if stationary_lift else classification)
 		grounding_lift=retained_lift
 		last_weighted_report["grounding_lift"]=lift_report
 		weighted_last_us=Time.get_ticks_usec()-began

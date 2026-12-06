@@ -14,6 +14,7 @@ on:
       - 'tools/asset_pipeline/courtyard/live_weighted_contact.gd.txt'
       - 'tools/asset_pipeline/courtyard/verify_live_weighted_contact.py'
       - 'tools/asset_pipeline/courtyard/verify_grounding_v2.py'
+      - 'tools/asset_pipeline/courtyard/verify_grounding_start.py'
       - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/VillageEnvironment3D.gd'
       - 'scripts/3d/GameWorld3D.gd'
@@ -159,6 +160,20 @@ jobs:
             if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-grounding-$mode.log"; then exit 1; fi
           done
           python3 tools/asset_pipeline/courtyard/verify_grounding_v2.py .
+      - name: Stationary to gait support continuity experiment
+        if: always() && steps.directional_live.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          for mode in v2 start; do
+            args=(--weighted-contact --grounding-study --grounding-v2 --grounding-transition-study)
+            if [[ "$mode" == start ]]; then args+=(--grounding-start); fi
+            CONTACT_WEIGHTED_OUT="$PWD/contact-grounding-start-$mode.json" timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/LiveWeightedContactCandidate.gd --log-file "contact-grounding-start-$mode.log" -- "${args[@]}"
+            grep -Fq 'LIVE_WEIGHTED_CONTACT: PASS' "contact-grounding-start-$mode.log"
+            if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' "contact-grounding-start-$mode.log"; then exit 1; fi
+          done
+          python3 tools/asset_pipeline/courtyard/verify_grounding_start.py .
       - name: Original human matched writing grip diagnostic
         if: always() && steps.directional_live.outcome == 'success'
         shell: bash

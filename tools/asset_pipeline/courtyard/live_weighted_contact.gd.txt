@@ -15,6 +15,8 @@ var sampler := NativeFootContact3D.new()
 var rendered := false
 var grounding_study := false
 var grounding_v2 := false
+var grounding_start := false
+var transition_study := false
 var capture_records: Array[Dictionary] = []
 var review_camera: Camera3D
 
@@ -96,6 +98,17 @@ func _capture_pose(game: Node, model: DirectionalHumanCandidate3D, label: String
 	_check(human.global_transform.is_equal_approx(original),label+": capture did not change body")
 	capture_records.append({"label":label,"body":_xyz(human.global_position),"camera":_xyz(camera.global_position),"camera_forward":_xyz(-camera.global_basis.z),"camera_fallback":game.camera_fallback,"state":model.driver.state,"bone_matrices":matrices,"soles":soles,"correction":model.last_weighted_report.duplicate(true)})
 
+# Independent readback for the stationary pre-start and post-stop intervals.
+func _standing_evidence(game: Node, human: CharacterBody3D, model: DirectionalHumanCandidate3D) -> Dictionary:
+	var clearances: Dictionary={}
+	var points := sampler.sole_world_points()
+	var supported: bool=game.human_contact_result.get("supported",false)
+	for side in range(points.size()):
+		var report := probe.sample_foot(human,points[side],supported,human.global_position.y-.85)
+		if report.get("supported",false):
+			clearances[str(side)]=float(report["clearance"])
+	return {"position":_xyz(human.position),"velocity":_xyz(human.velocity),"supported":supported,"state":model.driver.state,"lift":model.grounding_lift,"clearances":clearances}
+
 func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> void:
 	if is_instance_valid(fixture):
 		fixture.queue_free()
@@ -135,9 +148,12 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 	rig.set_pose("idle",0.0)
 	game._revalidate_contact_after_reposition()
 	await physics_frame
+	var start_frames: Array=[]
 	for i in range(24):
 		game._physics_process(DT)
 		rig._process(DT)
+		if transition_study:
+			start_frames.append(_standing_evidence(game,human,model))
 		await physics_frame
 	_check(game.human_step_motor.motor_supported(human),name+": grounded start")
 	if rendered:
@@ -160,7 +176,7 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 	var lift_frames := 0
 	var peak_lift := 0.0
 	var peak_lift_step := 0.0
-	var previous_lift := 0.0
+	var previous_lift := model.grounding_lift if transition_study else 0.0
 	var independent_missing: Dictionary={}
 	var independent_peak := 0.0
 	var independent_peak_tick := -1
@@ -269,12 +285,25 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 			reports[name]["independent_trace"]=independent_trace
 			reports[name]["grounding_lift"]={"frames":lift_frames,"peak_m":peak_lift,"peak_step_m":peak_lift_step}
 	game.mobile_move=Vector2.ZERO
+	if transition_study:
+		var stop_frames: Array=[]
+		for i in range(24):
+			game._physics_process(DT)
+			var body := human.global_transform
+			rig._process(DT)
+			_check(human.global_transform.is_equal_approx(body),name+": stopping pose cannot move capsule")
+			stop_frames.append(_standing_evidence(game,human,model))
+			await physics_frame
+		reports[name]["start_frames"]=start_frames
+		reports[name]["stop_frames"]=stop_frames
 
 func _run() -> void:
 	weighted="--weighted-contact" in OS.get_cmdline_user_args()
 	rendered="--rendered-candidate" in OS.get_cmdline_user_args()
 	grounding_study="--grounding-study" in OS.get_cmdline_user_args()
 	grounding_v2="--grounding-v2" in OS.get_cmdline_user_args()
+	grounding_start="--grounding-start" in OS.get_cmdline_user_args()
+	transition_study="--grounding-transition-study" in OS.get_cmdline_user_args()
 	if rendered:
 		if DisplayServer.get_name()=="headless":
 			push_error("Rendered candidate requires a graphics backend")
@@ -287,6 +316,7 @@ func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",true)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_weighted_contact",weighted)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_v2",grounding_v2)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_start",grounding_start)
 	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	var game = scene.instantiate()
 	root.add_child(game)
@@ -302,7 +332,7 @@ func _run() -> void:
 	game.drawing_mode=false
 	var rig := game.walker.get_node("HumanAvatar") as CharacterRig3D
 	var model := rig.production_human as DirectionalHumanCandidate3D
-	if model==null or model.weighted_contact_enabled!=weighted or model.grounding_v2_enabled!=grounding_v2:
+	if model==null or model.weighted_contact_enabled!=weighted or model.grounding_v2_enabled!=grounding_v2 or model.grounding_start_enabled!=grounding_start:
 		push_error("LIVE_WEIGHTED_CONTACT: incorrect actual model/mode")
 		quit(1)
 		return
@@ -333,12 +363,14 @@ func _run() -> void:
 	var out := FileAccess.open(OS.get_environment("CONTACT_WEIGHTED_OUT"),FileAccess.WRITE)
 	_check(out!=null,"Write qualification evidence")
 	if out!=null:
-		out.store_string(JSON.stringify({"weighted":weighted,"grounding_v2":grounding_v2,"checks":checks,"routes":reports,"failures":failures}))
+		out.store_string(JSON.stringify({"weighted":weighted,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"checks":checks,"routes":reports,"failures":failures}))
 		out.close()
 	for name in reports:
 		var summary: Dictionary=reports[name].duplicate()
 		summary.erase("physical_trace")
 		summary.erase("independent_trace")
+		summary.erase("start_frames")
+		summary.erase("stop_frames")
 		print("LIVE_WEIGHTED_ROUTE: ",name," ",JSON.stringify(summary))
 	# Explicitly release test-owned skin references. Check audio lifetime
 	# after freeing the scene; do not suppress engine leak diagnostics.
