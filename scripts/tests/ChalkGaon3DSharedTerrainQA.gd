@@ -645,6 +645,115 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 	await physics_frame
 	return report
 
+func _touch_event(index: int,point: Vector2,pressed: bool,canceled: bool=false) -> InputEventScreenTouch:
+	var event := InputEventScreenTouch.new()
+	event.index=index
+	event.position=point
+	event.pressed=pressed
+	event.canceled=canceled
+	return event
+
+## Exercise the same live scene and touch handlers, with two distinct
+## fingers, compare accepted motion against real keyboard Shift input.
+## No claim of physical touchscreen latency or ergonomic acceptance.
+func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
+	var actor: CharacterBody3D=game.walker
+	game._make_touch_controls(true)
+	game.drawing_mode=false
+	game._update_mobile_buttons()
+	await process_frame
+	var button := game.mobile_buttons.get("SPRINT") as Button
+	if button==null:
+		_check(false,"Touch sprint control installed")
+		return
+	var touch_point := button.get_global_rect().get_center()
+	_check(button.visible and not button.disabled and button.get_global_rect().size.x>=90.0,"Touch sprint visible and sized")
+	var reports: Array=[]
+	for touch in [false,true]:
+		game._reset_match_input()
+		_set_shift(false)
+		await process_frame
+		actor.position=Vector3(-35,FLOOR_Y+.86,0)
+		actor.velocity=Vector3.ZERO
+		game.yaw=0.0
+		rig.rotation.y=0.0
+		game._revalidate_contact_after_reposition()
+		rig.set_process(false)
+		for i in range(24):
+			game._physics_process(DT)
+			rig._process(DT)
+			await physics_frame
+		var start := Vector2(90,200)
+		if touch:
+			game._unhandled_input(_touch_event(4,start,true))
+			var drag := InputEventScreenDrag.new()
+			drag.index=4
+			drag.position=start+Vector2(0,-75)
+			drag.relative=Vector2(0,-75)
+			game._unhandled_input(drag)
+			game._input(_touch_event(5,touch_point,true))
+			_check(game.mobile_move_touch==4 and game.mobile_sprint_touch==5 and game.mobile_move.is_equal_approx(Vector2(0,-1)),"Independent touch movement and sprint fingers")
+			game._input(_touch_event(6,touch_point,false))
+			_check(game.mobile_sprint_touch==5,"Unowned release cannot cancel sprint")
+		else:
+			game.mobile_move=Vector2(0,-1)
+			_set_shift(true)
+			await process_frame
+		var trace: Array=[]
+		var peak := 0.0
+		for i in range(65):
+			if i==40:
+				if touch:
+					game._input(_touch_event(5,touch_point+Vector2(0,200),false))
+					_check(game.mobile_sprint_touch<0 and game.mobile_move_touch==4,"Release outside sprint preserves steering")
+				else:
+					_set_shift(false)
+					await process_frame
+			game._physics_process(DT)
+			rig._process(DT)
+			var accepted: Vector3=actor.get_meta("actual_planar_velocity",Vector3.ZERO)
+			peak=maxf(peak,Vector2(accepted.x,accepted.z).length())
+			var model := rig.production_human as DirectionalHumanCandidate3D
+			trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,model.driver.state])
+			await physics_frame
+		_check(peak>=7.90 and peak<=8.01,"Touch/keyboard reaches same legal sprint speed")
+		reports.append({"peak_mps":peak,"trace":trace})
+		game._reset_match_input()
+		_set_shift(false)
+		await process_frame
+		rig.set_process(true)
+	if reports.size()==2:
+		_check(reports[0]["trace"]==reports[1]["trace"],"Touch/keyboard sprint and release physical and animation trace parity")
+	# Reset and cancellation boundaries; no held finger survives a pause,
+	# mode switch, focus loss or phase banner.
+	game._update_mobile_buttons()
+	game._input(_touch_event(5,touch_point,true))
+	game._input(_touch_event(5,touch_point,false,true))
+	_check(game.mobile_sprint_touch<0,"Canceled sprint touch released")
+	game._input(_touch_event(5,touch_point,true))
+	_check(game.mobile_sprint_touch==5,"Sprint can reacquire after cancellation")
+	game._set_match_paused(true)
+	_check(game.mobile_sprint_touch<0,"Pause clears sprint")
+	game._input(_touch_event(5,touch_point,true))
+	_check(game.mobile_sprint_touch<0,"Paused input cannot acquire sprint")
+	game._set_match_paused(false)
+	game._update_mobile_buttons()
+	game._input(_touch_event(5,touch_point,true))
+	game._toggle_drawing()
+	_check(game.mobile_sprint_touch<0,"Drawing mode clears sprint")
+	game._toggle_drawing()
+	game._update_mobile_buttons()
+	game._input(_touch_event(5,touch_point,true))
+	game._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	_check(game.mobile_sprint_touch<0,"Focus loss clears sprint")
+	game._input(_touch_event(5,touch_point,true))
+	game.phase_banner_seconds=.1
+	game._physics_process(DT)
+	_check(game.mobile_sprint_touch<0,"Phase transition clears sprint")
+	game.phase_banner_seconds=0.0
+	game._reset_match_input()
+	print("MOBILE_SPRINT_PARITY: ",JSON.stringify({"keyboard_peak_mps":reports[0]["peak_mps"],"touch_peak_mps":reports[1]["peak_mps"],"trace_ticks":reports[0]["trace"].size(),"trace_equal":reports[0]["trace"]==reports[1]["trace"]}))
+
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
@@ -804,6 +913,8 @@ func _run() -> void:
 	if directional:
 		await _directional_routes(game,human_rig)
 		await _full_speed_diagnostic(game,human_rig)
+		if "--mobile-sprint-study" in OS.get_cmdline_user_args():
+			await _mobile_sprint_parity(game,human_rig)
 	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
 	# The rendered fixture runs a simulated 60Hz clock, but the audio
 	# mixer releases playback on real time. Mirror the independently

@@ -243,6 +243,41 @@ func _make_cpu_body() -> void:
 	if contact_follow_enabled:
 		cpu_step_motor.revalidate_contact(cpu_body)
 
+## Sprint has a separate finger owner, independent of movement/look.
+## Capture before GUI dispatch so a second finger can coexist with the
+## movement joystick. No emulated keyboard or separate movement motor.
+func _clear_mobile_sprint() -> void:
+	mobile_sprint_touch=-1
+	var button := mobile_buttons.get("SPRINT") as Button
+	if is_instance_valid(button):
+		button.set_pressed_no_signal(false)
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		if event.index==mobile_sprint_touch and (not event.pressed or event.canceled):
+			_clear_mobile_sprint()
+			get_viewport().set_input_as_handled()
+			return
+		if event.index==mobile_move_touch and (not event.pressed or event.canceled):
+			mobile_move_touch=-1
+			mobile_move=Vector2.ZERO
+			get_viewport().set_input_as_handled()
+			return
+		var sprint := mobile_buttons.get("SPRINT") as Button
+		if event.pressed and not event.canceled and mobile_sprint_touch<0 and event.index!=mobile_move_touch and not drawing_mode and not _actions_blocked() and is_instance_valid(sprint) and sprint.is_visible_in_tree() and not sprint.disabled and sprint.get_global_rect().has_point(event.position):
+			mobile_sprint_touch=event.index
+			sprint.set_pressed_no_signal(true)
+			get_viewport().set_input_as_handled()
+	elif event is InputEventScreenDrag and event.index==mobile_sprint_touch:
+		get_viewport().set_input_as_handled()
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT,NOTIFICATION_APPLICATION_PAUSED,NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
+		_clear_mobile_sprint()
+		mobile_move_touch=-1
+		mobile_move=Vector2.ZERO
+		mobile_jump=false
+
 func _unhandled_input(event: InputEvent) -> void:
 	if waiting_for_ready:
 		return
@@ -294,6 +329,8 @@ func _clear_accepted_motion() -> void:
 			# invalidates contact and arms the one-shot reset seed.
 
 func _physics_process(delta: float) -> void:
+	if _actions_blocked() or drawing_mode:
+		_clear_mobile_sprint()
 	if waiting_for_ready or match_paused or phase == "RESULT" or phase == "COIN_RESULT" or phase_banner_seconds > 0.0:
 		_clear_accepted_motion()
 		return
@@ -1208,6 +1245,7 @@ func _update_mobile_buttons() -> void:
 	var states := {
 		"PAUSE": not waiting_for_ready and not match_paused and phase!="RESULT",
 		"JUMP": not _actions_blocked(),
+		"SPRINT": not drawing_mode and not _actions_blocked(),
 		"CROUCH": not _actions_blocked(),
 		"SAVE QA": not waiting_for_ready and not match_paused,
 		"SNAP": not waiting_for_ready and not match_paused,
@@ -1225,6 +1263,8 @@ func _update_mobile_buttons() -> void:
 		var live := bool(states[caption]) and (debug_or_pause or not _actions_blocked())
 		button.disabled = not live
 		button.visible = live
+		if caption=="SPRINT" and not live:
+			_clear_mobile_sprint()
 
 func _push_nearby_crate() -> void:
 	var origin := walker.global_position + Vector3(0, 1.0, 0)
@@ -1319,6 +1359,13 @@ func _make_touch_controls(force_for_qa: bool = false) -> void:
 	mobile_buttons["CROUCH"] = _mobile_button(field, "CROUCH", -215, -245, func() -> void:
 		if not _actions_blocked():
 			_toggle_crouch())
+	var sprint := _mobile_button(field, "SPRINT", -325, -245, func() -> void: pass)
+	sprint.toggle_mode=true
+	sprint.focus_mode=Control.FOCUS_NONE
+	# Native screen touch is authoritative; mouse emulation must not latch
+	# the button independently of its owned touch ID.
+	sprint.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	mobile_buttons["SPRINT"]=sprint
 	mobile_buttons["DRAW"] = _mobile_button(field, "DRAW", -105, -165, _toggle_drawing)
 	mobile_buttons["FIND"] = _mobile_button(field, "FIND", -215, -165, _request_interact)
 	mobile_buttons["ARGUE"] = _mobile_button(field, "ARGUE", -105, -85, _request_argument)
@@ -1917,6 +1964,7 @@ func _reset_match_input(clear_motion: bool = true) -> void:
 	mobile_move = Vector2.ZERO
 	mobile_move_touch = -1
 	mobile_jump = false
+	_clear_mobile_sprint()
 	locomotion.reset_jump(Input.is_key_pressed(KEY_SPACE))
 	find_interact_requested = false
 
@@ -1960,7 +2008,7 @@ func _make_readiness_panel() -> void:
 	stack.add_theme_constant_override("separation", 12)
 	readiness_panel.add_child(stack)
 	var guide := Label.new()
-	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nOne continuous valid stroke counts as one mark. Walk close enough for the chalk to touch, stop, then draw.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls."
+	guide.text = "CHALK GAON — HOW TO PLAY\nDraw as many chalk marks as you can on your side in 40 seconds.\nOne continuous valid stroke counts as one mark. Walk close enough for the chalk to touch, stop, then draw.\nHide marks under movable covers. Call heads or tails at the meeting.\nTake turns searching for 30 seconds. Most unstruck marks wins.\n\nWASD: walk • Mouse: look • F: chalk mode\nLeft drag: draw • E: inspect cover or strike nearby chalk\nH / T: coin call • Q: interrupt CPU once • Esc: pause\nTouch: use movement, look and action controls. Hold SPRINT with a second finger while moving."
 	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	guide.add_theme_font_size_override("font_size", 20)
 	stack.add_child(guide)
@@ -2234,6 +2282,9 @@ func _resize_match_viewport() -> void:
 	var window := get_tree().root
 	var preferred := Vector2i(1280, 720) if window.size.x >= window.size.y else Vector2i(720, 1280)
 	if window.content_scale_size != preferred:
+		_clear_mobile_sprint()
+		mobile_move_touch=-1
+		mobile_move=Vector2.ZERO
 		window.content_scale_size = preferred
 
 func _show_phase_banner(label: String, phase_duration: float) -> void:

@@ -29,6 +29,7 @@ var mobile_move := Vector2.ZERO
 var mobile_move_touch := -1
 var mobile_start := Vector2.ZERO
 var mobile_jump := false
+var mobile_sprint_touch := -1
 var material_textures: Dictionary = {}
 var normal_textures: Dictionary = {}
 var surface_material_cache: Dictionary = {}
@@ -401,7 +402,7 @@ func _physics_process(delta: float) -> void:
 	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var move := (right * direction.x - forward * direction.y)
-	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) else 5.0) * (0.5 if crouched else 1.0)
+	var speed := (8.0 if Input.is_key_pressed(KEY_SHIFT) or mobile_sprint_touch>=0 else 5.0) * (0.5 if crouched else 1.0)
 	var desired := _desired_horizontal_motion(move, speed, delta)
 	var on_ground := human_step_motor.motor_supported(walker) if contact_follow_enabled else walker.is_on_floor()
 	var flat := VillageLocomotion3D.horizontal_velocity(walker.velocity, desired, on_ground, delta)
