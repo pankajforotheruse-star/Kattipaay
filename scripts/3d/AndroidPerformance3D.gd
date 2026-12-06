@@ -15,11 +15,30 @@ var max_frame_ms := 0.0
 var display_label: Label
 var candidate_observed_samples := 0
 var candidate_fallback_samples := 0
+# One process session can contain several scene instances (replay).
+static var qa_session_id := ""
+var qa_segment_id := ""
+var segment_started_unix := 0.0
+var active_phase_seconds: Dictionary = {}
+var active_frame_histogram := PackedInt32Array()
+var active_frame_count := 0
+var active_seconds := 0.0
+var active_stalls := 0
+var active_max_ms := 0.0
+var interrupted_intervals := 0
+var prior_tick_us := 0
+var prior_active_phase := ""
+var last_candidate_status: Dictionary = {}
+var snapshot_sequence := 0
 
 func _ready() -> void:
 	enabled = bool(ProjectSettings.get_setting("chalk_gaon/3d_profile_enabled", false))
 	set_process(enabled)
 	if enabled:
+		segment_started_unix=Time.get_unix_time_from_system()
+		if qa_session_id.is_empty():
+			qa_session_id="%s-%s-%s" % [OS.get_process_id(),str(segment_started_unix),Time.get_ticks_usec()]
+		qa_segment_id="%s-%s" % [qa_session_id,Time.get_ticks_usec()]
 		var layer := CanvasLayer.new()
 		layer.name = "PerformanceQA"
 		add_child(layer)
@@ -35,6 +54,14 @@ func _process(delta: float) -> void:
 	if not enabled:
 		return
 	_record_frame_delta(delta * 1000.0)
+	# Measure consecutive live-play wall-clock intervals, not a capped
+	# engine delta, paused/menu time or a gap while the app was suspended.
+	var phase := _active_phase()
+	var now := Time.get_ticks_usec()
+	if prior_tick_us>0 and not phase.is_empty() and not prior_active_phase.is_empty():
+		_record_live_interval(float(now-prior_tick_us)/1000000.0,prior_active_phase)
+	prior_tick_us=now
+	prior_active_phase=phase
 	elapsed += delta
 	if elapsed < SAMPLE_SECONDS:
 		return
@@ -46,6 +73,7 @@ func _process(delta: float) -> void:
 	var physics_ms := float(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)) * 1000.0
 	add_measurement(frame_ms, draw_calls, memory_bytes, physics_ms, false)
 	var status := _candidate_status()
+	last_candidate_status=status
 	if bool(status["requested"]):
 		if bool(status["qualified"]):
 			candidate_observed_samples+=1
@@ -66,6 +94,36 @@ func add_measurement(frame_ms: float, draw_calls: float, memory_bytes: float, ph
 		"frame_ms": frame_ms, "draw_calls": draw_calls,
 		"memory_bytes": memory_bytes, "physics_ms": physics_ms
 	})
+
+func _active_phase() -> String:
+	var world := get_parent()
+	if not is_instance_valid(world) or not world.has_method("_revalidate_contact_after_reposition"):
+		return ""
+	if bool(world.get("waiting_for_ready")) or bool(world.get("match_paused")):
+		return ""
+	var phase := str(world.get("phase"))
+	if phase not in ["DRAWING","SEARCHING"]:
+		return ""
+	return "PRACTICE" if bool(world.get("practice_active")) else phase
+
+func _record_live_interval(seconds: float, phase: String) -> void:
+	if not is_finite(seconds) or seconds<=0.0 or phase not in ["DRAWING","SEARCHING","PRACTICE"]:
+		return
+	# Count long gaps explicitly, but never let a background/suspend gap
+	# satisfy the sustained active-play duration requirement.
+	if seconds>1.0:
+		interrupted_intervals+=1
+		return
+	var ms := seconds*1000.0
+	if active_frame_histogram.is_empty():
+		active_frame_histogram.resize(401)
+	active_frame_histogram[clampi(roundi(ms*2.0),0,400)]+=1
+	active_frame_count+=1
+	active_seconds+=seconds
+	active_phase_seconds[phase]=float(active_phase_seconds.get(phase,0.0))+seconds
+	active_max_ms=maxf(active_max_ms,ms)
+	if ms>200.0:
+		active_stalls+=1
 
 ## Histogram records actual frame deltas every frame, with 0.5ms buckets
 ## (0..200ms). CSV samples remain low-frequency to minimize storage writes.
@@ -95,7 +153,7 @@ func _frame_percentile(percentile: float) -> float:
 func _candidate_status() -> Dictionary:
 	var requested := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_human_candidate",false))
 	var flags: Dictionary={}
-	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_packaged_asset"]:
+	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_packaged_asset"]:
 		flags[key]=bool(ProjectSettings.get_setting("chalk_gaon/"+key,false))
 	var world := get_parent()
 	var installed := false
@@ -110,7 +168,7 @@ func _candidate_status() -> Dictionary:
 				if model!=null:
 					installed=model.installed
 					verified=model.packaged_asset_verified
-					active=model.weighted_contact_enabled and model.grounding_v2_enabled and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
+					active=model.weighted_contact_enabled and model.grounding_v2_enabled and model.grounding_start_enabled==bool(flags["3d_directional_grounding_start"]) and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
 	var qualified := requested and installed and verified and active
 	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":DirectionalHumanCandidate3D.PACKAGED_SHA256 if verified else ""}
 
@@ -132,6 +190,18 @@ func summary() -> Dictionary:
 		"qa_candidate": _candidate_status(),
 		"candidate_observed_samples": candidate_observed_samples,
 		"candidate_fallback_samples": candidate_fallback_samples,
+		"qa_session_id": qa_session_id if enabled else "",
+		"qa_segment_id": qa_segment_id,
+		"snapshot_sequence": snapshot_sequence,
+		"segment_started_unix": segment_started_unix,
+		"snapshot_unix": Time.get_unix_time_from_system(),
+		"active_seconds": active_seconds,
+		"active_phase_seconds": active_phase_seconds.duplicate(),
+		"active_frame_count": active_frame_count,
+		"active_frame_histogram_0_5ms": Array(active_frame_histogram),
+		"active_frame_over_200ms": active_stalls,
+		"active_max_frame_ms": active_max_ms,
+		"interrupted_intervals": interrupted_intervals,
 		"sample_count": count,
 		"frame_p50_ms": _frame_percentile(0.50),
 		"frame_p95_ms": _frame_percentile(0.95),
@@ -170,6 +240,18 @@ func export_report() -> bool:
 	var file := FileAccess.open("user://chalk_gaon_3d_perf_summary.json", FileAccess.WRITE)
 	if file == null:
 		return false
-	file.store_string(JSON.stringify(summary(), "  "))
+	snapshot_sequence+=1
+	var report := summary()
+	file.store_string(JSON.stringify(report, "  "))
 	file.close()
+	# Append snapshots rather than summing multiple exports of one scene.
+	# Only the explicit QA build writes the persistent session journal.
+	if enabled and not str(report["qa_build_revision"]).is_empty() and not qa_segment_id.is_empty():
+		var path := "user://chalk_gaon_3d_perf_sessions.jsonl"
+		var journal := FileAccess.open(path,FileAccess.READ_WRITE if FileAccess.file_exists(path) else FileAccess.WRITE)
+		if journal==null:
+			return false
+		journal.seek_end()
+		journal.store_line(JSON.stringify(report))
+		journal.close()
 	return true

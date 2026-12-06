@@ -50,3 +50,12 @@
 - Only the exact latest feature-branch commit with passing workflows is considered code-verified.
 
 **Merge policy:** No merge or direct edits to `main`. Do not merge the 3D feature branch until the owner explicitly approves and human/device release gates are met.
+
+
+## Candidate handset qualification (stationary grounding)
+
+The candidate QA APK uses package `com.chalkgaon.ghostlines.candidateqa` so it can coexist with the baseline. Both builds must come from the same revision and quality tier. The candidate must display CANDIDATE, not FALLBACK / INVALID. Build and collect using the explicit baseline/candidate argument. The new candidate build enables the stationary support flag; older QA APKs do not satisfy this protocol.
+
+1. Install the two signed debug QA APKs of the same revision/tier; use one connected physical Android device. Run each profile in comparable initial thermal conditions, same screen settings and gameplay route. Play repeated complete matches for at least 30 **active** minutes per profile, including drawing, both searches, slopes, curbs, roofs, jumps and writing. Do not count menus, pause, or background time. Export SAVE QA at the end of each scene before leaving; match result also exports automatically. The append-only journal deduplicates repeated saves of one scene, retains earlier scenes within the same process, and rejects mixed builds.
+2. Collect baseline: `bash scripts/android_3d_qa.sh collect build/device-baseline baseline`. Collect candidate: `bash scripts/android_3d_qa.sh collect build/device-candidate candidate`. Capture before/after thermal and memory evidence separately and retain screenshots. Start each 30-minute run in a fresh app process; no background pauses or force-stop during the run. The collector does not install or launch either app.
+3. Run `python3 scripts/analyze_3d_device_qa.py build/device-baseline build/device-candidate --target-fps 30` (entry) or `--target-fps 60` (mid-tier). The explicit provisional timing gates use mean FPS >=95% target, p95 <= frame budget + .5ms, candidate p99 <= 2 budgets + .5ms, and candidate p95 within max(2ms,10%) of baseline. Active wall-clock interval histograms exclude menu and suspension gaps >1s; gaps are counted separately. The tool rejects missing/mixed/fallback/desktop/short/overlapping evidence. A timing PASS does not certify thermals, memory growth, GPU presentation, screenshot quality or gameplay feel; those require manual physical-device review. No such result exists until actual evidence is collected.

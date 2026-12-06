@@ -2,7 +2,7 @@ name: 3D Android candidate QA APK
 on:
   push:
     branches: [feature/chalk-gaon-3d-migration]
-    paths: ['assets/3d/production/**', '.github/workflows/3d-android-candidate-qa.yml', 'scripts/android_3d_qa.sh', 'export_presets.cfg', 'scripts/3d/**', 'scripts/ui/HomeScreen.gd']
+    paths: ['assets/3d/production/**', '.github/workflows/3d-android-candidate-qa.yml', 'scripts/android_3d_qa.sh', 'scripts/*3d_device_qa.py', 'export_presets.cfg', 'scripts/3d/**', 'scripts/ui/HomeScreen.gd']
   workflow_dispatch:
     inputs:
       quality:
@@ -25,6 +25,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Device evidence parser synthetic tests
+        run: python3 -m unittest discover -s scripts -p 'test_analyze_3d_device_qa.py'
       - name: Install Android platform 34
         run: |
           set -euo pipefail

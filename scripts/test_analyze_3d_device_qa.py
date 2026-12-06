@@ -1,0 +1,57 @@
+"""Synthetic evidence parser tests, not handset performance evidence."""
+import copy
+import unittest
+from analyze_3d_device_qa import summarize, FLAGS, DIGEST
+
+def row(segment="a",sequence=1,begin=100.,candidate=True):
+    hist=[0]*401
+    hist[40]=500
+    return {"qa_session_id":"session","qa_segment_id":segment,"snapshot_sequence":sequence,
+            "schema":"chalk_gaon_3d_perf_v1","platform":"Android","qa_build_revision":"a"*40,"qa_quality":"balanced",
+            "qa_candidate":{"requested":candidate,"qualified":candidate,"installed":candidate,"packaged_asset_verified":candidate,"asset_sha256":DIGEST if candidate else "","flags":dict.fromkeys(FLAGS,candidate)},
+            "candidate_observed_samples":20 if candidate else 0,"candidate_fallback_samples":0,
+            "active_frame_histogram_0_5ms":hist,"active_frame_count":500,"active_seconds":10.,"active_phase_seconds":{"DRAWING":5.,"SEARCHING":5.},
+            "segment_started_unix":begin,"snapshot_unix":begin+11.,"active_frame_over_200ms":0,"interrupted_intervals":0}
+
+class DeviceEvidence(unittest.TestCase):
+    def test_dedup_and_merge(self):
+        a,b=row(),row("b",begin=112.)
+        old=copy.deepcopy(a)
+        old["snapshot_sequence"]=0
+        result=summarize([old,a,b],b,True,minimum=20)
+        self.assertEqual(result["frames"],1000)
+        self.assertEqual(result["active_seconds"],20)
+        self.assertEqual(result["p95_ms"],20)
+    def test_short_session(self):
+        a=row()
+        with self.assertRaises(ValueError):
+            summarize([a],a,True)
+    def test_fallback(self):
+        a=row()
+        a["candidate_fallback_samples"]=1
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+    def test_desktop(self):
+        a=row()
+        a["platform"]="Linux"
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+    def test_overlap(self):
+        a,b=row(),row("b",begin=105.)
+        with self.assertRaises(ValueError):
+            summarize([a,b],b,True,minimum=20)
+    def test_mixed_build(self):
+        a,b=row(),row("b",begin=112.)
+        a["qa_build_revision"]="b"*40
+        with self.assertRaises(ValueError):
+            summarize([a,b],b,True,minimum=20)
+    def test_baseline(self):
+        a=row(candidate=False)
+        self.assertEqual(summarize([a],a,False,minimum=10)["mean_fps"],50)
+    def test_missing_latest_snapshot(self):
+        a,b=row(),row(sequence=2)
+        with self.assertRaises(ValueError):
+            summarize([a],b,True,minimum=10)
+
+if __name__=="__main__":
+    unittest.main()

@@ -8,11 +8,15 @@ var frame_intervals: Array[int] = []
 var prior_us := 0
 var grounding_v2 := false
 var grounding_frames := 0
+var grounding_start := false
+var stationary_grounding_frames := 0
 
 func _initialize() -> void:
 	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact"]:
 		ProjectSettings.set_setting("chalk_gaon/"+key,true)
 	grounding_v2="--grounding-v2" in OS.get_cmdline_user_args()
+	grounding_start="--grounding-start" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_start",grounding_start)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_v2",grounding_v2)
 	super._initialize()
 
@@ -23,11 +27,13 @@ func _validate_rendered_frame(game: Node3D) -> bool:
 	if rig==null:
 		return false
 	var candidate := rig.production_human as DirectionalHumanCandidate3D
-	if candidate==null or not candidate.installed or not candidate.weighted_contact_enabled or not game.contact_follow_enabled or candidate.grounding_v2_enabled!=grounding_v2:
+	if candidate==null or not candidate.installed or not candidate.weighted_contact_enabled or not game.contact_follow_enabled or candidate.grounding_v2_enabled!=grounding_v2 or candidate.grounding_start_enabled!=grounding_start:
 		return false
 	candidate_frames+=1
 	if candidate.grounding_lift>.001:
 		grounding_frames+=1
+		if str(candidate.last_weighted_report.get("mode","")).begins_with("standing_"):
+			stationary_grounding_frames+=1
 	var state := candidate.driver.state
 	states[state]=int(states.get(state,0))+1
 	if int(candidate.last_weighted_report.get("accepted",0))>0:
@@ -40,10 +46,10 @@ func _validate_rendered_frame(game: Node3D) -> bool:
 
 func _run() -> void:
 	await super._run()
-	if not rendered_acceptance or candidate_frames<1000 or frame_intervals.size()<999 or (grounding_v2 and grounding_frames<5):
+	if not rendered_acceptance or candidate_frames<1000 or frame_intervals.size()<999 or (grounding_v2 and grounding_frames<5) or (grounding_start and stationary_grounding_frames<5):
 		push_error("FULL_CANDIDATE_MATCH: missing rendered candidate coverage")
 		quit(1)
 		return
 	frame_intervals.sort()
 	var n := frame_intervals.size()
-	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
+	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
