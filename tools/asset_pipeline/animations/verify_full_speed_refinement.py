@@ -57,15 +57,18 @@ def study(reference, baseline, trials):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('paths',nargs='+',type=pathlib.Path)
-    parser.add_argument('--slope-only',action='store_true')
+    selection=parser.add_mutually_exclusive_group()
+    selection.add_argument('--slope-only',action='store_true')
+    selection.add_argument('--combined-only',action='store_true')
     parser.add_argument('--combined',type=pathlib.Path)
     args=parser.parse_args()
     paths=args.paths
-    assert len(paths)==(4 if args.slope_only else 5)
+    assert len(paths)==(4 if args.slope_only or args.combined_only else 5)
     reference, baseline, *inputs=[json.loads(p.read_text()) for p in paths[:-1]]
-    trials=list(zip(('slope_priority',) if args.slope_only else ('short_blend','slope_priority'),inputs))
+    names=('combined',) if args.combined_only else ('slope_priority',) if args.slope_only else ('short_blend','slope_priority')
+    trials=list(zip(names,inputs))
     if args.combined:
-        assert not args.slope_only
+        assert not args.slope_only and not args.combined_only
         trials.append(('combined',json.loads(args.combined.read_text())))
     report=study(reference,baseline,trials)
     paths[-1].write_text(json.dumps(report,indent=2,allow_nan=False))

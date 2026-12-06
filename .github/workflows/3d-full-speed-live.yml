@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered, headless-refinement, rendered-slope]
+        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -64,7 +64,7 @@ jobs:
           shutil.copyfile(b,'assets/3d/production/human-full-speed-candidate.glb')
           PY
       - name: Install software-rendered fixture dependencies
-        if: matrix.mode == 'rendered' || matrix.mode == 'rendered-slope'
+        if: startsWith(matrix.mode, 'rendered')
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri ffmpeg
@@ -80,13 +80,14 @@ jobs:
           variants=(reference candidate)
           if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority combined); fi
           if [[ "$MODE" == rendered-slope ]]; then variants=(reference candidate slope-priority); fi
+          if [[ "$MODE" == rendered-combined ]]; then variants=(reference candidate combined); fi
           for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
             if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
             if [[ "$variant" == short-blend || "$variant" == combined ]]; then args+=(--short-fast-blend-study); fi
             if [[ "$variant" == slope-priority || "$variant" == combined ]]; then args+=(--slope-leg-priority-study); fi
             export FULL_SPEED_REPORT="$PWD/speed-$variant.json"
-            if [[ "$MODE" == rendered || "$MODE" == rendered-slope ]]; then
+            if [[ "$MODE" == rendered* ]]; then
               rm -rf full-speed-frames full-speed-motion
               args+=(--full-speed-motion-review)
               timeout 900s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --verbose --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
@@ -118,6 +119,9 @@ jobs:
           elif [[ "$MODE" == rendered-slope ]]; then
             python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-slope-priority.json speed-slope-comparison.json
             python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-slope-priority.json speed-slope-refinement.json --slope-only
+          elif [[ "$MODE" == rendered-combined ]]; then
+            python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-combined.json speed-combined-comparison.json
+            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-combined.json speed-combined-refinement.json --combined-only
           fi
       - uses: actions/upload-artifact@v4
         if: always()

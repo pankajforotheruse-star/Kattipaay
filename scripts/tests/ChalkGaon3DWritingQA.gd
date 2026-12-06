@@ -5,6 +5,7 @@ var failures: Array[String] = []
 var rendered := false
 var directional := false
 var full_speed := false
+var combined_refinement := false
 var natural_stance := false
 var writing_matrix := false
 var composition := false
@@ -21,6 +22,10 @@ func _run() -> void:
 	full_speed="--full-speed-candidate" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",full_speed)
 	_check(not full_speed or directional,"Full-speed writing requires directional candidate")
+	combined_refinement="--combined-movement-refinement" in OS.get_cmdline_user_args()
+	_check(not combined_refinement or full_speed,"Refined writing requires full-speed candidate")
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_fast_transition_study",combined_refinement)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",combined_refinement)
 	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
 	writing_matrix="--writing-matrix" in OS.get_cmdline_user_args()
 	composition="--camera-composition" in OS.get_cmdline_user_args()
@@ -83,6 +88,8 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 		_check(candidate.full_speed_enabled==full_speed and candidate.driver.full_speed_enabled==full_speed,"Actual writing model matches requested speed profile")
 		if full_speed:
 			_check(candidate.driver.clips.size()==31,"Full-speed writing uses all 31 pinned clips")
+		_check(candidate.driver.fast_transition_study==combined_refinement and candidate.slope_leg_priority_study==combined_refinement,"Exact writing movement refinement flags")
+		report["combined_refinement"]=combined_refinement
 		report["full_speed"]=candidate.full_speed_enabled
 		report["writing_pose"]=candidate.writing_pose_report.duplicate(true)
 		var support_probe := NativeTerrainSupport3D.new()
