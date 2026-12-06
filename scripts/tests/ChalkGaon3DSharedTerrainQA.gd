@@ -6,6 +6,9 @@ const DT := 1.0/60.0
 const FLOOR_Y := 12.0
 var failures: Array[String] = []
 var checks := 0
+var speed_study := false
+var speed_candidate := false
+var speed_rendered := false
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -26,6 +29,15 @@ func _platform(parent: Node3D, center: Vector3, size: Vector3) -> void:
 	body.add_child(collision)
 	parent.add_child(body)
 	body.position=center
+	if speed_rendered:
+		var visual := MeshInstance3D.new()
+		var mesh := BoxMesh.new()
+		mesh.size=size
+		visual.mesh=mesh
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color=Color(.52,.39,.25)
+		visual.material_override=mat
+		body.add_child(visual)
 
 ## Repeat actual human input and actual CPU route on independent lanes.
 ## The two modes share identical physical fixtures; a long drop must not
@@ -181,10 +193,11 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 		return
 	var human: CharacterBody3D=game.walker
 	var center := Vector3(-35,FLOOR_Y,0)
-	_platform(game,center-Vector3.UP*.2,Vector3(17,.4,17))
+	_platform(game,center-Vector3.UP*.2,Vector3(24 if speed_study else 17,.4,24 if speed_study else 17))
 	var headings := [Vector2(0,-1),Vector2(1,-1),Vector2.RIGHT,Vector2(1,1),Vector2(0,1),Vector2(-1,1),Vector2.LEFT,Vector2(-1,-1)]
 	var expected := ["jog","forward_right","strafe_right","backward_right","backward","backward_left","strafe_left","forward_left"]
 	var result: Array=[]
+	var speed_headings := ["forward","forward_right","right","backward_right","backward","backward_left","left","forward_left"]
 	rig.set_process(false)
 	for sprint in [false,true]:
 		var shift := InputEventKey.new()
@@ -220,7 +233,11 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 			var peak_penetration := 0.0
 			var max_pose_step := 0.0
 			var prior_pose: Array[Quaternion]=[]
-			for tick in range(50):
+			var trace: Array=[]
+			var settled_peak := 0.0
+			var near_frames := 0
+			var total_ticks := 80 if speed_study else 50
+			for tick in range(total_ticks):
 				game._physics_process(DT)
 				var pose_before := human.global_transform
 				rig._process(DT)
@@ -230,7 +247,10 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 					var q := model.skeleton.get_bone_pose_rotation(bone)
 					_check(q.is_finite() and q.is_normalized(),"Full speed bone rotation finite")
 					if prior_pose.size()>bone:
-						max_pose_step=maxf(max_pose_step,q.angle_to(prior_pose[bone]))
+						var step := q.angle_to(prior_pose[bone])
+						max_pose_step=maxf(max_pose_step,step)
+						if tick>=30:
+							settled_peak=maxf(settled_peak,step)
 					pose.append(q)
 				prior_pose=pose
 				var points := model.weighted_contact.sole_world_points()
@@ -239,6 +259,7 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 					var v: Vector3=human.get_meta("actual_planar_velocity")
 					sum_speed+=Vector2(v.x,v.z).length()
 					frames+=1
+					var before_pairs := count
 					if points.size()==2 and prior.size()==2:
 						for side in range(2):
 							for j in range(points[side].size()):
@@ -250,12 +271,22 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 								if absf(now.y-FLOOR_Y)<=.025 and absf(old.y-FLOOR_Y)<=.025:
 									sum_drift+=Vector2(now.x-old.x,now.z-old.z).length()/DT
 									count+=1
+					near_frames+=int(count>before_pairs)
+				if speed_study:
+					trace.append([human.position.x,human.position.y,human.position.z,human.velocity.x,human.velocity.y,human.velocity.z,game.human_contact_result["supported"]])
+				if speed_rendered and tick in [36,47,58,69,79]:
+					game._update_player_camera(DT,true)
+					_check(game.camera_rig.view_valid and rig.visible,"Actual speed camera valid")
+					await RenderingServer.frame_post_draw
+					var img := root.get_texture().get_image()
+					_check(img!=null and not img.is_empty() and img.save_png("res://full-speed-frames/%s_%02d_%02d.png" % ["sprint" if sprint else "run",i,tick])==OK,"Full-speed rendered frame")
 				prior=points
 				await physics_frame
 			var target := 8.0 if sprint else 5.0
-			_check(frames==20 and absf(sum_speed/20.0-target)<.05,"Actual full gameplay speed reached")
-			_check(model.driver.state==expected[i],"Full speed authored direction selected")
-			result.append({"sprint":sprint,"state":model.driver.state,"mean_speed_mps":sum_speed/20.0,"playback_rate":model.driver.rate,"near_floor_vertex_pairs":count,"mean_vertex_drift_mps":sum_drift/maxi(1,count) if count>0 else -1.0,"peak_penetration_m":peak_penetration,"max_pose_step_rad":max_pose_step})
+			_check(frames==total_ticks-30 and absf(sum_speed/float(frames)-target)<.05,"Actual full gameplay speed reached")
+			var expected_state := ("sprint_" if sprint else "run_")+str(speed_headings[i]) if speed_candidate else str(expected[i])
+			_check(model.driver.state==expected_state,"Full speed authored direction selected: "+expected_state)
+			result.append({"sprint":sprint,"heading":speed_headings[i],"state":model.driver.state,"mean_speed_mps":sum_speed/float(frames),"playback_rate":model.driver.rate,"near_floor_vertex_pairs":count,"near_floor_frames":near_frames,"measured_frames":frames,"mean_vertex_drift_mps":sum_drift/maxi(1,count) if count>0 else -1.0,"peak_penetration_m":peak_penetration,"max_pose_step_rad":max_pose_step,"settled_pose_step_rad":settled_peak,"trace":trace})
 	var release := InputEventKey.new()
 	release.keycode=KEY_SHIFT
 	release.physical_keycode=KEY_SHIFT
@@ -263,12 +294,35 @@ func _full_speed_diagnostic(game: Node,rig: CharacterRig3D) -> void:
 	Input.parse_input_event(release)
 	game.mobile_move=Vector2.ZERO
 	rig.set_process(true)
-	print("LIVE_FULL_SPEED_DIAGNOSTIC: ",JSON.stringify(result))
+	var diagnostics: Array=[]
+	for row in result:
+		var compact: Dictionary=row.duplicate()
+		compact.erase("trace")
+		diagnostics.append(compact)
+	print("LIVE_FULL_SPEED_DIAGNOSTIC: ",JSON.stringify(diagnostics))
+	if speed_study:
+		var out := OS.get_environment("FULL_SPEED_REPORT")
+		if not out.is_empty():
+			var file := FileAccess.open(out,FileAccess.WRITE)
+			_check(file!=null,"Full speed evidence file")
+			if file!=null:
+				file.store_string(JSON.stringify({"candidate":speed_candidate,"routes":result}))
+				file.close()
 
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
 	var directional := "--directional-human-candidate" in OS.get_cmdline_user_args()
+	speed_study="--full-speed-study" in OS.get_cmdline_user_args()
+	speed_candidate="--full-speed-candidate" in OS.get_cmdline_user_args()
+	speed_rendered=speed_study and DisplayServer.get_name()!="headless"
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",speed_candidate)
+	if speed_study:
+		for key in ["3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset"]:
+			ProjectSettings.set_setting("chalk_gaon/"+key,true)
+		if speed_rendered:
+			root.size=Vector2i(1280,720)
+			DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://full-speed-frames"))
 	ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",visual_handoff)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",directional)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
@@ -280,6 +334,13 @@ func _run() -> void:
 	root.add_child(game)
 	await physics_frame
 	await process_frame
+	if speed_rendered:
+		for i in range(180):
+			if game.navigation_ready:
+				break
+			await process_frame
+		game._start_ready_match()
+		_check(not game.waiting_for_ready and not game.readiness_panel.visible,"Actual ready transition for rendered study")
 	game.set_process(false)
 	game.set_physics_process(false)
 	game.waiting_for_ready=false

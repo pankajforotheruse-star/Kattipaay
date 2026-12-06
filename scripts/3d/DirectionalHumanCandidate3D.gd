@@ -4,6 +4,9 @@ extends ProductionHuman3D
 ## by the pinned-artifact QA workflow. Never silently replace production art.
 const DIRECTIONAL_ASSET := "res://assets/3d/production/human-directional-candidate.glb"
 const PACKAGED_ASSET := "res://assets/3d/production/human-directional-candidate.bin"
+const FULL_SPEED_ASSET := "res://assets/3d/production/human-full-speed-candidate.glb"
+const FULL_SPEED_SHA256 := "45e4610b2d09804f7f879d6e5474c3ddd9a7c3b89c4ee739fa46797fe8d2bb22"
+var full_speed_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_full_speed",false))
 const PACKAGED_SHA256 := "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
 var packaged_asset_verified := false
 var driver := NativeLocomotion3D.new()
@@ -52,6 +55,8 @@ var writing_squat_solved := 0
 var writing_neutral_ankles: Array[Basis]=[]
 
 func _asset_path() -> String:
+	if full_speed_enabled:
+		return FULL_SPEED_ASSET
 	return PACKAGED_ASSET if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)) else DIRECTIONAL_ASSET
 
 ## Use the identical GLTFDocument generation path proven with this
@@ -78,7 +83,8 @@ func _load_model_scene(path: String) -> Node3D:
 	else:
 		# Desktop and editor must use the same immutable bytes as Android.
 		# A correctly named but changed GLB is not a qualified candidate.
-		if FileAccess.get_sha256(path)!=PACKAGED_SHA256:
+		var digest := FULL_SPEED_SHA256 if path==FULL_SPEED_ASSET else PACKAGED_SHA256
+		if FileAccess.get_sha256(path)!=digest:
 			print("LIVE_DIRECTIONAL_IMPORT_REJECTED: digest mismatch")
 			return null
 		code=document.append_from_file(ProjectSettings.globalize_path(path),state)
@@ -118,7 +124,7 @@ func install() -> bool:
 		return _install_rejected("anatomical alignment="+str(_anatomical_forward().dot(Vector3.FORWARD)))
 	driver.phase_timing_v2=true
 	driver.walk_calibration_v3=true
-	if not driver.install_eight_way(player):
+	if not driver.install_eight_way(player,full_speed_enabled):
 		return _install_rejected("eight-way clip inventory="+str(player.get_animation_list()))
 	if not driver.enable_snapshot_blend(skeleton):
 		return _install_rejected("snapshot binding")
@@ -482,7 +488,7 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 		grounding_reset_sequence=packet_sequence
 		grounding_reset_ticks=maxi(0,grounding_reset_ticks-1)
 	var actor := proxy.get_parent() as CharacterBody3D
-	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS
+	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.is_standing_gait()
 	var eligible := standing_eligible and moving and driver.state!="idle"
 	var stationary_lift := grounding_v2_enabled and grounding_start_enabled and standing_eligible and not eligible
 	if (not eligible and not stationary_lift) or not is_finite(delta) or delta<=0.0 or delta>.1:
@@ -600,6 +606,6 @@ func reset_authored_motion() -> void:
 		for index in native_rotations:
 			skeleton.set_bone_pose_rotation(int(index),native_rotations[index])
 		native_rotations.clear()
-		driver.install_eight_way(player)
+		driver.install_eight_way(player,full_speed_enabled)
 		driver.enable_snapshot_blend(skeleton)
 		current_clip=driver.state

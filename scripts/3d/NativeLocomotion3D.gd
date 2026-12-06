@@ -11,6 +11,18 @@ const LOOPS := ["idle", "walk", "jog", "crouch_idle", "crouch_walk", "air"]
 const DIRECTION_REQUIRED := {"backward":"walking_backwards", "strafe_left":"running_strafe_left", "strafe_right":"running_strafe_right"}
 const DIRECTION_HYSTERESIS := 0.12
 const DIAGONAL_REQUIRED := {"forward_left":"walk_forward_left","forward_right":"walk_forward_right","backward_left":"walk_backward_left","backward_right":"walk_backward_right"}
+# Separately qualified run/sprint tiers. Never silently substitute a
+# missing clip or alter the original 15-clip walking library.
+const FULL_SPEED_REQUIRED := {
+	"run_forward":"run_forward","run_forward_right":"run_forward_right",
+	"run_right":"run_right","run_backward_right":"run_backward_right",
+	"run_backward":"run_backward","run_backward_left":"run_backward_left",
+	"run_left":"run_left","run_forward_left":"run_forward_left",
+	"sprint_forward":"sprint_forward","sprint_forward_right":"sprint_forward_right",
+	"sprint_right":"sprint_right","sprint_backward_right":"sprint_backward_right",
+	"sprint_backward":"sprint_backward","sprint_backward_left":"sprint_backward_left",
+	"sprint_left":"sprint_left","sprint_forward_left":"sprint_forward_left"
+}
 const EIGHT_WAY_HYSTERESIS := 0.045
 const EIGHT_WAY_BLEND := 0.24
 # Avoid nested crossfade restarts on transient acceleration headings.
@@ -52,6 +64,8 @@ var spawn_elapsed := 0.0
 var directional_enabled := false
 var lateral_walk_profile := false
 var eight_way_enabled := false
+var full_speed_enabled := false
+var sprinting := false
 var pending_gait := ""
 var pending_gait_seconds := 0.0
 var snapshot_blend_enabled := false
@@ -69,10 +83,10 @@ func install_directional(candidate: AnimationPlayer) -> bool:
 
 ## The expanded library is separately qualified; never infer its presence
 ## from a partial set or enable it silently on the original gameplay path.
-func install_eight_way(candidate: AnimationPlayer) -> bool:
-	return _install(candidate,true,true)
+func install_eight_way(candidate: AnimationPlayer, enable_full_speed: bool = false) -> bool:
+	return _install(candidate,true,true,enable_full_speed)
 
-func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diagonal: bool = false) -> bool:
+func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diagonal: bool = false, enable_full_speed: bool = false) -> bool:
 	if not is_instance_valid(candidate):
 		return false
 	var required := REQUIRED.duplicate()
@@ -80,6 +94,10 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 		required.merge(DIRECTION_REQUIRED)
 	if enable_diagonal:
 		required.merge(DIAGONAL_REQUIRED)
+	if enable_full_speed:
+		if not enable_diagonal:
+			return false
+		required.merge(FULL_SPEED_REQUIRED)
 	var found := {}
 	for name in candidate.get_animation_list():
 		var key := String(name).get_file().to_lower().trim_prefix("cg_")
@@ -102,11 +120,13 @@ func _install(candidate: AnimationPlayer, enable_directional: bool, enable_diago
 	if eight_way_enabled and not enable_diagonal:
 		lateral_walk_profile = false
 	eight_way_enabled = enable_diagonal
+	full_speed_enabled=enable_full_speed
+	sprinting=false
 	if enable_diagonal:
 		lateral_walk_profile = true
 	player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	for mode in clips:
-		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS or mode in DIRECTION_REQUIRED or mode in DIAGONAL_REQUIRED else Animation.LOOP_NONE
+		player.get_animation(clips[mode]).loop_mode = Animation.LOOP_LINEAR if mode in LOOPS or mode in DIRECTION_REQUIRED or mode in DIAGONAL_REQUIRED or mode in FULL_SPEED_REQUIRED else Animation.LOOP_NONE
 	state = ""
 	elapsed = 0.0
 	moving = false
@@ -187,8 +207,14 @@ func _enter(next: String, blend: float = 0.16) -> void:
 	pending_gait_seconds = 0.0
 	if next == state:
 		return
-	if eight_way_enabled and state in STANDING_GAITS and next in STANDING_GAITS:
-		blend=maxf(blend,EIGHT_WAY_BLEND)
+	var fast_to_fast := full_speed_enabled and FULL_SPEED_REQUIRED.has(state) and FULL_SPEED_REQUIRED.has(next)
+	var phase := 0.0
+	if fast_to_fast:
+		# All new clips share a left-foot stance origin, so direction and
+		# tier changes preserve normalized cycle phase instead of snapping.
+		phase=fposmod(player.current_animation_position/maxf(.001,player.get_animation(clips[state]).length),1.0)
+	if eight_way_enabled and is_standing_gait() and (next in STANDING_GAITS or FULL_SPEED_REQUIRED.has(next)):
+		blend=.18 if fast_to_fast else maxf(blend,EIGHT_WAY_BLEND)
 	state = next
 	elapsed = 0.0
 	if snapshot_blend_enabled:
@@ -202,6 +228,8 @@ func _enter(next: String, blend: float = 0.16) -> void:
 		snapshot_elapsed=0.0
 		player.stop(true)
 		player.play(clips[state],0.0)
+		if fast_to_fast:
+			player.seek(phase*player.get_animation(clips[state]).length,true)
 	else:
 		player.play(clips[state], blend)
 
@@ -240,6 +268,23 @@ func _standing_direction(local: Vector3) -> String:
 
 ## Eight authored walking headings with bounded sector hysteresis. This is
 ## an eight-way clip selector with crossfades, not a continuous blend space.
+func is_standing_gait() -> bool:
+	return state in STANDING_GAITS or (full_speed_enabled and FULL_SPEED_REQUIRED.has(state))
+
+func _heading_for_state() -> String:
+	if state in ["walk","jog","run_forward","sprint_forward"]:
+		return "forward"
+	var base := state.trim_prefix("run_").trim_prefix("sprint_")
+	if base in ["left","right"]:
+		return "strafe_"+base
+	return base
+
+func _full_speed_gait(heading: String) -> String:
+	if not full_speed_enabled or not jogging:
+		return heading
+	var key := "forward" if heading in ["walk","jog"] else heading.trim_prefix("strafe_")
+	return ("sprint_" if sprinting else "run_")+key
+
 func _eight_way_direction(local: Vector3) -> String:
 	var unit := local.normalized()
 	var forward := -unit.z
@@ -253,10 +298,10 @@ func _eight_way_direction(local: Vector3) -> String:
 	for key in scores:
 		if float(scores[key])>float(scores[best])+0.00001:
 			best=key
-	var previous := "forward" if state in ["walk","jog"] else state
+	var previous := _heading_for_state()
 	if scores.has(previous) and float(scores[previous])>0.0 and float(scores[previous])+EIGHT_WAY_HYSTERESIS>=float(scores[best]):
 		best=previous
-	return ("jog" if jogging else "walk") if best=="forward" else best
+	return _full_speed_gait(("jog" if jogging else "walk") if best=="forward" else best)
 
 ## Confirm a newly selected standing gait for a bounded interval. A rapid
 ## reversal can cross multiple sectors in two or three physics ticks.
@@ -290,6 +335,7 @@ func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool,
 	elapsed += delta
 	moving = planar_speed > (0.14 if moving else 0.24)
 	jogging = planar_speed > (2.12 if jogging else 2.45)
+	sprinting=full_speed_enabled and planar_speed>(6.15 if sprinting else 6.70)
 	if jumped:
 		airborne = true
 		_enter("takeoff", 0.10)
@@ -320,6 +366,10 @@ func _advance(delta: float, planar_speed: float, grounded: bool, crouched: bool,
 		"forward_left","forward_right","backward_left","backward_right": target_rate = clampf(planar_speed / LATERAL_WALK_STANCE_SPEED,0.12,1.8)
 		"crouch_walk": target_rate = clampf(planar_speed / CROUCH_SPEED, 0.12, 1.8)
 		"takeoff", "land": target_rate = 1.6
+	if full_speed_enabled and FULL_SPEED_REQUIRED.has(state):
+		# These clips were authored at the actual 5/8m/s speeds; never
+		# stretch a slow walk to sprint by increasing playback blindly.
+		target_rate=clampf(planar_speed/(8.0 if state.begins_with("sprint_") else 5.0),.40,1.50)
 	if phase_timing_v2:
 		# Traverse the authored lift/apex pose, then blend to airborne.
 		# Landing traverses compression and recovery at a calibrated rate;
