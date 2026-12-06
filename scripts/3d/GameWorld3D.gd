@@ -130,6 +130,9 @@ var cpu_stuck_seconds := 0.0
 # Explicit unresolved route intent, independent of collision-clipped velocity.
 var cpu_route_motion_requested := false
 var cpu_route_motion_direction := Vector3.ZERO
+var cpu_local_bypass_count := 0
+var cpu_local_bypass_waypoint := Vector3.INF
+var cpu_local_bypass_retry := 0.0
 var cpu_repath_count := 0
 var cpu_step_attempts := 0
 var cpu_step_successes := 0
@@ -308,6 +311,7 @@ func _physics_process(delta: float) -> void:
 		cpu_body.velocity.y -= 17.5 * delta
 	cpu_route_motion_requested=false
 	cpu_route_motion_direction=Vector3.ZERO
+	cpu_local_bypass_retry=maxf(0.0,cpu_local_bypass_retry-delta)
 	if argument_delay > 0.0 and phase == "SEARCHING" and searcher == CPU_ID:
 		argument_delay = maxf(0.0, argument_delay - delta)
 		cpu_body.velocity.x = 0.0
@@ -376,6 +380,18 @@ func _physics_process(delta: float) -> void:
 		cpu_stuck_seconds += delta
 	else:
 		cpu_stuck_seconds = 0.0
+	# Resolve a live ground blocker well before the long-stall watchdog.
+	# Preserve the current public route's destination and normal motor.
+	if contact_follow_enabled and cpu_stuck_seconds>=.25 and cpu_local_bypass_retry<=0.0 and phase=="SEARCHING" and searcher==CPU_ID and cpu_body.global_position.y<=2.1 and cpu_roof_base==Vector3.INF:
+		cpu_local_bypass_retry=.5
+		var nav := human_nav if Territory3D.zone_of(cpu_body.global_position)==Territory3D.Zone.PLAYER else cpu_nav
+		var bypass := nav.find_local_bypass(cpu_body,cpu_path,cpu_route_index,_cpu_position_allowed)
+		if not bypass.is_empty():
+			cpu_path=bypass["path"]
+			cpu_route_index=0
+			cpu_local_bypass_waypoint=bypass["waypoint"]
+			cpu_local_bypass_count+=1
+			cpu_stuck_seconds=0.0
 	if cpu_stuck_seconds > 1.25:
 		cpu_stuck_seconds = 0.0
 		cpu_repath_count += 1
@@ -592,7 +608,11 @@ func _advance_bot() -> void:
 	if cpu_route_index < cpu_path.size():
 		var goal := cpu_path[cpu_route_index]
 		var horizontal := Vector3(goal.x - cpu_body.global_position.x, 0, goal.z - cpu_body.global_position.z)
-		if horizontal.length() < 0.65 and absf(cpu_body.global_position.y - goal.y) < 1.3:
+		var bypass_goal := contact_follow_enabled and goal==cpu_local_bypass_waypoint
+		var tolerance := .18 if bypass_goal else .65
+		if horizontal.length() < tolerance and absf(cpu_body.global_position.y - goal.y) < 1.3:
+			if bypass_goal:
+				cpu_local_bypass_waypoint=Vector3.INF
 			cpu_route_index += 1
 		else:
 			var direction := horizontal.normalized()
@@ -1025,6 +1045,8 @@ func _begin_search(who: int) -> void:
 	cpu_strike_cooldown = 0.0
 	cpu_scan_cooldown = 0.0
 	cpu_stuck_seconds = 0.0
+	cpu_local_bypass_waypoint=Vector3.INF
+	cpu_local_bypass_retry=0.0
 	phase_left = configured_search_seconds
 	human_idle_seconds = 0.0
 	bot_follow_refresh = 0.0

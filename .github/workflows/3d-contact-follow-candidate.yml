@@ -9,6 +9,7 @@ on:
       - 'scripts/3d/GameWorld3D.gd'
       - 'scripts/3d/VillageLocomotion3D.gd'
       - 'scripts/3d/Territory3D.gd'
+      - 'scripts/3d/GroundNavigation3D.gd'
       - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
       - 'scripts/tests/ChalkGaon3DCpuRoofMotion.gd'
       - 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd'
