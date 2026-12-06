@@ -719,7 +719,7 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 					Input.flush_buffered_events()
 				Input.flush_buffered_events()
 				_check(game.mobile_sprint_touch<0 and not Input.is_key_pressed(KEY_SHIFT),"Sprint released before motor tick")
-			var held := game.mobile_sprint_touch>=0 if touch else Input.is_key_pressed(KEY_SHIFT)
+			var held: bool = int(game.mobile_sprint_touch)>=0 if touch else Input.is_key_pressed(KEY_SHIFT)
 			_check(held==(i<40),"Sprint input state at motor tick %d" % i)
 			game._physics_process(DT)
 			rig._process(DT)
