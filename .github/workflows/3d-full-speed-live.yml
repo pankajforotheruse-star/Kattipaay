@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump, rendered-jump, headless-touch]
+        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump, rendered-jump, headless-touch, rendered-touch]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -82,14 +82,14 @@ jobs:
           if [[ "$MODE" == headless-refinement ]]; then variants+=(short-blend slope-priority combined); fi
           if [[ "$MODE" == rendered-slope ]]; then variants=(reference candidate slope-priority); fi
           if [[ "$MODE" == rendered-combined ]]; then variants=(reference candidate combined); fi
-          if [[ "$MODE" == headless-touch ]]; then variants=(reference candidate); fi
+          if [[ "$MODE" == headless-touch || "$MODE" == rendered-touch ]]; then variants=(reference candidate); fi
           if [[ "$MODE" == headless-jump || "$MODE" == rendered-jump ]]; then variants=(reference candidate jump-arm); fi
           for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
             if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
             if [[ "$variant" == short-blend || "$variant" == combined ]]; then args+=(--short-fast-blend-study); fi
             if [[ "$variant" == jump-arm ]]; then args+=(--jump-arm-study); fi
-            if [[ "$MODE" == headless-touch && "$variant" == candidate ]]; then args+=(--mobile-sprint-study); fi
+            if [[ ( "$MODE" == headless-touch || "$MODE" == rendered-touch ) && "$variant" == candidate ]]; then args+=(--mobile-sprint-study); fi
             if [[ "$variant" == slope-priority || "$variant" == combined ]]; then args+=(--slope-leg-priority-study); fi
             export FULL_SPEED_REPORT="$PWD/speed-$variant.json"
             if [[ "$MODE" == rendered* ]]; then
@@ -118,7 +118,11 @@ jobs:
             grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' "speed-$variant.log"
             if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|Leaked instance:|resources still in use|RID allocations.*leaked' "speed-$variant.log"; then exit 1; fi
           done
-          if [[ "$MODE" == headless-touch ]]; then grep -Fq 'MOBILE_SPRINT_PARITY:' speed-candidate.log; fi
+          if [[ "$MODE" == headless-touch || "$MODE" == rendered-touch ]]; then grep -Fq 'MOBILE_SPRINT_PARITY:' speed-candidate.log; fi
+          if [[ "$MODE" == rendered-touch ]]; then
+            grep -Fq 'MOBILE_SPRINT_LAYOUT: complete' speed-candidate.log
+            test "$(find speed-touch-layout -name '*.png' -size +0c | wc -l)" -eq 2
+          fi
           python3 tools/asset_pipeline/animations/verify_full_speed_live.py speed-reference.json speed-candidate.json speed-comparison.json
           if [[ "$MODE" == headless-refinement ]]; then
             python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-short-blend.json speed-slope-priority.json speed-refinement.json --combined speed-combined.json
@@ -141,5 +145,6 @@ jobs:
             speed-revision.txt
             speed-*-frames/
             speed-*-motion/
+            speed-touch-layout/
           if-no-files-found: error
           retention-days: 14

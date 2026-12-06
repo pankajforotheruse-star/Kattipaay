@@ -669,6 +669,7 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 	var touch_point := button.get_global_rect().get_center()
 	_check(button.visible and not button.disabled and button.get_global_rect().size.x>=90.0,"Touch sprint visible and sized")
 	var reports: Array=[]
+	rig.set_process(false)
 	for touch in [false,true]:
 		game._reset_match_input()
 		_set_shift(false)
@@ -677,8 +678,10 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 		actor.velocity=Vector3.ZERO
 		game.yaw=0.0
 		rig.rotation.y=0.0
+		rig.focus_left=0.0
+		rig.cancel_writing()
+		await physics_frame
 		game._revalidate_contact_after_reposition()
-		rig.set_process(false)
 		for i in range(24):
 			game._physics_process(DT)
 			rig._process(DT)
@@ -698,7 +701,9 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 		else:
 			game.mobile_move=Vector2(0,-1)
 			_set_shift(true)
-			await process_frame
+		# Match frame boundaries for both arms; keyboard events are queued.
+		await process_frame
+		_check((game.mobile_sprint_touch>=0 if touch else Input.is_key_pressed(KEY_SHIFT)),"Sprint acquired before first motor tick")
 		var trace: Array=[]
 		var peak := 0.0
 		for i in range(65):
@@ -708,7 +713,8 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 					_check(game.mobile_sprint_touch<0 and game.mobile_move_touch==4,"Release outside sprint preserves steering")
 				else:
 					_set_shift(false)
-					await process_frame
+				await process_frame
+				_check(game.mobile_sprint_touch<0 and not Input.is_key_pressed(KEY_SHIFT),"Sprint released before motor tick")
 			game._physics_process(DT)
 			rig._process(DT)
 			var accepted: Vector3=actor.get_meta("actual_planar_velocity",Vector3.ZERO)
@@ -721,9 +727,28 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 		game._reset_match_input()
 		_set_shift(false)
 		await process_frame
-		rig.set_process(true)
+	rig.set_process(true)
+	var differences: Array=[]
+	var maximum_position_delta := 0.0
+	var maximum_velocity_delta := 0.0
+	var state_mismatches := 0
 	if reports.size()==2:
-		_check(reports[0]["trace"]==reports[1]["trace"],"Touch/keyboard sprint and release physical and animation trace parity")
+		for i in range(reports[0]["trace"].size()):
+			var keyboard: Array=reports[0]["trace"][i]
+			var mobile: Array=reports[1]["trace"][i]
+			var pd := Vector3(keyboard[0],keyboard[1],keyboard[2]).distance_to(Vector3(mobile[0],mobile[1],mobile[2]))
+			var vd := Vector3(keyboard[3],keyboard[4],keyboard[5]).distance_to(Vector3(mobile[3],mobile[4],mobile[5]))
+			maximum_position_delta=maxf(maximum_position_delta,pd)
+			maximum_velocity_delta=maxf(maximum_velocity_delta,vd)
+			state_mismatches+=int(keyboard[6]!=mobile[6])
+			if keyboard!=mobile:
+				differences.append({"tick":i,"keyboard":keyboard,"touch":mobile})
+		_check(differences.is_empty(),"Touch/keyboard sprint and release physical and animation trace parity")
+	var evidence := {"keyboard_peak_mps":reports[0]["peak_mps"],"touch_peak_mps":reports[1]["peak_mps"],"trace_ticks":reports[0]["trace"].size(),"trace_equal":differences.is_empty(),"maximum_position_delta_m":maximum_position_delta,"maximum_velocity_delta_mps":maximum_velocity_delta,"state_mismatches":state_mismatches,"differences":differences}
+	var output := FileAccess.open("res://speed-touch-parity.json",FileAccess.WRITE)
+	if output!=null:
+		output.store_string(JSON.stringify(evidence))
+		output.close()
 	# Reset and cancellation boundaries; no held finger survives a pause,
 	# mode switch, focus loss or phase banner.
 	game._update_mobile_buttons()
@@ -752,7 +777,43 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 	_check(game.mobile_sprint_touch<0,"Phase transition clears sprint")
 	game.phase_banner_seconds=0.0
 	game._reset_match_input()
-	print("MOBILE_SPRINT_PARITY: ",JSON.stringify({"keyboard_peak_mps":reports[0]["peak_mps"],"touch_peak_mps":reports[1]["peak_mps"],"trace_ticks":reports[0]["trace"].size(),"trace_equal":reports[0]["trace"]==reports[1]["trace"]}))
+	evidence.erase("differences")
+	print("MOBILE_SPRINT_PARITY: ",JSON.stringify(evidence))
+	if speed_rendered:
+		await _mobile_sprint_layout(game)
+
+## Inspect the actual control layout at both supported aspect ratios.
+## Desktop simulation cannot certify a physical phone's notch or reach.
+func _mobile_sprint_layout(game: Node) -> void:
+	var overlay := game.get_node_or_null("Mobile3DControls") as CanvasLayer
+	_check(overlay!=null,"Touch overlay available for layout")
+	if overlay==null:
+		return
+	var original := root.size
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://speed-touch-layout"))
+	for size in [Vector2i(1280,720),Vector2i(720,1280)]:
+		root.size=size
+		await process_frame
+		await process_frame
+		game._resize_match_viewport()
+		game._update_mobile_buttons()
+		await process_frame
+		var viewport_rect := root.get_visible_rect()
+		var sprint := game.mobile_buttons.get("SPRINT") as Button
+		_check(is_instance_valid(sprint) and sprint.is_visible_in_tree(),"Sprint visible in orientation")
+		if is_instance_valid(sprint):
+			var rect := sprint.get_global_rect()
+			_check(viewport_rect.encloses(rect),"Sprint fits visible viewport")
+			for key in game.mobile_buttons:
+				var other := game.mobile_buttons[key] as Button
+				if other!=sprint and other.is_visible_in_tree():
+					_check(not rect.intersects(other.get_global_rect()),"Sprint layout no overlapping "+str(key))
+		await RenderingServer.frame_post_draw
+		var img := root.get_texture().get_image()
+		_check(img!=null and not img.is_empty() and img.save_png("res://speed-touch-layout/%dx%d.png" % [size.x,size.y])==OK,"Touch layout captured")
+	root.size=original
+	await process_frame
+	print("MOBILE_SPRINT_LAYOUT: complete")
 
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)

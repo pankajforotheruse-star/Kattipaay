@@ -18,6 +18,8 @@ var action_weight := 0.0
 # Separate, default-off visual study for the imported jump arm spread.
 var jump_arm_study := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_jump_arm_study",false))
 var jump_arm_weight := 0.0
+var jump_arm_previous: Dictionary={}
+var jump_arm_releasing: Dictionary={}
 # Independently disabled until the actual game-model terrain comparison
 # passes. The previously qualified authored flat path stays unchanged.
 var weighted_contact_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_weighted_contact",false))
@@ -732,12 +734,41 @@ func _limit_jump_arm_segment(proxy: Node3D,key: String,child: String,cap: float)
 	if absf(projection)<=cap:
 		return
 	var sagittal := direction-lateral*projection
+	# Near a lateral singularity the tiny sagittal component may reverse
+	# direction between samples. Add a smooth down/forward bias there.
+	var fallback := (-proxy.global_basis.y.normalized()-proxy.global_basis.z.normalized()*.45).normalized()
+	sagittal=sagittal+fallback*(.25*(1.0-smoothstep(.0,.45,sagittal.length())))
 	if sagittal.length_squared()<.0001:
-		sagittal=(-proxy.global_basis.y.normalized()-proxy.global_basis.z.normalized()*.45)
+		sagittal=fallback
 	sagittal=sagittal.normalized()
 	var target := (sagittal*sqrt(1.0-cap*cap)+lateral*signf(projection)*cap).normalized()
 	_align(key,child,target,jump_arm_weight)
 	skeleton.force_update_all_bone_transforms()
+
+## Bound the actual local output, not merely the overlay weight. A
+## changing target can otherwise flip a forearm even at constant weight.
+## During release continue until the live authored sample is reached.
+func _jump_arm_channel(proxy: Node3D,key: String,child: String,cap: float,delta: float) -> void:
+	var index := int(bones[key])
+	var authored := skeleton.get_bone_pose_rotation(index)
+	var previous: Quaternion=jump_arm_previous.get(index,authored)
+	var active := jump_arm_weight>.00001
+	if active:
+		_limit_jump_arm_segment(proxy,key,child,cap)
+	var goal := skeleton.get_bone_pose_rotation(index)
+	if active or jump_arm_releasing.has(index):
+		var angle := previous.angle_to(goal)
+		var budget := 24.0*delta
+		var solved := previous.slerp(goal,minf(1.0,budget/maxf(.000001,angle))).normalized()
+		if not native_rotations.has(index):
+			native_rotations[index]=authored
+		skeleton.set_bone_pose_rotation(index,solved)
+		skeleton.force_update_all_bone_transforms()
+		if active or angle>budget+.00001:
+			jump_arm_releasing[index]=true
+		else:
+			jump_arm_releasing.erase(index)
+	jump_arm_previous[index]=skeleton.get_bone_pose_rotation(index)
 
 func _apply_jump_arm_study(proxy: Node3D,delta: float,writing: bool) -> void:
 	if not full_speed_enabled or not jump_arm_study:
@@ -745,17 +776,22 @@ func _apply_jump_arm_study(proxy: Node3D,delta: float,writing: bool) -> void:
 	# Physical writing/strike/coin and other expressive poses take priority.
 	if writing or str(proxy.get("pose"))!="idle" or not is_finite(delta) or delta<=0.0 or delta>.1:
 		jump_arm_weight=0.0
+		jump_arm_previous.clear()
+		jump_arm_releasing.clear()
 		return
 	var in_jump := driver.state in ["takeoff","air","land"]
 	jump_arm_weight=move_toward(jump_arm_weight,1.0 if in_jump else 0.0,6.0*delta)
-	if jump_arm_weight<=.00001:
-		return
-	_limit_jump_arm_segment(proxy,"leftarm","leftforearm",.42)
-	_limit_jump_arm_segment(proxy,"leftforearm","lefthand",.50)
+	_jump_arm_channel(proxy,"leftarm","leftforearm",.42,delta)
+	_jump_arm_channel(proxy,"leftforearm","lefthand",.50,delta)
 	# The existing exact carry solver remains authoritative on the right.
 	if not bool(proxy.get("carrying_chalk")):
-		_limit_jump_arm_segment(proxy,"rightarm","rightforearm",.42)
-		_limit_jump_arm_segment(proxy,"rightforearm","righthand",.50)
+		_jump_arm_channel(proxy,"rightarm","rightforearm",.42,delta)
+		_jump_arm_channel(proxy,"rightforearm","righthand",.50,delta)
+	else:
+		for key in ["rightarm","rightforearm"]:
+			var index := int(bones[key])
+			jump_arm_previous.erase(index)
+			jump_arm_releasing.erase(index)
 
 func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
 	_apply_jump_arm_study(proxy,delta,writing)
@@ -831,6 +867,8 @@ func reset_authored_motion() -> void:
 	jump_consumed=false
 	action_weight=0.0
 	jump_arm_weight=0.0
+	jump_arm_previous.clear()
+	jump_arm_releasing.clear()
 	writing_height_offset=0.0
 	writing_spine_additive=Quaternion.IDENTITY
 	writing_pose_report.clear()
