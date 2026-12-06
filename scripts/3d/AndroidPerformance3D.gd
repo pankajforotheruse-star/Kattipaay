@@ -182,7 +182,7 @@ func _candidate_status() -> Dictionary:
 					active=active and is_instance_valid(camera_rig) and bool(camera_rig.get("composition_enabled"))==bool(flags["3d_camera_composition_v2"])
 	var expected := DirectionalHumanCandidate3D.FULL_SPEED_SHA256 if full_speed else DirectionalHumanCandidate3D.PACKAGED_SHA256
 	var qualified := requested and installed and verified and active and digest==expected
-	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":digest,"clip_count":clip_count,"profile":"full-speed" if full_speed else "candidate" if requested else "baseline"}
+	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":digest,"clip_count":clip_count,"profile":("integrated" if bool(flags["3d_directional_jump_arm_study"]) else "full-speed") if full_speed else "candidate" if requested else "baseline"}
 
 func summary() -> Dictionary:
 	var frames: Array[float] = []

@@ -1,0 +1,122 @@
+name: 3D Android integrated QA APK
+on:
+  push:
+    branches: [feature/chalk-gaon-3d-migration]
+    paths: ['assets/3d/production/**', '.github/workflows/3d-android-integrated-qa.yml', 'scripts/android_3d_qa.sh', 'scripts/*3d_device_qa.py', 'export_presets.cfg', 'scripts/3d/**', 'scripts/ui/HomeScreen.gd', 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd', 'scripts/tests/ChalkGaon3DWritingQA.gd']
+  workflow_dispatch:
+    inputs:
+      quality:
+        description: 'Android 3D QA render tier'
+        required: true
+        default: 'balanced'
+        type: choice
+        options: [low, balanced, high]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  android-qa:
+    if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Device evidence parser synthetic tests
+        run: python3 -m unittest discover -s scripts -p 'test_analyze_3d_device_qa.py'
+      - name: Install Android platform 34
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -n 1)"
+          test -x "$SDK_MANAGER"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - name: Download Godot 4.4 and Android export templates
+        run: |
+          set -euo pipefail
+          wget -q https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          unzip -q Godot_v4.4-stable_linux.x86_64.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          wget -q https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_export_templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.4.stable"
+          unzip -q Godot_v4.4-stable_export_templates.tpz -d /tmp/godot-android-templates
+          cp -a /tmp/godot-android-templates/templates/. "$HOME/.local/share/godot/export_templates/4.4.stable/"
+      - name: Configure Android export paths
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+      - uses: actions/download-artifact@v4
+        with:
+          name: full-speed-gait-study
+          run-id: 47639466352
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/full-speed
+      - name: Verify pinned 31-clip candidate provenance
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/full-speed" <<'PY'
+          import hashlib,json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          glb=p/'full-speed-candidate.glb'
+          meta=json.loads((p/'full-speed-profile.json').read_text())
+          assert (p/'revision.txt').read_text().strip()=='705c7ad4239abd4be7e8739e8b626a1edc44aa0b'
+          assert meta['status']=='pass' and not meta['failures']
+          assert meta['source_sha256']=='912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1'
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']=='d88c7b77e15ec3e9b8a1bbf347cd52bca42315028032e0cee9af3fbb037fce72'
+          PY
+          ./Godot_v4.4-stable_linux.x86_64 --version | grep -F '4.4.stable.official.4c311cbee'
+      - name: Export integrated Android QA debug APK (not a release build)
+        env:
+          GODOT_BIN: ./Godot_v4.4-stable_linux.x86_64
+          QUALITY: ${{ inputs.quality || 'balanced' }}
+        run: |
+          set -euo pipefail
+          export CANDIDATE_GLB="$RUNNER_TEMP/full-speed/full-speed-candidate.glb"
+          bash scripts/android_3d_qa.sh build "$QUALITY" integrated
+          test -s "build/chalk-gaon-3d-integrated-qa-${QUALITY}.apk"
+          # Use the current SDK manifest inspector, rather than legacy
+          # aapt's integer-only interpretation of the required attribute.
+          # The modern inspection and signature checks must succeed.
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          apk="build/chalk-gaon-3d-integrated-qa-${QUALITY}.apk"
+          "$tools/aapt2" dump badging "$apk" 2>&1 | tee build/integrated-apk-badging.txt
+          grep -F "package: name='com.chalkgaon.ghostlines.integratedqa'" build/integrated-apk-badging.txt
+          grep -F "launchable-activity:" build/integrated-apk-badging.txt
+          "$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml | tee build/integrated-apk-manifest.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee build/integrated-apk-signature.txt
+          python3 - "$apk" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]).with_suffix(".json")
+          data=json.loads(p.read_text())
+          data["status"]="signed_manifest_verified_not_device_qualified"
+          p.write_text(json.dumps(data,indent=2))
+          PY
+          git diff --exit-code -- project.godot export_presets.cfg
+          test ! -e assets/3d/production/human-full-speed-candidate.bin
+          test ! -e assets/3d/production/human-directional-candidate.bin
+      - name: Upload QA APK and export logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chalk-gaon-3d-android-integrated-qa-${{ inputs.quality || 'balanced' }}
+          path: |
+            build/chalk-gaon-3d-integrated-qa-*.apk
+            build/chalk-gaon-3d-integrated-qa-*.json
+            build/qa-*.log
+            build/qa-full-speed-buffer.json
+            build/qa-integrated-touch-parity.json
+            build/integrated-apk-badging.txt
+            build/integrated-apk-manifest.txt
+            build/integrated-apk-signature.txt
+          if-no-files-found: error

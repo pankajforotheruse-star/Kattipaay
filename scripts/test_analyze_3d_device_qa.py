@@ -107,6 +107,38 @@ class DeviceEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_installed_apk(m,"b"*64,report,"full-speed")
 
+    def test_integrated_profile(self):
+        a=row()
+        status=a["qa_candidate"]
+        status.update(profile="integrated",clip_count=31,asset_sha256=FULL_SPEED_DIGEST,all_live_modes=True)
+        status["flags"].update(dict.fromkeys(FULL_SPEED_FLAGS,True))
+        status["flags"][JUMP_FLAG]=True
+        report=summarize([a],a,"integrated",minimum=10)
+        self.assertEqual(report["profile"],"integrated")
+        m={"status":"signed_manifest_verified_not_device_qualified","package":"com.chalkgaon.ghostlines.integratedqa","revision":"a"*40,"quality":"balanced","asset_sha256":FULL_SPEED_DIGEST,"apk_sha256":"b"*64,"profile":"integrated","clip_count":31,"jump_arm_study":True}
+        hash_line="b"*64+"  /data/app/base.apk"
+        validate_installed_apk(m,hash_line,report,"integrated")
+        for profile in (True,False,"full-speed"):
+            with self.assertRaises(ValueError):
+                summarize([a],a,profile,minimum=10)
+        for key,value in (("clip_count",15),("asset_sha256",DIGEST),("profile","full-speed"),("all_live_modes",False)):
+            bad=copy.deepcopy(a)
+            bad["qa_candidate"][key]=value
+            with self.assertRaises(ValueError):
+                summarize([bad],bad,"integrated",minimum=10)
+        for flag in (*FULL_SPEED_FLAGS,JUMP_FLAG):
+            bad=copy.deepcopy(a)
+            del bad["qa_candidate"]["flags"][flag]
+            with self.assertRaises(ValueError):
+                summarize([bad],bad,"integrated",minimum=10)
+        for key,value in (("jump_arm_study",False),("profile","full-speed"),("package","com.chalkgaon.ghostlines.fullspeedqa"),("clip_count",15)):
+            bad=copy.deepcopy(m)
+            bad[key]=value
+            with self.assertRaises(ValueError):
+                validate_installed_apk(bad,hash_line,report,"integrated")
+        with self.assertRaises(ValueError):
+            validate_installed_apk(m,"c"*64,report,"integrated")
+
     def test_installed_hash(self):
         a=row()
         report=summarize([a],a,True,minimum=10)

@@ -885,6 +885,10 @@ func _run() -> void:
 	if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)):
 		var qa_status: Dictionary=game.performance_qa.summary()["qa_candidate"]
 		_check(bool(qa_status["qualified"]) and bool(qa_status["flags"]["3d_directional_grounding_start"]) and bool(qa_status["flags"]["3d_directional_grounding_reset"]) and bool(qa_status["flags"]["3d_directional_writing_stance"]),"Packaged QA build actually installed and activated all candidate modes")
+		var expected_profile: String = ("integrated" if jump_arm_study else "full-speed") if speed_candidate else "candidate"
+		_check(str(qa_status["profile"])==expected_profile and bool(qa_status["flags"]["3d_directional_jump_arm_study"])==jump_arm_study,"Exact packaged runtime profile and jump flag")
+		if bool(qa_status["qualified"]) and str(qa_status["profile"])==expected_profile:
+			print("PACKAGED_QA_PROFILE: ",expected_profile)
 	_check(is_instance_valid(cpu_rig.production_robot) and cpu_rig.production_robot.installed and cpu_rig.production_robot._asset_path()==ProductionRobot3D.ROBOT_ASSET,"Actual robot retains original installed asset")
 	human.position=Vector3(-3,FLOOR_Y+.86,0)
 	cpu.position=Vector3(3,FLOOR_Y+.86,0)
