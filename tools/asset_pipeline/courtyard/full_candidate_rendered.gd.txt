@@ -1,0 +1,43 @@
+extends "res://scripts/tests/ChalkGaon3DScriptedMatchBatch.gd"
+## All four experimental presentation/physics flags enabled for this QA
+## process only. Do not silently accept the published human as fallback.
+var candidate_frames := 0
+var active_weighted_frames := 0
+var states: Dictionary = {}
+var frame_intervals: Array[int] = []
+var prior_us := 0
+
+func _initialize() -> void:
+	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact"]:
+		ProjectSettings.set_setting("chalk_gaon/"+key,true)
+	super._initialize()
+
+func _validate_rendered_frame(game: Node3D) -> bool:
+	if not super._validate_rendered_frame(game):
+		return false
+	var rig := game.walker.get_node_or_null("HumanAvatar") as CharacterRig3D
+	if rig==null:
+		return false
+	var candidate := rig.production_human as DirectionalHumanCandidate3D
+	if candidate==null or not candidate.installed or not candidate.weighted_contact_enabled or not game.contact_follow_enabled:
+		return false
+	candidate_frames+=1
+	var state := candidate.driver.state
+	states[state]=int(states.get(state,0))+1
+	if int(candidate.last_weighted_report.get("accepted",0))>0:
+		active_weighted_frames+=1
+	var now := Time.get_ticks_usec()
+	if prior_us>0:
+		frame_intervals.append(now-prior_us)
+	prior_us=now
+	return true
+
+func _run() -> void:
+	await super._run()
+	if not rendered_acceptance or candidate_frames<1000 or frame_intervals.size()<999:
+		push_error("FULL_CANDIDATE_MATCH: missing rendered candidate coverage")
+		quit(1)
+		return
+	frame_intervals.sort()
+	var n := frame_intervals.size()
+	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))

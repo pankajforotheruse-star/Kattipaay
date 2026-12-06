@@ -6,6 +6,7 @@ var rendered := false
 var directional := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
+var pose_samples: Array[Dictionary] = []
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -28,6 +29,7 @@ func _run() -> void:
 	await _human_fixture()
 	await _cpu_live()
 	if directional:
+		directional_evidence["independent_writing_geometry"]=pose_samples
 		print("LIVE_DIRECTIONAL_ACTION_REPORT: ",JSON.stringify(directional_evidence))
 	if failures.is_empty():
 		print("CHALK_GAON_3D_WRITING_QA: PASS")
@@ -63,6 +65,12 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 	var candidate := model as DirectionalHumanCandidate3D
 	if candidate!=null:
 		report["writing_pose"]=candidate.writing_pose_report.duplicate(true)
+		var support_probe := NativeTerrainSupport3D.new()
+		var soles: Array=[]
+		for points in candidate.weighted_contact.sole_world_points():
+			soles.append(support_probe.sample_foot(actor,points,actor.is_on_floor(),actor.global_position.y-.85))
+		report["independent_sole_support"]=soles
+		pose_samples.append(report.duplicate(true))
 	print("LIVE_GRIP_GEOMETRY: ",JSON.stringify(report))
 
 func _human_fixture() -> void:
@@ -213,12 +221,14 @@ func _human_fixture() -> void:
 			else:
 				_check(model.action_weight==0.0 and is_finite(model.grip_error),"Exact action solver takes precedence "+str(action))
 			action_reports[action]={"left_alignment":left_dot,"right_alignment":right_dot,"overlay_weight":model.action_weight,"wrist_error_m":model.grip_error}
+			await _capture("action_"+str(action))
 		human.set_pose("idle",0.0)
 		for i in range(16):
 			human._process(1.0/60.0)
 		_check(model.action_weight==0.0,"Action overlay releases back to authored locomotion")
 		_check(absf(model.writing_height_offset)<.0001 and model.writing_spine_additive.angle_to(Quaternion.IDENTITY)<.0001,"Writing adjustment releases to native stance")
 		directional_evidence["actions"]=action_reports
+		await _capture("action_release")
 		human.set_process(true)
 	world.queue_free()
 	await process_frame
