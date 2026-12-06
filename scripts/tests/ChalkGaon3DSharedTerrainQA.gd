@@ -362,6 +362,30 @@ func _set_shift(pressed: bool) -> void:
 	event.pressed=pressed
 	Input.parse_input_event(event)
 
+## Read back actual final visible geometry, not the solver's own report.
+## Null means unverified, never zero clearance. Retain every physical tick
+## so a momentary lift/float cannot disappear in an aggregate.
+func _speed_pose_witness(model: DirectionalHumanCandidate3D,actor: CharacterBody3D,supported: bool) -> Dictionary:
+	var clearances: Array=[]
+	if supported:
+		for points in model.weighted_contact.sole_world_points():
+			var foot := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
+			clearances.append(float(foot["clearance"]) if foot.get("supported",false) else null)
+	var lift := model.grounding_lift+model.full_speed_residual_lift
+	var offset := model.position.y-model.base_y
+	_check(is_finite(lift) and is_finite(offset),"Full-speed finite visual root")
+	_check(lift>=0.0 and lift<=.200001,"Full-speed bounded visual lift")
+	if not supported:
+		_check(lift==0.0,"No standing or residual lift in air")
+	return {"supported":supported,"clearances":clearances,"root_offset_m":offset,"total_lift_m":lift,"residual_lift_m":model.full_speed_residual_lift}
+
+func _speed_capture(game: Node,rig: CharacterRig3D,label: String) -> void:
+	game._update_player_camera(DT,true)
+	_check(game.camera_rig.view_valid and rig.visible,"Actual transition/terrain camera valid")
+	await RenderingServer.frame_post_draw
+	var img := root.get_texture().get_image()
+	_check(img!=null and not img.is_empty() and img.save_png("res://full-speed-frames/"+label+".png")==OK,"Full-speed transition/terrain rendered frame")
+
 ## No teleports between stages: actual acceleration, reversal, sprint
 ## entry/exit, stop, crouch and explicit jump/land are one continuous route.
 func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
@@ -413,6 +437,7 @@ func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
 		var stage_bone := ""
 		var stage_penetration := 0.0
 		var stage_samples := 0
+		var witnesses: Array=[]
 		for i in range(int(entry[3])):
 			if label=="jump":
 				game.mobile_jump=i<6
@@ -438,15 +463,17 @@ func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
 			previous=pose
 			states[model.driver.state]=int(states.get(model.driver.state,0))+1
 			all_states[model.driver.state]=int(all_states.get(model.driver.state,0))+1
-			if physical_supported:
-				for points in model.weighted_contact.sole_world_points():
-					var support := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
-					if support.get("supported",false):
-						stage_samples+=1
-						stage_penetration=maxf(stage_penetration,-float(support["clearance"]))
+			var witness := _speed_pose_witness(model,actor,physical_supported)
+			witnesses.append(witness)
+			for clearance in witness["clearances"]:
+				if clearance!=null:
+					stage_samples+=1
+					stage_penetration=maxf(stage_penetration,-float(clearance))
 			trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,physical_supported])
+			if speed_rendered and i in [0,int(float(entry[3])*.5),int(entry[3])-1]:
+				await _speed_capture(game,rig,"transition_%s_%02d" % [label,i])
 			await physics_frame
-		reports.append({"stage":label,"states":states,"peak_pose_step_rad":stage_peak,"peak_bone":stage_bone,"peak_penetration_m":stage_penetration,"coherent_samples":stage_samples})
+		reports.append({"stage":label,"states":states,"peak_pose_step_rad":stage_peak,"peak_bone":stage_bone,"peak_penetration_m":stage_penetration,"coherent_samples":stage_samples,"witnesses":witnesses})
 	_check(not game.crouched and game.human_step_motor.motor_supported(actor) and air_ticks>0,"Transition crouch release and actual jump/landing")
 	for state in ["walk","crouch_walk","crouch_idle","idle","takeoff","air","land"]:
 		_check(all_states.has(state),"Transition actual state "+state)
@@ -457,7 +484,12 @@ func _speed_transitions(game: Node,rig: CharacterRig3D) -> Dictionary:
 	game.mobile_move=Vector2.ZERO
 	_set_shift(false)
 	rig.set_process(true)
-	print("LIVE_SPEED_TRANSITIONS: ",JSON.stringify({"stages":reports,"peak_pose_step_rad":peak,"air_ticks":air_ticks}))
+	var compact: Array=[]
+	for report in reports:
+		var row: Dictionary=report.duplicate()
+		row.erase("witnesses")
+		compact.append(row)
+	print("LIVE_SPEED_TRANSITIONS: ",JSON.stringify({"stages":compact,"peak_pose_step_rad":peak,"air_ticks":air_ticks}))
 	return {"stages":reports,"trace":trace,"peak_pose_step_rad":peak,"air_ticks":air_ticks}
 
 func _terrain_box(parent: Node3D, at: Vector3, size: Vector3, tilt: float=0.0) -> void:
@@ -472,6 +504,16 @@ func _terrain_box(parent: Node3D, at: Vector3, size: Vector3, tilt: float=0.0) -
 	parent.add_child(body)
 	body.position=at
 	body.rotation.z=tilt
+	if speed_rendered:
+		# Render the exact collision box, including its tilt and curb height.
+		var visual := MeshInstance3D.new()
+		var mesh := BoxMesh.new()
+		mesh.size=size
+		visual.mesh=mesh
+		var material := StandardMaterial3D.new()
+		material.albedo_color=Color(.52,.39,.25)
+		visual.material_override=material
+		body.add_child(visual)
 
 ## Actual high-speed 20 degree ramps and 18cm curbs, independent static
 ## support readback. Separate elevated geometry avoids decorative obstacles.
@@ -518,6 +560,7 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 	var unsupported := 0
 	var max_step := 0.0
 	var previous: Array[Quaternion]=[]
+	var witnesses: Array=[]
 	game.mobile_move=Vector2(0,-1)
 	for i in range(80):
 		game._physics_process(DT)
@@ -526,13 +569,13 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 		_check(actor.global_transform.is_equal_approx(body),"High-speed terrain cannot move physical body")
 		var supported: bool=game.human_contact_result["supported"]
 		unsupported+=int(not supported)
-		if supported:
-			for points in model.weighted_contact.sole_world_points():
-				var support := model.weighted_support.sample_foot(actor,points,true,actor.position.y-.85)
-				if support.get("supported",false):
-					samples+=1
-					peak=maxf(peak,-float(support["clearance"]))
-		else:
+		var witness := _speed_pose_witness(model,actor,supported)
+		witnesses.append(witness)
+		for clearance in witness["clearances"]:
+			if clearance!=null:
+				samples+=1
+				peak=maxf(peak,-float(clearance))
+		if not supported:
 			_check(model.grounding_lift==0.0,"High-speed terrain no lift in air")
 		var pose: Array[Quaternion]=[]
 		for bone in range(model.skeleton.get_bone_count()):
@@ -543,6 +586,8 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 			pose.append(q)
 		previous=pose
 		trace.append([actor.position.x,actor.position.y,actor.position.z,actor.velocity.x,actor.velocity.y,actor.velocity.z,supported])
+		if speed_rendered and i in [0,20,40]:
+			await _speed_capture(game,rig,"terrain_%s_%s_%02d" % [route,"sprint" if sprint else "run",i])
 		if (actor.position.x-start.x)*direction>=8.5:
 			break
 		await physics_frame
@@ -553,7 +598,7 @@ func _speed_terrain_route(game: Node,rig: CharacterRig3D,route: String,sprint: b
 		_check(moved.y*direction>.8,"Actual high-speed slope elevation")
 	else:
 		_check(absf(moved.y-direction*.18)<.035,"Actual high-speed curb elevation")
-	var report := {"route":route,"sprint":sprint,"trace":trace,"peak_penetration_m":peak,"coherent_samples":samples,"unsupported_ticks":unsupported,"peak_pose_step_rad":max_step,"displacement":[moved.x,moved.y,moved.z]}
+	var report := {"route":route,"sprint":sprint,"trace":trace,"witnesses":witnesses,"peak_penetration_m":peak,"coherent_samples":samples,"unsupported_ticks":unsupported,"peak_pose_step_rad":max_step,"displacement":[moved.x,moved.y,moved.z]}
 	print("LIVE_SPEED_TERRAIN: ",JSON.stringify({"route":route,"sprint":sprint,"peak_penetration_m":peak,"samples":samples,"unsupported":unsupported,"peak_pose_step_rad":max_step}))
 	game.mobile_move=Vector2.ZERO
 	_set_shift(false)

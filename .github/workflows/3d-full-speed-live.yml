@@ -83,7 +83,9 @@ jobs:
             if [[ "$MODE" == rendered ]]; then
               rm -rf full-speed-frames
               timeout 720s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
-              test "$(find full-speed-frames -name '*.png' -size +0c | wc -l)" -eq 80
+              test "$(find full-speed-frames -name '*.png' -size +0c | wc -l)" -eq 140
+              test "$(find full-speed-frames -name 'transition_*.png' -size +0c | wc -l)" -eq 36
+              test "$(find full-speed-frames -name 'terrain_*.png' -size +0c | wc -l)" -eq 24
               mv full-speed-frames "speed-$variant-frames"
             else
               timeout 150s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file "speed-$variant.log" -- "${args[@]}"
