@@ -61,6 +61,20 @@ jobs:
           set -euo pipefail
           bash scripts/android_3d_qa.sh build "$QUALITY"
           test -s "build/chalk-gaon-3d-qa-${QUALITY}.apk"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          apk="build/chalk-gaon-3d-qa-${QUALITY}.apk"
+          "$tools/aapt2" dump badging "$apk" | tee build/baseline-apk-badging.txt
+          grep -F "package: name='com.chalkgaon.ghostlines'" build/baseline-apk-badging.txt
+          grep -F "launchable-activity:" build/baseline-apk-badging.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee build/baseline-apk-signature.txt
+          python3 - "$apk" <<'PY'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1]).with_suffix(".json")
+          data=json.loads(p.read_text())
+          data["status"]="signed_manifest_verified_not_device_qualified"
+          p.write_text(json.dumps(data,indent=2))
+          PY
+          git diff --exit-code -- project.godot export_presets.cfg
       - name: Upload QA APK and export logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -68,4 +82,7 @@ jobs:
           name: chalk-gaon-3d-android-qa-${{ inputs.quality || 'balanced' }}
           path: |
             build/chalk-gaon-3d-qa-*.apk
-          if-no-files-found: warn
+            build/chalk-gaon-3d-qa-*.json
+            build/baseline-apk-*.txt
+            build/qa-*.log
+          if-no-files-found: error

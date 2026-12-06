@@ -3,12 +3,13 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 
 FLAGS = ("3d_contact_follow_candidate", "3d_terrain_visual_handoff",
          "3d_directional_human_candidate", "3d_directional_weighted_contact",
          "3d_directional_grounding_v2", "3d_directional_grounding_start",
-         "3d_directional_grounding_reset", "3d_directional_packaged_asset")
+         "3d_directional_grounding_reset", "3d_directional_writing_stance", "3d_directional_packaged_asset")
 DIGEST = "912b6e054433fc961f0ca2ff24589914234de55e59db8fccf986834ddcf8ead1"
 
 def require(ok, message):
@@ -80,14 +81,34 @@ def summarize(rows, last, candidate, minimum=1800):
     intervals.sort()
     require(all(b[0]>=a[1]-.5 for a,b in zip(intervals,intervals[1:])), "overlapping scene segments")
     span=intervals[-1][1]-intervals[0][0]
-    require(seconds>=minimum, f"need {minimum}s active play, got {seconds:.1f}s")
+    require(phase_seconds.get("PRACTICE",0)==0, "practice is not eligible for paired performance qualification")
+    require(seconds>=minimum, f"need {minimum}s actual match play, got {seconds:.1f}s")
     require(span<=seconds*1.5+60, "excessive inactive time; not sustained")
     require(all(b[0]-a[1]<=120 for a,b in zip(intervals,intervals[1:])), "long break between scenes")
     require(phase_seconds.get("DRAWING",0)>=min(60,minimum/4) and phase_seconds.get("SEARCHING",0)>=min(60,minimum/4), "insufficient actual match activity")
     require(stalls>=0 and stalls<=frames and interrupted>=0, "invalid stall count")
     return {"revision":revision,"quality":quality,"active_seconds":seconds,"wall_span_seconds":span,"segments":len(segments),"frames":frames,"p50_ms":percentile(hist,.5),"p95_ms":percentile(hist,.95),"p99_ms":percentile(hist,.99),"mean_fps":frames/seconds,"stalls_over_200ms":stalls,"interrupted_intervals":interrupted,"phase_seconds":phase_seconds,"candidate_samples":observed}
 
-def load(folder,candidate):
+def physical_identity(serial, properties):
+    props=dict(re.findall(r"^\[([^\]]+)\]: \[([^\]]*)\]$",properties,re.M))
+    require(not serial.startswith("emulator-"),"emulator serial is not physical device evidence")
+    require(all(props.get(k,"0")!="1" for k in ("ro.kernel.qemu","ro.boot.qemu")),"emulated Android is not physical evidence")
+    require(not any(x in (props.get("ro.hardware","")+" "+props.get("ro.product.device","")).lower() for x in ("goldfish","ranchu","generic","vbox")),"emulated/generic Android hardware")
+    require("arm64-v8a" in props.get("ro.product.cpu.abilist","").split(","),"ARM64 handset required for these APKs")
+    fingerprint,model=props.get("ro.build.fingerprint"),props.get("ro.product.model")
+    require(bool(fingerprint) and bool(model),"missing device identity")
+    return (serial,fingerprint,model)
+
+def validate_installed_apk(manifest, hash_line, report, candidate):
+    package="com.chalkgaon.ghostlines"+(".candidateqa" if candidate else "")
+    require(manifest["status"]=="signed_manifest_verified_not_device_qualified","APK manifest not signed/verified")
+    require(manifest["package"]==package and manifest["revision"]==report["revision"] and manifest["quality"]==report["quality"],"APK manifest identity mismatch")
+    if candidate:
+        require(manifest["asset_sha256"]==DIGEST,"APK manifest asset mismatch")
+    parts=hash_line.split()
+    require(bool(parts) and re.fullmatch(r"[a-f0-9]{64}",parts[0]) is not None and parts[0]==manifest["apk_sha256"],"installed APK hash mismatch")
+
+def load(folder,candidate,manifest_path):
     folder=Path(folder)
     for name in ("adb-devices.txt","device-properties.txt","gfxinfo.txt","meminfo.txt","thermalservice.txt","battery.txt"):
         require((folder/name).is_file() and (folder/name).stat().st_size>0, f"missing device evidence {name}")
@@ -95,16 +116,21 @@ def load(folder,candidate):
     require(len(devices)==1,"collect with exactly one connected device")
     rows=[json.loads(line) for line in (folder/"chalk_gaon_3d_perf_sessions.jsonl").read_text().splitlines() if line.strip()]
     last=json.loads((folder/"chalk_gaon_3d_perf_summary.json").read_text())
-    return devices[0],summarize(rows,last,candidate)
+    report=summarize(rows,last,candidate)
+    identity=physical_identity(devices[0],(folder/"device-properties.txt").read_text())
+    validate_installed_apk(json.loads(Path(manifest_path).read_text()),(folder/"installed-apk-sha256.txt").read_text(),report,candidate)
+    return identity,report
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline")
     parser.add_argument("candidate")
+    parser.add_argument("--baseline-manifest",required=True)
+    parser.add_argument("--candidate-manifest",required=True)
     parser.add_argument("--target-fps",type=int,choices=(30,60),required=True)
     args=parser.parse_args()
-    base_device,base=load(args.baseline,False)
-    cand_device,cand=load(args.candidate,True)
+    base_device,base=load(args.baseline,False,args.baseline_manifest)
+    cand_device,cand=load(args.candidate,True,args.candidate_manifest)
     require(base_device==cand_device,"baseline and candidate must use the same device")
     require(base["revision"]==cand["revision"] and base["quality"]==cand["quality"],"build or quality mismatch")
     budget=1000/args.target_fps

@@ -44,7 +44,7 @@ assert 'run/main_scene="res://scenes/main.tscn"' in s
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_profile_enabled=true\n3d_quality_tier="'+quality+'"\n3d_sound_enabled=true\n3d_art_quality='+('0' if quality=='low' else '2' if quality=='high' else '1'))
 s=s.replace('[chalk_gaon]', '[chalk_gaon]\n3d_qa_build_revision="'+revision+'"',1)
 if profile=='candidate':
-    flags=['3d_contact_follow_candidate','3d_terrain_visual_handoff','3d_directional_human_candidate','3d_directional_weighted_contact','3d_directional_grounding_v2','3d_directional_grounding_start','3d_directional_grounding_reset','3d_directional_packaged_asset']
+    flags=['3d_contact_follow_candidate','3d_terrain_visual_handoff','3d_directional_human_candidate','3d_directional_weighted_contact','3d_directional_grounding_v2','3d_directional_grounding_start','3d_directional_grounding_reset','3d_directional_writing_stance','3d_directional_packaged_asset']
     s=s.replace('[chalk_gaon]','[chalk_gaon]\n'+'\n'.join(k+'=true' for k in flags),1)
 p.write_text(s)
 e=pathlib.Path("export_presets.cfg")
@@ -72,6 +72,10 @@ PY
     grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' build/qa-candidate-buffer.log
     grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' build/qa-candidate-buffer.log
     if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' build/qa-candidate-buffer.log; then exit 1; fi
+    "$godot_bin" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DWritingQA.gd --log-file build/qa-candidate-writing.log -- --directional-human-candidate --natural-writing-stance
+    grep -Fq 'LIVE_DIRECTIONAL_PACKAGED_ASSET: PASS' build/qa-candidate-writing.log
+    grep -Fq 'CHALK_GAON_3D_WRITING_QA: PASS' build/qa-candidate-writing.log
+    if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' build/qa-candidate-writing.log; then exit 1; fi
   fi
   apk="build/chalk-gaon-3d-qa-${quality}.apk"
   if [[ "$profile" == "candidate" ]]; then apk="build/chalk-gaon-3d-candidate-qa-${quality}.apk"; fi
@@ -91,6 +95,13 @@ manifest={"revision":sys.argv[2],"quality":sys.argv[3],"package":"com.chalkgaon.
 apk.with_suffix(".json").write_text(json.dumps(manifest,indent=2))
 print("CANDIDATE_APK_CONTENT: PASS",json.dumps(manifest))
 PY
+  else
+    python3 - "$apk" "$revision" "$quality" <<'PY'
+import hashlib,json,pathlib,sys
+apk=pathlib.Path(sys.argv[1])
+manifest={"revision":sys.argv[2],"quality":sys.argv[3],"package":"com.chalkgaon.ghostlines","apk_sha256":hashlib.sha256(apk.read_bytes()).hexdigest(),"status":"packaging_verified_not_device_qualified"}
+apk.with_suffix(".json").write_text(json.dumps(manifest,indent=2))
+PY
   fi
   echo "3D Android QA APK: $apk"
   echo "Temporary main-scene/export changes were not committed; cleanup restores originals."
@@ -102,6 +113,12 @@ elif [[ "$mode" == "collect" ]]; then
   mkdir -p "$output"
   adb devices -l > "$output/adb-devices.txt"
   adb shell getprop > "$output/device-properties.txt"
+  adb shell pm path "$package" | tr -d '\r' > "$output/installed-apk-path.txt"
+  test "$(wc -l < "$output/installed-apk-path.txt")" -eq 1
+  apk_path="$(sed -n 's/^package://p' "$output/installed-apk-path.txt")"
+  test -n "$apk_path"
+  adb shell sha256sum "$apk_path" | tr -d '\r' > "$output/installed-apk-sha256.txt"
+  test -s "$output/installed-apk-sha256.txt"
   adb shell dumpsys gfxinfo "$package" > "$output/gfxinfo.txt" || true
   adb shell dumpsys meminfo "$package" > "$output/meminfo.txt" || true
   adb shell dumpsys thermalservice > "$output/thermalservice.txt" || true

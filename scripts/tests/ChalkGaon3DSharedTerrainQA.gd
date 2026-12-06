@@ -205,7 +205,7 @@ func _run() -> void:
 	_check((human_rig.production_human is DirectionalHumanCandidate3D)==directional,"Actual human uses selected skin, not fallback")
 	if bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_packaged_asset",false)):
 		var qa_status: Dictionary=game.performance_qa.summary()["qa_candidate"]
-		_check(bool(qa_status["qualified"]) and bool(qa_status["flags"]["3d_directional_grounding_start"]) and bool(qa_status["flags"]["3d_directional_grounding_reset"]),"Packaged QA build actually installed and activated all candidate modes")
+		_check(bool(qa_status["qualified"]) and bool(qa_status["flags"]["3d_directional_grounding_start"]) and bool(qa_status["flags"]["3d_directional_grounding_reset"]) and bool(qa_status["flags"]["3d_directional_writing_stance"]),"Packaged QA build actually installed and activated all candidate modes")
 	_check(is_instance_valid(cpu_rig.production_robot) and cpu_rig.production_robot.installed and cpu_rig.production_robot._asset_path()==ProductionRobot3D.ROBOT_ASSET,"Actual robot retains original installed asset")
 	human.position=Vector3(-3,FLOOR_Y+.86,0)
 	cpu.position=Vector3(3,FLOOR_Y+.86,0)

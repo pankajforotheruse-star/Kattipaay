@@ -10,6 +10,7 @@ var grounding_v2 := false
 var grounding_frames := 0
 var grounding_start := false
 var grounding_reset := false
+var writing_stance := false
 var reset_seed_frames := 0
 var stationary_grounding_frames := 0
 
@@ -19,6 +20,8 @@ func _initialize() -> void:
 	grounding_v2="--grounding-v2" in OS.get_cmdline_user_args()
 	grounding_start="--grounding-start" in OS.get_cmdline_user_args()
 	grounding_reset="--grounding-reset" in OS.get_cmdline_user_args()
+	writing_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",writing_stance)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_reset",grounding_reset)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_start",grounding_start)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_v2",grounding_v2)
@@ -31,7 +34,7 @@ func _validate_rendered_frame(game: Node3D) -> bool:
 	if rig==null:
 		return false
 	var candidate := rig.production_human as DirectionalHumanCandidate3D
-	if candidate==null or not candidate.installed or not candidate.weighted_contact_enabled or not game.contact_follow_enabled or candidate.grounding_v2_enabled!=grounding_v2 or candidate.grounding_start_enabled!=grounding_start or candidate.grounding_reset_enabled!=grounding_reset:
+	if candidate==null or not candidate.installed or not candidate.weighted_contact_enabled or not game.contact_follow_enabled or candidate.grounding_v2_enabled!=grounding_v2 or candidate.grounding_start_enabled!=grounding_start or candidate.grounding_reset_enabled!=grounding_reset or candidate.writing_stance_enabled!=writing_stance:
 		return false
 	candidate_frames+=1
 	if candidate.grounding_reset_applied:
@@ -60,4 +63,4 @@ func _run() -> void:
 		return
 	frame_intervals.sort()
 	var n := frame_intervals.size()
-	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
+	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"writing_stance":writing_stance,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))

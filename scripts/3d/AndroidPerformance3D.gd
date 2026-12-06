@@ -153,7 +153,7 @@ func _frame_percentile(percentile: float) -> float:
 func _candidate_status() -> Dictionary:
 	var requested := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_human_candidate",false))
 	var flags: Dictionary={}
-	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset","3d_directional_packaged_asset"]:
+	for key in ["3d_contact_follow_candidate","3d_terrain_visual_handoff","3d_directional_human_candidate","3d_directional_weighted_contact","3d_directional_grounding_v2","3d_directional_grounding_start","3d_directional_grounding_reset","3d_directional_writing_stance","3d_directional_packaged_asset"]:
 		flags[key]=bool(ProjectSettings.get_setting("chalk_gaon/"+key,false))
 	var world := get_parent()
 	var installed := false
@@ -168,7 +168,7 @@ func _candidate_status() -> Dictionary:
 				if model!=null:
 					installed=model.installed
 					verified=model.packaged_asset_verified
-					active=model.weighted_contact_enabled and model.grounding_v2_enabled and model.grounding_start_enabled==bool(flags["3d_directional_grounding_start"]) and model.grounding_reset_enabled==bool(flags["3d_directional_grounding_reset"]) and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
+					active=model.weighted_contact_enabled and model.grounding_v2_enabled and model.grounding_start_enabled==bool(flags["3d_directional_grounding_start"]) and model.grounding_reset_enabled==bool(flags["3d_directional_grounding_reset"]) and model.writing_stance_enabled==bool(flags["3d_directional_writing_stance"]) and rig.terrain_visual_enabled and bool(world.get("contact_follow_enabled"))
 	var qualified := requested and installed and verified and active
 	return {"requested":requested,"installed":installed,"packaged_asset_verified":verified,"all_live_modes":active,"qualified":qualified,"flags":flags,"asset_sha256":DirectionalHumanCandidate3D.PACKAGED_SHA256 if verified else ""}
 

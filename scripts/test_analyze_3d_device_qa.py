@@ -1,7 +1,7 @@
 """Synthetic evidence parser tests, not handset performance evidence."""
 import copy
 import unittest
-from analyze_3d_device_qa import summarize, FLAGS, DIGEST
+from analyze_3d_device_qa import summarize, FLAGS, DIGEST, physical_identity, validate_installed_apk
 
 def row(segment="a",sequence=1,begin=100.,candidate=True):
     hist=[0]*401
@@ -52,6 +52,25 @@ class DeviceEvidence(unittest.TestCase):
         a,b=row(),row(sequence=2)
         with self.assertRaises(ValueError):
             summarize([a],b,True,minimum=10)
+
+    def test_practice_rejected(self):
+        a=row()
+        a["active_phase_seconds"]={"DRAWING":2.5,"SEARCHING":2.5,"PRACTICE":5.}
+        with self.assertRaises(ValueError):
+            summarize([a],a,True,minimum=10)
+    def test_handset_identity(self):
+        props="[ro.product.cpu.abilist]: [arm64-v8a,armeabi-v7a]\n[ro.build.fingerprint]: [vendor/device/build]\n[ro.product.model]: [Phone]"
+        self.assertEqual(physical_identity("serial",props),("serial","vendor/device/build","Phone"))
+        for serial,extra in [("emulator-5554",""),("serial","\n[ro.kernel.qemu]: [1]"),("serial","\n[ro.hardware]: [ranchu]")]:
+            with self.assertRaises(ValueError):
+                physical_identity(serial,props+extra)
+    def test_installed_hash(self):
+        a=row()
+        report=summarize([a],a,True,minimum=10)
+        m={"status":"signed_manifest_verified_not_device_qualified","package":"com.chalkgaon.ghostlines.candidateqa","revision":"a"*40,"quality":"balanced","asset_sha256":DIGEST,"apk_sha256":"b"*64}
+        validate_installed_apk(m,"b"*64+"  /data/app/base.apk",report,True)
+        with self.assertRaises(ValueError):
+            validate_installed_apk(m,"c"*64+"  /data/app/base.apk",report,True)
 
 if __name__=="__main__":
     unittest.main()
