@@ -117,7 +117,8 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 	gait_active = speed > (0.18 if gait_active else 0.32)
 	var air_weight := float(proxy.get("air_pose_weight"))
 	var landing := float(proxy.get("landing_blend"))
-	var procedural_legs := writing or fast_gait or bool(actor.get_meta("crouched",false)) or air_weight > 0.01 or landing > 0.01
+	var authored := _uses_authored_locomotion(proxy)
+	var procedural_legs := writing or (not authored and (fast_gait or bool(actor.get_meta("crouched",false)) or air_weight > 0.01 or landing > 0.01))
 	var target_weight := 1.0 if procedural_legs else 0.0
 	# Chalk contact must remain exact; ordinary locomotion blends in and out.
 	leg_pose_weight = 1.0 if writing else move_toward(leg_pose_weight, target_weight, delta * 7.0)
@@ -126,15 +127,22 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 		clip = "argue"
 	elif not writing and not moving and action == "win" and clips.has("cheer"):
 		clip = "cheer"
-	_play(clip)
-	player.speed_scale = _gait_playback_rate(speed) if clip == "walk" else 1.0
 	position.y = base_y + proxy_root.position.y * leg_pose_weight
+	# Preserve the legacy evaluation order when the authored path is off.
+	if not authored:
+		_play(clip)
+		player.speed_scale = _gait_playback_rate(speed) if clip == "walk" else 1.0
 	# Restore only channels touched by our IK before evaluating the next clip.
 	# Untracked animation channels must not accumulate procedural rotations.
 	for index in native_rotations:
 		skeleton.set_bone_pose_rotation(int(index), native_rotations[index])
 	native_rotations.clear()
-	player.advance(delta)
+	if authored:
+		if not _advance_authored_locomotion(proxy,delta,real,writing):
+			push_error("Live authored locomotion failed")
+			return
+	else:
+		player.advance(delta)
 	if leg_pose_weight > 0.0:
 		_align("spine","head",torso.global_basis.y, leg_pose_weight)
 		_align("leftupleg","leftleg",_direction(proxy.get("left_leg"),proxy.get("knees")[0]), leg_pose_weight)
@@ -162,6 +170,14 @@ func update_from_proxy(proxy: Node3D, delta: float, moving: bool, writing: bool)
 		_attach_carry_chalk(chalk,wrist)
 	else:
 		grip_error = 0.0
+
+## Candidate visual subclasses may own clip evaluation, never the
+## shared arm/contact solver or gameplay authority.
+func _uses_authored_locomotion(_proxy: Node3D) -> bool:
+	return false
+
+func _advance_authored_locomotion(_proxy: Node3D, _delta: float, _real: Vector3, _writing: bool) -> bool:
+	return false
 
 func _direction(a: Node3D, b: Node3D) -> Vector3:
 	return (b.global_position - a.global_position).normalized()

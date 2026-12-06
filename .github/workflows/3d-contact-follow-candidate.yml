@@ -6,6 +6,9 @@ on:
       - '.github/workflows/3d-contact-follow-candidate.yml'
       - 'scripts/3d/CharacterStep3D.gd'
       - 'scripts/3d/CharacterRig3D.gd'
+      - 'scripts/3d/ProductionHuman3D.gd'
+      - 'scripts/3d/DirectionalHumanCandidate3D.gd'
+      - 'scripts/3d/NativeLocomotion3D.gd'
       - 'scripts/3d/NativeTerrainSupport3D.gd'
       - 'scripts/3d/VillageEnvironment3D.gd'
       - 'scripts/3d/GameWorld3D.gd'
@@ -21,6 +24,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
@@ -77,6 +81,47 @@ jobs:
               assert old[route]['human_air_ticks']==new[route]['human_air_ticks']
               assert old[route]['cpu_air_ticks']==new[route]['cpu_air_ticks']
           print('CONTACT_DESCENT_PHYSICAL_PARITY: PASS',json.dumps({mode:{route:{k:v for k,v in data[route].items() if k!='physical_trace'} for route in ('short','long')} for mode,data in [('legacy_visual',old),('handoff',new)]}))
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-godot-qualification
+          run-id: 47528775267
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/directional-source
+      - name: Pinned eight-way human in actual game controllers
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/directional-source" <<'PY'
+          import hashlib,json,pathlib,shutil,sys
+          p=pathlib.Path(sys.argv[1])
+          assert (p/'playable-courtyard/BUILD_REVISION.txt').read_text().strip()=='1b6f130063dcd443cae51c385c6651acca95d49e'
+          assert json.loads((p/'eight-way-comparison.json').read_text())['status']=='pass'
+          glb=p/'diagonal-walk/diagonal-walk-candidate.glb'
+          meta=json.loads((p/'diagonal-walk/diagonal-walk-profile.json').read_text())
+          assert hashlib.sha256(glb.read_bytes()).hexdigest()==meta['asset_sha256']
+          shutil.copyfile(glb,'assets/3d/production/human-directional-candidate.glb')
+          print('LIVE_DIRECTIONAL_ASSET: PASS',meta['asset_sha256'])
+          PY
+          godot="$RUNNER_TEMP/Godot_v4.4-stable_linux.x86_64"
+          timeout 300s "$godot" --headless --path . --import --log-file contact-directional-import.log
+          if grep -E 'SCRIPT ERROR|Parse Error|FATAL|Segmentation fault' contact-directional-import.log; then exit 1; fi
+          timeout 120s "$godot" --headless --fixed-fps 60 --path . --script res://scripts/tests/ChalkGaon3DSharedTerrainQA.gd --log-file contact-directional-live.log -- --terrain-visual-handoff --directional-human-candidate
+          grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' contact-directional-live.log
+          grep -Fq 'LIVE_DIRECTIONAL_REPORT:' contact-directional-live.log
+          grep -Fq 'CHALK_GAON_3D_SHARED_TERRAIN: PASS' contact-directional-live.log
+          if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' contact-directional-live.log; then exit 1; fi
+          python3 - <<'PY'
+          import json
+          def get(path,prefix):
+              return json.loads(next(l.split(prefix,1)[1] for l in open(path) if prefix+'{' in l))
+          old,new=[get(f,'LIVE_TERRAIN_DESCENT_REPORT: ') for f in ('contact-visual-handoff.log','contact-directional-live.log')]
+          for k in ('short','long'):
+              assert old[k]['physical_trace']==new[k]['physical_trace'],k
+          d=get('contact-directional-live.log','LIVE_DIRECTIONAL_REPORT: ')
+          assert len(d['states'])==8 and d['authored_updates']>360
+          assert all(r['state']==r['expected'] for r in d['states'])
+          print('LIVE_DIRECTIONAL_PHYSICAL_PARITY: PASS',json.dumps(d))
           PY
       - name: Candidate enabled on actual CPU rooftop round trip
         shell: bash

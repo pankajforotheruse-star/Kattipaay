@@ -120,10 +120,61 @@ func _descent_route(game: Node, visual_handoff: bool, long_drop: bool) -> Dictio
 	cpu_rig.set_process(true)
 	return {"physical_trace":trace,"human_air_ticks":h_air,"cpu_air_ticks":c_air,"human_override_ticks":h_override,"cpu_override_ticks":c_override,"human_air_pose_ticks":h_air_pose,"cpu_air_pose_ticks":c_air_pose,"human_landing_ticks":h_land_pose,"cpu_landing_ticks":c_land_pose}
 
+func _directional_routes(game: Node, rig: CharacterRig3D) -> void:
+	var model := rig.production_human as DirectionalHumanCandidate3D
+	if model==null:
+		_check(false,"Pinned authored human required; fallback cannot qualify")
+		return
+	var human: CharacterBody3D=game.walker
+	_platform(game,Vector3(-20,FLOOR_Y-.2,0),Vector3(10,.4,10))
+	game.cpu_draw_travelling=false
+	game.mobile_jump=false
+	rig.set_process(false)
+	var headings := [Vector2(0,-1),Vector2(1,-1),Vector2(1,0),Vector2(1,1),Vector2(0,1),Vector2(-1,1),Vector2(-1,0),Vector2(-1,-1)]
+	var expected := ["walk","forward_right","strafe_right","backward_right","backward","backward_left","strafe_left","forward_left"]
+	var results: Array = []
+	for i in range(headings.size()):
+		game.mobile_move=Vector2.ZERO
+		human.position=Vector3(-20,FLOOR_Y+.86,0)
+		human.velocity=Vector3.ZERO
+		game.yaw=0.0
+		rig.rotation.y=0.0
+		rig.focus_left=0.0
+		rig.cancel_writing()
+		game._revalidate_contact_after_reposition()
+		await physics_frame
+		for settle in range(24):
+			game._physics_process(DT)
+			rig._process(DT)
+			await physics_frame
+		var heading: Vector2=headings[i]
+		game.mobile_move=heading.normalized()*.33
+		var origin := human.position
+		for tick in range(45):
+			game._physics_process(DT)
+			var pose_before := human.global_transform
+			rig._process(DT)
+			_check(human.global_transform.is_equal_approx(pose_before),"Authored pose cannot move authoritative capsule")
+			for bone in range(model.skeleton.get_bone_count()):
+				var q := model.skeleton.get_bone_pose_rotation(bone)
+				_check(q.is_finite() and q.is_normalized(),"Authored local rotation finite and normalized")
+			await physics_frame
+		var travel := human.position-origin
+		var world_heading := Vector3(heading.x,0,heading.y).normalized()
+		_check(travel.dot(world_heading)>.8 and game.human_step_motor.motor_supported(human),"Actual input moves in requested direction")
+		_check(model.driver.state==expected[i],"Expected settled authored direction: "+str(expected[i])+" actual "+model.driver.state)
+		_check(absf(rig.global_rotation.y)<.02,"Independent view facing retained")
+		results.append({"expected":expected[i],"state":model.driver.state,"travel":[travel.x,travel.y,travel.z]})
+	game.mobile_move=Vector2.ZERO
+	rig.set_process(true)
+	print("LIVE_DIRECTIONAL_REPORT: ",JSON.stringify({"states":results,"authored_updates":model.authored_updates,"bones":model.skeleton.get_bone_count(),"skins":model.mesh_count}))
+
 func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_contact_follow_candidate",true)
 	var visual_handoff := "--terrain-visual-handoff" in OS.get_cmdline_user_args()
+	var directional := "--directional-human-candidate" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_terrain_visual_handoff",visual_handoff)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_human_candidate",directional)
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	if packed==null:
 		push_error("Shared terrain scene missing")
@@ -151,6 +202,8 @@ func _run() -> void:
 	var human_rig := human.get_node("HumanAvatar") as CharacterRig3D
 	var cpu_rig := cpu.get_node("CpuAvatar") as CharacterRig3D
 	_check(human_rig.terrain_visual_enabled==visual_handoff and cpu_rig.terrain_visual_enabled==visual_handoff,"Visual handoff opt-in applies to both live rigs")
+	_check((human_rig.production_human is DirectionalHumanCandidate3D)==directional,"Actual human uses selected skin, not fallback")
+	_check(not cpu_rig.production_robot is DirectionalHumanCandidate3D,"Robot asset unchanged")
 	human.position=Vector3(-3,FLOOR_Y+.86,0)
 	cpu.position=Vector3(3,FLOOR_Y+.86,0)
 	human.velocity=Vector3.ZERO
@@ -243,6 +296,8 @@ func _run() -> void:
 	var short_descent := await _descent_route(game,visual_handoff,false)
 	var long_descent := await _descent_route(game,visual_handoff,true)
 	print("LIVE_TERRAIN_DESCENT_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"short":short_descent,"long":long_descent}))
+	if directional:
+		await _directional_routes(game,human_rig)
 	print("SHARED_TERRAIN_REPORT: ",JSON.stringify({"visual_handoff":visual_handoff,"checks":checks,"human_steps":human_steps,"cpu_steps":cpu_steps,"human_denied":human_denied,"cpu_denied":cpu_denied,"human_drop_m":drop_h,"cpu_drop_m":drop_c,"jump_air_ticks":air_ticks,"jump_height_m":jump_peak-jump_origin,"failures":failures}))
 	game.queue_free()
 	await physics_frame

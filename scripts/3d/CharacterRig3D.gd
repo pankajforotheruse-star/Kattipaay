@@ -180,10 +180,24 @@ func _ready() -> void:
 	# The old geometry is a physical contact/pose driver. Hide it only after
 	# the actual imported skinned model has validated its joints and clips.
 	if not opponent and ResourceLoader.exists(ProductionHuman3D.ASSET):
-		var candidate := ProductionHuman3D.new()
+		var candidate: ProductionHuman3D
+		if terrain_visual_enabled and bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_human_candidate",false)):
+			candidate=DirectionalHumanCandidate3D.new()
+		else:
+			candidate=ProductionHuman3D.new()
 		candidate.name = "ProductionSkinnedHuman"
 		add_child(candidate)
-		if candidate.install():
+		var ok := candidate.install()
+		if not ok and candidate is DirectionalHumanCandidate3D:
+			# Visible diagnostic; qualification explicitly requires the new
+			# model and cannot pass through this legacy fallback.
+			push_warning("Directional human candidate rejected; retaining existing human")
+			candidate.free()
+			candidate=ProductionHuman3D.new()
+			candidate.name="ProductionSkinnedHuman"
+			add_child(candidate)
+			ok=candidate.install()
+		if ok:
 			production_human = candidate
 			for node in visual_root.find_children("*", "MeshInstance3D", true, false):
 				if node != chalk_tool:
@@ -326,6 +340,8 @@ func reset_terrain_motion() -> void:
 	air_pose_weight=0.0
 	landing_blend=0.0
 	ground_foot_targets=[Vector3.INF,Vector3.INF]
+	if production_human is DirectionalHumanCandidate3D:
+		production_human.reset_authored_motion()
 
 func _process(delta: float) -> void:
 	var actor := get_parent() as CharacterBody3D
@@ -350,6 +366,12 @@ func _process(delta: float) -> void:
 		var aim_yaw := float(actor.get_meta("view_yaw"))
 		stationary_facing = Vector3(-sin(aim_yaw), 0, -cos(aim_yaw))
 	var facing := (contact_point - actor.global_position) if writing else travel_facing(actual_velocity, stationary_facing)
+	# The eight-way human candidate uses independent view-facing and
+	# accepted travel. Otherwise the travel-facing proxy can only select
+	# forward clips. Preserve writing target and action focus precedence.
+	if production_human is DirectionalHumanCandidate3D and not writing and focus_left<=0.0 and actor.has_meta("view_yaw"):
+		var aim := float(actor.get_meta("view_yaw"))
+		facing=Vector3(-sin(aim),0,-cos(aim))
 	facing.y = 0
 	if facing.length_squared() > 0.001:
 		var desired := atan2(-facing.x, -facing.z)
