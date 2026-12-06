@@ -673,6 +673,7 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 	for touch in [false,true]:
 		game._reset_match_input()
 		_set_shift(false)
+		Input.flush_buffered_events()
 		await process_frame
 		actor.position=Vector3(-35,FLOOR_Y+.86,0)
 		actor.velocity=Vector3.ZERO
@@ -701,8 +702,10 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 		else:
 			game.mobile_move=Vector2(0,-1)
 			_set_shift(true)
-		# Match frame boundaries for both arms; keyboard events are queued.
-		await process_frame
+			Input.flush_buffered_events()
+		# Both arms begin at the same explicit input-delivery boundary.
+		# Flush the real Input queue rather than relying on process_frame ordering.
+		Input.flush_buffered_events()
 		_check((game.mobile_sprint_touch>=0 if touch else Input.is_key_pressed(KEY_SHIFT)),"Sprint acquired before first motor tick")
 		var trace: Array=[]
 		var peak := 0.0
@@ -713,8 +716,11 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 					_check(game.mobile_sprint_touch<0 and game.mobile_move_touch==4,"Release outside sprint preserves steering")
 				else:
 					_set_shift(false)
-				await process_frame
+					Input.flush_buffered_events()
+				Input.flush_buffered_events()
 				_check(game.mobile_sprint_touch<0 and not Input.is_key_pressed(KEY_SHIFT),"Sprint released before motor tick")
+			var held := game.mobile_sprint_touch>=0 if touch else Input.is_key_pressed(KEY_SHIFT)
+			_check(held==(i<40),"Sprint input state at motor tick %d" % i)
 			game._physics_process(DT)
 			rig._process(DT)
 			var accepted: Vector3=actor.get_meta("actual_planar_velocity",Vector3.ZERO)
@@ -726,6 +732,7 @@ func _mobile_sprint_parity(game: Node,rig: CharacterRig3D) -> void:
 		reports.append({"peak_mps":peak,"trace":trace})
 		game._reset_match_input()
 		_set_shift(false)
+		Input.flush_buffered_events()
 		await process_frame
 	rig.set_process(true)
 	var differences: Array=[]

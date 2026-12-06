@@ -18,11 +18,11 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/feature/chalk-gaon-3d-migration'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
-        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump, rendered-jump, headless-touch, rendered-touch]
+        mode: [headless, rendered, headless-refinement, rendered-slope, rendered-combined, headless-jump, rendered-jump, headless-touch, rendered-touch, headless-integrated, rendered-integrated]
     steps:
       - uses: actions/checkout@v4
       - name: Exact Godot 4.4 Stable
@@ -84,13 +84,15 @@ jobs:
           if [[ "$MODE" == rendered-combined ]]; then variants=(reference candidate combined); fi
           if [[ "$MODE" == headless-touch || "$MODE" == rendered-touch ]]; then variants=(reference candidate); fi
           if [[ "$MODE" == headless-jump || "$MODE" == rendered-jump ]]; then variants=(reference candidate jump-arm); fi
+          if [[ "$MODE" == *-integrated ]]; then variants=(reference candidate combined integrated); fi
           for variant in "${variants[@]}"; do
             args=(--terrain-visual-handoff --directional-human-candidate --full-speed-study)
             if [[ "$variant" != reference ]]; then args+=(--full-speed-candidate); fi
-            if [[ "$variant" == short-blend || "$variant" == combined ]]; then args+=(--short-fast-blend-study); fi
-            if [[ "$variant" == jump-arm ]]; then args+=(--jump-arm-study); fi
+            if [[ "$variant" == short-blend || "$variant" == combined || "$variant" == integrated ]]; then args+=(--short-fast-blend-study); fi
+            if [[ "$variant" == jump-arm || "$variant" == integrated ]]; then args+=(--jump-arm-study); fi
             if [[ ( "$MODE" == headless-touch || "$MODE" == rendered-touch ) && "$variant" == candidate ]]; then args+=(--mobile-sprint-study); fi
-            if [[ "$variant" == slope-priority || "$variant" == combined ]]; then args+=(--slope-leg-priority-study); fi
+            if [[ "$variant" == slope-priority || "$variant" == combined || "$variant" == integrated ]]; then args+=(--slope-leg-priority-study); fi
+            if [[ "$variant" == integrated ]]; then args+=(--mobile-sprint-study); fi
             export FULL_SPEED_REPORT="$PWD/speed-$variant.json"
             if [[ "$MODE" == rendered* ]]; then
               rm -rf full-speed-frames full-speed-motion
@@ -134,6 +136,14 @@ jobs:
             python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-combined.json speed-combined-refinement.json --combined-only
           elif [[ "$MODE" == headless-jump || "$MODE" == rendered-jump ]]; then
             python3 tools/asset_pipeline/animations/verify_full_speed_jump.py speed-reference.json speed-candidate.json speed-jump-arm.json speed-jump-comparison.json
+          elif [[ "$MODE" == *-integrated ]]; then
+            python3 tools/asset_pipeline/animations/verify_full_speed_refinement.py speed-reference.json speed-candidate.json speed-integrated.json speed-integrated-refinement.json --combined-only
+            python3 tools/asset_pipeline/animations/verify_full_speed_jump.py speed-reference.json speed-combined.json speed-integrated.json speed-integrated-jump.json --matched-refinements
+            grep -Fq 'MOBILE_SPRINT_PARITY:' speed-integrated.log
+            if [[ "$MODE" == rendered-integrated ]]; then
+              grep -Fq 'MOBILE_SPRINT_LAYOUT: complete' speed-integrated.log
+              test "$(find speed-touch-layout -name '*.png' -size +0c | wc -l)" -eq 2
+            fi
           fi
       - uses: actions/upload-artifact@v4
         if: always()

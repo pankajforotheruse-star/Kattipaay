@@ -10,9 +10,10 @@ def p90(values):
     values=sorted(values)
     return values[math.ceil(.90*len(values))-1]
 
-def study(reference,baseline,trial):
+def study(reference,baseline,trial,matched_refinements=False):
     assert not baseline["jump_arm_study"] and trial["jump_arm_study"]
-    assert not any(r[k] for r in (baseline,trial) for k in ("short_fast_blend","slope_leg_priority"))
+    for k in ("short_fast_blend","slope_leg_priority"):
+        assert baseline[k] is matched_refinements and trial[k] is matched_refinements
     assert verify(reference,baseline)["status"]=="pass"
     full=verify(reference,trial)
     failures=list(full["failures"])
@@ -45,8 +46,13 @@ def study(reference,baseline,trial):
     return {"status":"rejected" if failures else "pass","failures":failures,"free_airborne_arm_samples":len(before),"p90_reach":[p90(before),p90(after)],"p90_upper_lateral":[p90(upper_before),p90(upper_after)],"max_length_delta_m":length_delta,"final_weight":weights[-1],"original_gates":full}
 
 if __name__=="__main__":
-    a,b,c,out=map(pathlib.Path,sys.argv[1:])
-    report=study(*(json.loads(x.read_text()) for x in (a,b,c)))
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument("paths",nargs=4,type=pathlib.Path)
+    parser.add_argument("--matched-refinements",action="store_true")
+    args=parser.parse_args()
+    a,b,c,out=args.paths
+    report=study(*(json.loads(x.read_text()) for x in (a,b,c)),matched_refinements=args.matched_refinements)
     out.write_text(json.dumps(report,indent=2,allow_nan=False))
     print("FULL_SPEED_JUMP_STUDY",json.dumps(report))
     if report["failures"]: raise SystemExit("Jump arm study rejected")
