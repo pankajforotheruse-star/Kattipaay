@@ -6,6 +6,7 @@ on:
       - '.github/workflows/3d-candidate-rendered.yml'
       - 'scripts/3d/**'
       - 'scripts/tests/ChalkGaon3DWritingQA.gd'
+      - 'scripts/tests/ChalkGaon3DSharedTerrainQA.gd'
       - 'scripts/tests/ChalkGaon3DScriptedMatchBatch.gd'
       - 'tools/asset_pipeline/courtyard/live_weighted_contact.gd.txt'
       - 'tools/asset_pipeline/courtyard/full_candidate_rendered.gd.txt'
@@ -21,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, writing-matrix-full-speed, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final, full-match-full-speed, full-match-sprint, writing-matrix-refined, full-match-refined]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, writing-matrix-full-speed, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final, full-match-full-speed, full-match-sprint, writing-matrix-refined, full-match-refined, writing-matrix-integrated, full-match-integrated]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -70,14 +71,14 @@ jobs:
           shutil.copyfile(glb,'assets/3d/production/human-directional-candidate.glb')
           PY
       - uses: actions/download-artifact@v4
-        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined'
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated'
         with:
           name: full-speed-gait-study
           run-id: 47639466352
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/full-speed
       - name: Verify and provision exact full-speed profile
-        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined'
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated'
         run: |
           set -euo pipefail
           python3 - "$RUNNER_TEMP/full-speed" <<'PY'
@@ -112,28 +113,30 @@ jobs:
               if [[ "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-start --grounding-transition-study); fi
               if [[ "$GATE" == terrain-reset ]]; then args+=(--grounding-reset); fi
               ;;
-            writing|writing-natural|writing-matrix-reference|writing-matrix-camera|writing-matrix-full-speed|writing-matrix-refined)
+            writing|writing-natural|writing-matrix-reference|writing-matrix-camera|writing-matrix-full-speed|writing-matrix-refined|writing-matrix-integrated)
               script=ChalkGaon3DWritingQA
               marker='CHALK_GAON_3D_WRITING_QA: PASS'
               args+=(--directional-human-candidate)
               if [[ "$GATE" != writing ]]; then args+=(--natural-writing-stance); fi
               if [[ "$GATE" == writing-matrix-* ]]; then args+=(--writing-matrix); fi
-              if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined ]]; then args+=(--camera-composition); fi
-              if [[ "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined ]]; then args+=(--full-speed-candidate); fi
-              if [[ "$GATE" == writing-matrix-refined ]]; then args+=(--combined-movement-refinement); fi
+              if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--camera-composition); fi
+              if [[ "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--full-speed-candidate); fi
+              if [[ "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--combined-movement-refinement); fi
+              if [[ "$GATE" == writing-matrix-integrated ]]; then args+=(--jump-arm-study); fi
               engine_args+=(--verbose)
               ;;
-            full-match|full-match-v2|full-match-start|full-match-reset|full-match-final|full-match-full-speed|full-match-sprint|full-match-refined)
+            full-match|full-match-v2|full-match-start|full-match-reset|full-match-final|full-match-full-speed|full-match-sprint|full-match-refined|full-match-integrated)
               script=FullCandidateRendered
               marker='FULL_CANDIDATE_MATCH: PASS'
               args+=(--rounds=1 --difficulty=1 --rendered-acceptance)
               if [[ "$GATE" != full-match ]]; then args+=(--grounding-v2); fi
-              if [[ "$GATE" == full-match-start || "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined ]]; then args+=(--grounding-start); fi
-              if [[ "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined ]]; then args+=(--grounding-reset); fi
-              if [[ "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined ]]; then args+=(--natural-writing-stance); fi
-              if [[ "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined ]]; then args+=(--full-speed-candidate --camera-composition); fi
-              if [[ "$GATE" == full-match-sprint || "$GATE" == full-match-refined ]]; then args+=(--sprint-match-study); fi
-              if [[ "$GATE" == full-match-refined ]]; then args+=(--combined-movement-refinement); fi
+              if [[ "$GATE" == full-match-start || "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--grounding-start); fi
+              if [[ "$GATE" == full-match-reset || "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--grounding-reset); fi
+              if [[ "$GATE" == full-match-final || "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--natural-writing-stance); fi
+              if [[ "$GATE" == full-match-full-speed || "$GATE" == full-match-sprint || "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--full-speed-candidate --camera-composition); fi
+              if [[ "$GATE" == full-match-sprint || "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--sprint-match-study); fi
+              if [[ "$GATE" == full-match-refined || "$GATE" == full-match-integrated ]]; then args+=(--combined-movement-refinement); fi
+              if [[ "$GATE" == full-match-integrated ]]; then args+=(--jump-arm-study --jump-match-study); fi
               ;;
             *) exit 1 ;;
           esac

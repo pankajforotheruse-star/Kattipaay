@@ -13,6 +13,9 @@ var grounding_reset := false
 var writing_stance := false
 var full_speed := false
 var combined_refinement := false
+var jump_arm_study := false
+var jump_overlay_frames := 0
+var jump_release_frames := 0
 var camera_composition := false
 var reset_seed_frames := 0
 var stationary_grounding_frames := 0
@@ -31,6 +34,8 @@ func _initialize() -> void:
 	full_speed="--full-speed-candidate" in OS.get_cmdline_user_args()
 	camera_composition="--camera-composition" in OS.get_cmdline_user_args()
 	combined_refinement="--combined-movement-refinement" in OS.get_cmdline_user_args()
+	jump_arm_study="--jump-arm-study" in OS.get_cmdline_user_args()
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_jump_arm_study",jump_arm_study)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_fast_transition_study",combined_refinement)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",combined_refinement)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_full_speed",full_speed)
@@ -52,6 +57,15 @@ func _validate_rendered_frame(game: Node3D) -> bool:
 		return false
 	if candidate.driver.fast_transition_study!=combined_refinement or candidate.slope_leg_priority_study!=combined_refinement or (combined_refinement and not full_speed):
 		return false
+	if candidate.jump_arm_study!=jump_arm_study or (jump_arm_study and not (full_speed and combined_refinement and jump_match_study)):
+		return false
+	if not is_finite(candidate.jump_arm_weight) or candidate.jump_arm_weight<0.0 or candidate.jump_arm_weight>1.0:
+		return false
+	if jump_arm_study:
+		if not rig.terrain_physical_supported and rig.terrain_jump_episode and candidate.driver.state in ["takeoff","air"] and candidate.jump_arm_weight>.1:
+			jump_overlay_frames+=1
+		elif jump_overlay_frames>0 and rig.terrain_physical_supported and candidate.jump_arm_weight<=.1:
+			jump_release_frames+=1
 	if full_speed:
 		if candidate.driver.clips.size()!=31 or candidate.grounding_lift+candidate.full_speed_residual_lift>.200001:
 			return false
@@ -99,6 +113,10 @@ func _run() -> void:
 		push_error("FULL_CANDIDATE_MATCH: insufficient accepted sprint and release coverage frames=%d exits=%d peak=%.3f" % [sprint_frames,sprint_exit_frames,sprint_peak_mps])
 		quit(1)
 		return
+	if jump_arm_study and (jump_overlay_frames<10 or jump_release_frames<15):
+		push_error("FULL_CANDIDATE_MATCH: insufficient jump overlay/release coverage %d/%d" % [jump_overlay_frames,jump_release_frames])
+		quit(1)
+		return
 	frame_intervals.sort()
 	var n := frame_intervals.size()
-	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"writing_stance":writing_stance,"full_speed":full_speed,"combined_refinement":combined_refinement,"sprint_match_study":sprint_match_study,"sprint_frames":sprint_frames,"sprint_exit_frames":sprint_exit_frames,"sprint_peak_mps":sprint_peak_mps,"camera_composition":camera_composition,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))
+	print("FULL_CANDIDATE_MATCH: PASS ",JSON.stringify({"frames":candidate_frames,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"writing_stance":writing_stance,"full_speed":full_speed,"combined_refinement":combined_refinement,"jump_arm_study":jump_arm_study,"jump_overlay_frames":jump_overlay_frames,"jump_release_frames":jump_release_frames,"sprint_match_study":sprint_match_study,"sprint_frames":sprint_frames,"sprint_exit_frames":sprint_exit_frames,"sprint_peak_mps":sprint_peak_mps,"camera_composition":camera_composition,"reset_seed_frames":reset_seed_frames,"stationary_grounding_frames":stationary_grounding_frames,"grounding_frames":grounding_frames,"weighted_frames":active_weighted_frames,"states":states,"software_frame_interval_p50_us":frame_intervals[int((n-1)*.50)],"software_frame_interval_p95_us":frame_intervals[int((n-1)*.95)],"software_frame_interval_p99_us":frame_intervals[int((n-1)*.99)],"software_frame_interval_max_us":frame_intervals[-1]}))

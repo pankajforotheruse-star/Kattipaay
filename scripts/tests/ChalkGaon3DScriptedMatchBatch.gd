@@ -11,6 +11,8 @@ var fast_smoke := false
 var rendered_acceptance := false
 var sprint_match_study := false
 var sprint_input_held := false
+var jump_match_study := false
+var jump_input_held := false
 var checked_frames := 0
 var captured_phases: Dictionary = {}
 
@@ -29,7 +31,9 @@ func _run() -> void:
 			rendered_acceptance = true
 		elif argument == "--sprint-match-study":
 			sprint_match_study = true
-	if sprint_match_study and (not rendered_acceptance or fast_smoke):
+		elif argument == "--jump-match-study":
+			jump_match_study = true
+	if (sprint_match_study or jump_match_study) and (not rendered_acceptance or fast_smoke):
 		push_error("Sprint match study requires rendered full clocks")
 		quit(1)
 		return
@@ -123,6 +127,11 @@ func _run() -> void:
 				if sprint_requested:
 					game.mobile_move=game.mobile_move.normalized()
 				_set_study_sprint(sprint_requested)
+			if jump_match_study:
+				# Real Space input during legal search, outside sprint interval.
+				# The production motor decides whether contact authorizes takeoff.
+				var jump_requested: bool = game.phase=="SEARCHING" and game.searcher==1 and game.phase_banner_seconds<=0.0 and frame%240>=150 and frame%240<155
+				_set_study_jump(jump_requested)
 			await process_frame
 			if rendered_acceptance:
 				if not _validate_rendered_frame(game):
@@ -150,6 +159,8 @@ func _run() -> void:
 		game.mobile_move = Vector2.ZERO
 		if sprint_match_study:
 			_set_study_sprint(false)
+		if jump_match_study:
+			_set_study_jump(false)
 		if rendered_acceptance:
 			for required in ["DRAWING", "MEETING", "COIN_RESULT", "SEARCHING_1", "SEARCHING_2", "RESULT", "DRAWING_PLAY", "SEARCHING_1_PLAY", "SEARCHING_2_PLAY"]:
 				if not captured_phases.has(required):
@@ -256,6 +267,19 @@ func _set_study_sprint(held: bool) -> void:
 	event.physical_keycode=KEY_SHIFT
 	event.pressed=held
 	Input.parse_input_event(event)
+
+func _set_study_jump(held: bool) -> void:
+	if held==jump_input_held:
+		return
+	jump_input_held=held
+	var event := InputEventKey.new()
+	event.keycode=KEY_SPACE
+	event.physical_keycode=KEY_SPACE
+	event.pressed=held
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+	if Input.is_key_pressed(KEY_SPACE)!=held:
+		failures.append("Jump study input delivery mismatch")
 
 func _movement(frame: int, profile: int) -> Vector2:
 	var segment: int = (frame / int([105, 75, 55][profile])) % 4

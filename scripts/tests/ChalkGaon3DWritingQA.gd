@@ -6,6 +6,7 @@ var rendered := false
 var directional := false
 var full_speed := false
 var combined_refinement := false
+var jump_arm_study := false
 var natural_stance := false
 var writing_matrix := false
 var composition := false
@@ -24,6 +25,9 @@ func _run() -> void:
 	_check(not full_speed or directional,"Full-speed writing requires directional candidate")
 	combined_refinement="--combined-movement-refinement" in OS.get_cmdline_user_args()
 	_check(not combined_refinement or full_speed,"Refined writing requires full-speed candidate")
+	jump_arm_study="--jump-arm-study" in OS.get_cmdline_user_args()
+	_check(not jump_arm_study or (full_speed and combined_refinement),"Integrated writing requires full-speed refinements")
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_jump_arm_study",jump_arm_study)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_fast_transition_study",combined_refinement)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",combined_refinement)
 	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
@@ -89,6 +93,9 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 		if full_speed:
 			_check(candidate.driver.clips.size()==31,"Full-speed writing uses all 31 pinned clips")
 		_check(candidate.driver.fast_transition_study==combined_refinement and candidate.slope_leg_priority_study==combined_refinement,"Exact writing movement refinement flags")
+		_check(candidate.jump_arm_study==jump_arm_study,"Exact writing jump refinement flag")
+		_check(candidate.jump_arm_weight<=.00001,"No jump overlay during non-jump writing fixture")
+		report["jump_arm_study"]=candidate.jump_arm_study
 		report["combined_refinement"]=combined_refinement
 		report["full_speed"]=candidate.full_speed_enabled
 		report["writing_pose"]=candidate.writing_pose_report.duplicate(true)
