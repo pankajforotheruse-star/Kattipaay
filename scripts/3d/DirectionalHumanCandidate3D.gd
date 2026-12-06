@@ -64,6 +64,8 @@ var writing_leg_additives: Dictionary = {}
 # Independent floor-writing posture candidate. The existing physical
 # contact arm and accepted chalk samples remain authoritative.
 var writing_stance_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_stance",false))
+# Separate, default-off reach study; the accepted grip and motor stay unchanged.
+var writing_reach_study := full_speed_enabled and writing_stance_enabled and bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_reach_study",false))
 var writing_squat_weight := 0.0
 var writing_squat_solved := 0
 var writing_neutral_ankles: Array[Basis]=[]
@@ -284,6 +286,21 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 				if u.dot(v)<-.99999:
 					var axis := u.cross(Vector3.RIGHT if absf(u.x)<.8 else Vector3.UP).normalized()
 					turn=Quaternion(axis,PI)
+				# Extend the existing lean only for a remaining anatomical deficit,
+				# on verified support. Do not change the actor or accepted chalk.
+				if writing_reach_study and flat and feet_verified:
+					var capped_reach: float = sqrt(maxf(0.0,radius*radius+distance*distance-2.0*radius*distance*cos(angle-bend)))
+					if capped_reach>actual_reach+.005:
+						var upper_bend: float = .60 if squat else .72 if normal.y<=.65 and target.y>=actor.global_position.y-.35 else max_bend
+						var extended: float = clampf(angle-desired_angle,bend,maxf(bend,upper_bend))
+						var head_offset: Vector3 = skeleton.to_global(_bone("head").origin)-pivot
+						var pelvis: Vector3 = skeleton.to_global(_bone("hips").origin)
+						for fraction in [1.0, .75, .50, .25]:
+							var trial_bend: float = lerpf(bend,extended,float(fraction))
+							var predicted_head_offset: Vector3 = Quaternion.IDENTITY.slerp(turn,trial_bend/angle)*head_offset
+							if predicted_head_offset.normalized().dot(Vector3.UP)>=.40 and (pivot+predicted_head_offset).y-pelvis.y>=.24:
+								bend=trial_bend
+								break
 				var direction := Quaternion.IDENTITY.slerp(turn,bend/angle)*u
 				_align("spine","rightarm",direction)
 				goal=(before.inverse()*skeleton.get_bone_pose_rotation(spine_index)).normalized()
@@ -345,7 +362,8 @@ func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -
 	# to the shoes, and the pelvis stays behind/over the foot support.
 	# A shallow pelvis-to-ankle height is intentional for a deep squat.
 	var world_to_rig := skeleton.global_basis.inverse()
-	var target_offset := world_to_rig*(forward*.17+Vector3.DOWN*.10)
+	var squat_depth: float = .065 if writing_reach_study else .10
+	var target_offset := world_to_rig*(forward*.17+Vector3.DOWN*squat_depth)
 	var pole_direction := (world_to_rig*forward).normalized()
 	for side in range(2):
 		var chain := weighted_chains[side]

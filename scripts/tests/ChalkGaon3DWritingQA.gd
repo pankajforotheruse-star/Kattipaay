@@ -10,6 +10,7 @@ var jump_arm_study := false
 var natural_stance := false
 var writing_matrix := false
 var writing_pose_trace := false
+var writing_reach_study := false
 var composition := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
@@ -35,6 +36,9 @@ func _run() -> void:
 	writing_matrix="--writing-matrix" in OS.get_cmdline_user_args()
 	writing_pose_trace="--writing-pose-trace" in OS.get_cmdline_user_args()
 	_check(not writing_pose_trace or (writing_matrix and directional and full_speed and combined_refinement and jump_arm_study and rendered),"Pose trace requires actual integrated rendered matrix")
+	writing_reach_study="--writing-reach-study" in OS.get_cmdline_user_args()
+	_check(not writing_reach_study or (writing_pose_trace and natural_stance),"Reach study requires integrated rendered natural stance trace")
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_reach_study",writing_reach_study)
 	composition="--camera-composition" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_camera_composition_v2",composition)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",natural_stance)
@@ -97,6 +101,7 @@ func _grip_geometry(rig: CharacterRig3D, label: String) -> void:
 			_check(candidate.driver.clips.size()==31,"Full-speed writing uses all 31 pinned clips")
 		_check(candidate.driver.fast_transition_study==combined_refinement and candidate.slope_leg_priority_study==combined_refinement,"Exact writing movement refinement flags")
 		_check(candidate.jump_arm_study==jump_arm_study,"Exact writing jump refinement flag")
+		_check(candidate.writing_reach_study==writing_reach_study,"Exact writing reach study flag")
 		_check(candidate.jump_arm_weight<=.00001,"No jump overlay during non-jump writing fixture")
 		report["jump_arm_study"]=candidate.jump_arm_study
 		report["combined_refinement"]=combined_refinement
@@ -479,6 +484,7 @@ func _live_human_world() -> void:
 ## Independent, read-only geometry witness at the fixture's fixed 60Hz cadence.
 ## Wrist target is the already accepted proxy grip; no IK or physics injection.
 func _writing_trace_sample(model: DirectionalHumanCandidate3D, human: CharacterRig3D, actor: CharacterBody3D, previous: Dictionary, phase: String, tick: int) -> Dictionary:
+	_check(model.writing_reach_study==writing_reach_study,"Actual trace model reach study flag")
 	model.skeleton.force_update_all_bone_transforms()
 	var points: Dictionary = {}
 	var steps: Dictionary = {}
@@ -496,7 +502,7 @@ func _writing_trace_sample(model: DirectionalHumanCandidate3D, human: CharacterR
 	var target: Vector3 = human.right_wrist.global_position+human.right_wrist.global_basis.y.normalized()*.045
 	var arm_length: float = shoulder.distance_to(elbow)+elbow.distance_to(wrist)
 	var deficit: float = maxf(0.0,shoulder.distance_to(target)-arm_length)
-	return {"phase":phase,"tick":tick,"contact_active":human.contact_active,"writing_state":human.writing_state,"tip_m":human.contact_error if is_finite(human.contact_error) else null,"wrist_m":wrist.distance_to(target),"reach_deficit_m":deficit,"excess_over_deficit_m":wrist.distance_to(target)-deficit,"arm_length_m":arm_length,"target":_xyz(target-actor.global_position),"bones":points,"local_pose_step_rad":steps,"root_offset_m":model.writing_height_offset,"squat_weight":model.writing_squat_weight,"spine_bend_rad":model.writing_spine_additive.angle_to(Quaternion.IDENTITY)}
+	return {"phase":phase,"tick":tick,"actor_world":_xyz(actor.global_position),"contact_active":human.contact_active,"writing_state":human.writing_state,"tip_m":human.contact_error if is_finite(human.contact_error) else null,"wrist_m":wrist.distance_to(target),"reach_deficit_m":deficit,"excess_over_deficit_m":wrist.distance_to(target)-deficit,"arm_length_m":arm_length,"target":_xyz(target-actor.global_position),"bones":points,"local_pose_step_rad":steps,"root_offset_m":model.writing_height_offset,"squat_weight":model.writing_squat_weight,"spine_bend_rad":model.writing_spine_additive.angle_to(Quaternion.IDENTITY)}
 
 func _live_writing_matrix() -> void:
 	# Explicitly exercise real onboarding even in headless mode.
@@ -626,7 +632,7 @@ func _live_writing_matrix() -> void:
 		var output := FileAccess.open("res://candidate-writing-pose-trace.json",FileAccess.WRITE)
 		_check(output!=null,"Writing trace output available")
 		if output!=null:
-			output.store_string(JSON.stringify({"cadence_hz":60,"cases":trace_cases}))
+			output.store_string(JSON.stringify({"cadence_hz":60,"writing_reach_study":writing_reach_study,"cases":trace_cases}))
 			output.close()
 	directional_evidence["writing_matrix"]={"composition":composition,"cases":matrix}
 	game.queue_free()
