@@ -30,6 +30,8 @@ func _run() -> void:
 		root.size = Vector2i(1280, 720)
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://3d-writing-frames"))
 	await _human_fixture()
+	if natural_stance:
+		await _live_human_world()
 	await _cpu_live()
 	if directional:
 		directional_evidence["independent_writing_geometry"]=pose_samples
@@ -318,6 +320,119 @@ func _fixture_surface(world: Node3D, at: Vector3, size: Vector3) -> StaticBody3D
 	body.add_child(visual)
 	world.add_child(body)
 	return body
+
+## End-to-end actual game scene, physical surface, projected screen input,
+## registered score and interruption. This uses synthetic touch events
+## through the real input handler, not injected ChalkStroke3D objects.
+func _live_human_world() -> void:
+	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
+	var game := packed.instantiate()
+	root.add_child(game)
+	await process_frame
+	for i in range(120):
+		if game.navigation_ready:
+			break
+		await process_frame
+	if game.waiting_for_ready:
+		game._start_ready_match()
+	_check(not game.waiting_for_ready,"Live writing: actual ready transition")
+	game.set_process(false)
+	game.set_physics_process(false)
+	var actor: CharacterBody3D=game.walker
+	var human := actor.get_node("HumanAvatar") as CharacterRig3D
+	var model := human.production_human as DirectionalHumanCandidate3D
+	if model==null:
+		_check(false,"Live writing: no directional fallback")
+		game.queue_free()
+		await process_frame
+		return
+	human.set_process(false)
+	var drawer: DrawController3D=game.draw_controller
+	drawer.set_process(false)
+	var floor_y := 12.0
+	_fixture_surface(game,Vector3(-20,floor_y-.2,0),Vector3(8,.4,8))
+	actor.position=Vector3(-20,floor_y+.86,0)
+	actor.velocity=Vector3.ZERO
+	game.mobile_move=Vector2.ZERO
+	game.cpu_draw_travelling=false
+	game.yaw=0.0
+	game.pitch=-.8
+	human.rotation.y=0.0
+	human.focus_left=0.0
+	game._revalidate_contact_after_reposition()
+	await physics_frame
+	for i in range(24):
+		game._physics_process(1.0/60.0)
+		human._process(1.0/60.0)
+		await physics_frame
+	_check(human.terrain_physical_supported,"Live writing: actual body support")
+	game._update_player_camera(0.0,true)
+	game._update_chalk_carry_states()
+	game._toggle_drawing()
+	_check(game.drawing_mode and drawer.enabled and game.camera_rig.view_valid,"Live writing: actual camera and input mode")
+	var first := actor.global_position+Vector3(.20,-.85,-.37)
+	var last := first+Vector3.RIGHT*.15
+	var a: Vector2=game.camera.unproject_position(first)
+	var b: Vector2=game.camera.unproject_position(last)
+	_check(root.get_visible_rect().has_point(a) and root.get_visible_rect().has_point(b),"Live writing: sample is on screen")
+	_check(not drawer._trace(a).is_empty() and not drawer._trace(b).is_empty(),"Live writing: actual camera reaches both floor samples")
+	var before_marks: int=game.saved_human_lines.size()
+	var press := InputEventScreenTouch.new()
+	press.index=7
+	press.position=a
+	press.pressed=true
+	drawer._unhandled_input(press)
+	var drag := InputEventScreenDrag.new()
+	drag.index=7
+	drag.position=b
+	drag.relative=b-a
+	drawer._unhandled_input(drag)
+	for i in range(36):
+		game._physics_process(1.0/60.0)
+		human._process(1.0/60.0)
+		await physics_frame
+	_check(is_instance_valid(drawer.current) and drawer.current.local_points.size()>=2,"Live writing: actual gesture creates multi-sample stroke")
+	_check(game.saved_human_lines.size()==before_marks,"Live writing: unfinished gesture not scored")
+	_check(human.contact_active and model.writing_squat_weight>=.99 and model.writing_squat_solved==2,"Live writing: actual natural squat during gesture")
+	_check(human.contact_error<.045 and model.grip_error<.12,"Live writing: actual accepted sample and visible grip")
+	if is_instance_valid(drawer.current):
+		var pending := drawer.current
+		var points := pending.local_points.size()
+		var cancel := InputEventScreenTouch.new()
+		cancel.index=7
+		cancel.position=game.camera.unproject_position(last+Vector3.RIGHT*.12)
+		cancel.pressed=false
+		cancel.canceled=true
+		drawer._unhandled_input(cancel)
+		_check(pending.local_points.size()==points,"Cancelled touch does not invent a final sample")
+		_check(drawer.active_touch_id==-1 and drawer.current==null and game.saved_human_lines.size()==before_marks+1 and game.saved_human_lines.back()==pending,"Live writing: actual accepted stroke scores exactly once")
+		drawer._unhandled_input(cancel)
+		_check(game.saved_human_lines.size()==before_marks+1,"Duplicate cancelled release cannot score again")
+	# Input-mode switch must not erase accepted travel or restart the
+	# authored driver/teleport-only seed. Preserve the physics packet.
+	actor.set_meta("actual_planar_velocity",Vector3(.8,0,0))
+	var sequence := human.terrain_motion_sequence
+	var state := model.driver.state
+	var budget := model.grounding_reset_ticks
+	game._toggle_drawing()
+	_check(human.terrain_motion_valid and human.terrain_motion_sequence==sequence and model.driver.state==state and model.grounding_reset_ticks==budget,"Input mode switch preserves support and animation state")
+	_check(actor.get_meta("actual_planar_velocity")==Vector3(.8,0,0),"Input mode switch preserves accepted movement witness")
+	actor.set_meta("actual_planar_velocity",Vector3.ZERO)
+	game._toggle_drawing()
+	game.phase_banner_seconds=.3
+	game._process(1.0/60.0)
+	_check(not drawer.enabled,"Phase banner disables actual drawing input")
+	drawer._unhandled_input(press)
+	_check(drawer.active_touch_id==-1 and drawer.current==null,"Blocked phase cannot start hidden stroke")
+	game.phase_banner_seconds=0.0
+	game._set_match_paused(true)
+	_check(human.terrain_motion_valid and human.terrain_motion_sequence==sequence and model.grounding_reset_ticks==budget,"Pause retains last committed support without arming teleport")
+	game._set_match_paused(false)
+	human.set_process(false)
+	game.queue_free()
+	await process_frame
+	await process_frame
+	print("LIVE_HUMAN_GESTURE: completed audit path")
 
 func _cpu_live() -> void:
 	var packed := load("res://scenes/3d/game_world_3d.tscn") as PackedScene

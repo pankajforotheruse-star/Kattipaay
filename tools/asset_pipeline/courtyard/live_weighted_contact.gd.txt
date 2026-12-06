@@ -173,8 +173,10 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 		# Render cadence can outrun physics or remain frozen behind a phase
 		# banner. No accepted packet means no reset seed may be consumed.
 		var budget := model.grounding_reset_ticks
+		var authored_updates := model.authored_updates
 		for i in range(6):
 			rig._process(DT)
+			_check(model.awaiting_terrain_packet and model.authored_updates==authored_updates and model.driver.state=="idle",name+": animation waits for committed physics at reposition")
 			if grounding_reset:
 				_check(model.grounding_reset_ticks==budget and not model.grounding_reset_applied,name+": reset window waits for a new physics packet")
 	var start_frames: Array=[]
@@ -188,6 +190,14 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 			await _capture_pose(game,model,name+"_reset_first")
 		await physics_frame
 	_check(game.human_step_motor.motor_supported(human),name+": grounded start")
+	if transition_study:
+		var physical := human.global_transform
+		var previous_lift := model.grounding_lift
+		rig._process(.06)
+		_check(human.global_transform.is_equal_approx(physical),name+": moderate render hitch never moves capsule")
+		_check(not model.grounding_reset_applied,name+": duplicate packet cannot seed after hitch")
+		if grounding_start and ramp:
+			_check(model.grounding_lift>0.0 and absf(model.grounding_lift-previous_lift)<=.1501,name+": moderate hitch retains bounded verified slope correction")
 	if rendered:
 		game._update_player_camera(DT,true)
 		await _capture_pose(game,model,name+"_start")

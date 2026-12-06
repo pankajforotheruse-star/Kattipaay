@@ -23,6 +23,7 @@ var grounding_start_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_d
 var grounding_reset_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_reset",false))
 var grounding_reset_ticks := 0
 var grounding_reset_sequence := -1
+var awaiting_terrain_packet := false
 var grounding_reset_applied := false
 const GROUNDING_MAX_LIFT := .10
 var weighted_contact := NativeFootContact3D.new()
@@ -129,6 +130,13 @@ func _uses_authored_locomotion(_proxy: Node3D) -> bool:
 func _advance_authored_locomotion(proxy: Node3D, delta: float, real: Vector3, writing: bool) -> bool:
 	var actor := proxy.get_parent() as CharacterBody3D
 	var valid := bool(proxy.get("terrain_motion_valid"))
+	# An explicit reposition invalidates native floor flags. Do not burn
+	# the spawn grace window (or enter air/land) on presentation-only ticks.
+	if awaiting_terrain_packet:
+		if not valid:
+			current_clip=driver.state
+			return true
+		awaiting_terrain_packet=false
 	var grounded := bool(proxy.get("terrain_animation_grounded")) if valid else actor.is_on_floor()
 	var jump_episode := bool(proxy.get("terrain_jump_episode")) if valid else false
 	var jumped := jump_episode and not jump_consumed
@@ -472,16 +480,20 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS
 	var eligible := standing_eligible and moving and driver.state!="idle"
 	var stationary_lift := grounding_v2_enabled and grounding_start_enabled and standing_eligible and not eligible
-	if (not eligible and not stationary_lift) or not is_finite(delta) or delta<=0.0 or delta>.05:
+	if (not eligible and not stationary_lift) or not is_finite(delta) or delta<=0.0 or delta>.1:
 		_clear_weighted_contact("ineligible")
 		return
+	# A short render hitch must not erase a verified ground correction.
+	# Limit additive progression to the same 50ms budget, re-probing the
+	# fresh animated sole; fail closed above 100ms or without support.
+	var correction_delta := minf(delta,.05)
 	var began := Time.get_ticks_usec()
 	var floor_y := actor.global_position.y-.85
 	var classification := weighted_support.classify_ground(actor,floor_y)
 	var lift_report: Dictionary={}
 	if grounding_v2_enabled and classification in ["flat","uneven"]:
 		var seed := grounding_reset_enabled and grounding_start_enabled and stationary_lift and reset_window and driver.state=="idle"
-		lift_report=_apply_grounding_lift(actor,floor_y,delta,seed)
+		lift_report=_apply_grounding_lift(actor,floor_y,correction_delta,seed)
 		if grounding_reset_applied:
 			grounding_reset_ticks=0
 	if classification!="uneven" or stationary_lift:
@@ -502,7 +514,7 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 		for bone in [chain.x,chain.y,chain.z]:
 			if not native_rotations.has(bone):
 				native_rotations[bone]=skeleton.get_bone_pose_rotation(bone)
-	last_weighted_report=weighted_support.correct_vertical_temporal(actor,skeleton,weighted_contact,weighted_solver,weighted_chains,true,floor_y,delta)
+	last_weighted_report=weighted_support.correct_vertical_temporal(actor,skeleton,weighted_contact,weighted_solver,weighted_chains,true,floor_y,correction_delta)
 	last_weighted_report["mode"]="uneven"
 	last_weighted_report["grounding_lift"]=lift_report
 	weighted_last_us=Time.get_ticks_usec()-began
@@ -563,6 +575,7 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 		_align("rightforearm","righthand",-right_elbow.global_basis.y,action_weight)
 
 func reset_authored_motion() -> void:
+	awaiting_terrain_packet=true
 	grounding_reset_sequence=-1
 	grounding_reset_ticks=3 if grounding_reset_enabled and grounding_start_enabled and grounding_v2_enabled and weighted_contact_enabled else 0
 	grounding_reset_applied=false
