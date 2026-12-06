@@ -140,7 +140,7 @@ var cpu_step_attempts := 0
 var cpu_step_successes := 0
 var coin_panel: Panel
 var coin_face_label: Label
-var coin_tween: Tween
+var coin_landed := false
 var result_panel: Panel
 var result_label: Label
 var pause_menu: PanelContainer
@@ -281,7 +281,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_G, KEY_TAB:
 				get_viewport().set_input_as_handled()
 				return
-	if match_paused or phase == "RESULT" or phase == "COIN_RESULT":
+	if _actions_blocked():
 		return
 	super._unhandled_input(event)
 
@@ -994,6 +994,8 @@ func _advance_phase() -> void:
 		coin_call = -1
 		coin_face = -1
 		coin_panel.show()
+		coin_landed=false
+		coin_panel.scale=Vector2.ONE
 		coin_face_label.text = "CALL\nHEADS / TAILS"
 		phase_left = configured_meeting_seconds
 		walker.global_position = Vector3(-2, 0.85, 0)
@@ -1016,7 +1018,7 @@ func _advance_phase() -> void:
 		coin_face = rng.randi_range(0, 1)
 		first_searcher = ChalkMatchRules.first_searcher(coin_face, coin_call)
 		coin_summary = "%s: %s | Toss: %s | %s searches first" % ["Auto-call" if automatic else "Your call", "HEADS" if coin_call == 0 else "TAILS", "HEADS" if coin_face == 0 else "TAILS", "You" if first_searcher == HUMAN_ID else "CPU"]
-		message = coin_summary
+		message = "Coin in flight — wait for landing"
 		phase = "COIN_RESULT"
 		phase_left = coin_result_seconds
 		_play_cue("play_coin_clink")
@@ -1024,8 +1026,6 @@ func _advance_phase() -> void:
 		_actor_pose(HUMAN_ID, "coin")
 		_actor_pose(CPU_ID, "coin")
 	elif phase == "COIN_RESULT":
-		if coin_tween != null and coin_tween.is_running():
-			coin_tween.kill()
 		coin_panel.hide()
 		if physical_coin != null:
 			physical_coin.hide()
@@ -1176,7 +1176,7 @@ func _phase_hint() -> String:
 	if practice_active:
 		return _practice_instruction()
 	if phase == "COIN_RESULT":
-		return coin_summary
+		return coin_summary if coin_landed else "COIN IN FLIGHT — WAIT FOR LANDING"
 	if phase == "RESULT":
 		return "R: PLAY AGAIN  •  P: MENU"
 	if phase == "MEETING":
@@ -1206,6 +1206,11 @@ func _update_mobile_buttons() -> void:
 		return
 	var can_draw_now := phase == "DRAWING" or (cheating_enabled and phase == "SEARCHING" and searcher == CPU_ID and sneak_uses < 3)
 	var states := {
+		"PAUSE": not waiting_for_ready and not match_paused and phase!="RESULT",
+		"JUMP": not _actions_blocked(),
+		"CROUCH": not _actions_blocked(),
+		"SAVE QA": not waiting_for_ready and not match_paused,
+		"SNAP": not waiting_for_ready and not match_paused,
 		"DRAW": can_draw_now,
 		"FIND": phase == "DRAWING" or (phase == "SEARCHING" and searcher == HUMAN_ID),
 		"HEADS": phase == "MEETING" or (practice_active and practice_step == 6),
@@ -1216,7 +1221,8 @@ func _update_mobile_buttons() -> void:
 		var button: Button = mobile_buttons.get(caption)
 		if button == null or not is_instance_valid(button):
 			continue
-		var live := bool(states[caption]) and not _actions_blocked()
+		var debug_or_pause: bool = caption in ["PAUSE","SAVE QA","SNAP"]
+		var live := bool(states[caption]) and (debug_or_pause or not _actions_blocked())
 		button.disabled = not live
 		button.visible = live
 
@@ -1268,6 +1274,10 @@ func _penalize_nearby(caught: ChalkStroke3D, owned_lines: Array[ChalkStroke3D]) 
 func _reveal_nearby_cpu_strokes() -> void:
 	if phase != "SEARCHING" or searcher != HUMAN_ID:
 		return
+	if not camera_rig.view_valid:
+		current_target=null
+		strike_prompt.hide()
+		return
 	var eye := walker.global_position + Vector3.UP * ChalkMatchRules.EYE_OFFSET_METRES
 	var view := -camera.global_transform.basis.z
 	for stroke in cpu_mark_index.nearby(cpu_lines, eye, ChalkMatchRules.DISCOVERY_DISTANCE_METRES):
@@ -1283,8 +1293,8 @@ func _reveal_nearby_cpu_strokes() -> void:
 	if strike_prompt.visible:
 		strike_prompt.global_position = (target["point"] as Vector3) + Vector3.UP * 0.18
 
-func _make_touch_controls() -> void:
-	if not _uses_touch_controls():
+func _make_touch_controls(force_for_qa: bool = false) -> void:
+	if not mobile_buttons.is_empty() or (not force_for_qa and not _uses_touch_controls()):
 		return
 	var overlay := CanvasLayer.new()
 	overlay.name = "Mobile3DControls"
@@ -1293,18 +1303,22 @@ func _make_touch_controls() -> void:
 	field.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	field.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay.add_child(field)
-	_mobile_button(field, "PAUSE", -105, -325, func() -> void:
+	mobile_buttons["PAUSE"] = _mobile_button(field, "PAUSE", -105, -325, func() -> void:
 		_set_match_paused(not match_paused))
 	if performance_qa != null and performance_qa.enabled:
-		_mobile_button(field, "SAVE QA", -215, -325, func() -> void:
+		mobile_buttons["SAVE QA"] = _mobile_button(field, "SAVE QA", -215, -325, func() -> void:
 			performance_qa.export_report())
-		_mobile_button(field, "SNAP", -325, -325, func() -> void:
+		mobile_buttons["SNAP"] = _mobile_button(field, "SNAP", -325, -325, func() -> void:
 			get_viewport().get_texture().get_image().save_png("user://chalk_gaon_3d_qa_screenshot.png"))
-	_mobile_button(field, "JUMP", -105, -245, func() -> void:
+	mobile_buttons["JUMP"] = _mobile_button(field, "JUMP", -105, -245, func() -> void:
+		if _actions_blocked():
+			return
 		mobile_jump = true
 		await get_tree().create_timer(0.22).timeout
 		mobile_jump = false)
-	_mobile_button(field, "CROUCH", -215, -245, func() -> void: _toggle_crouch())
+	mobile_buttons["CROUCH"] = _mobile_button(field, "CROUCH", -215, -245, func() -> void:
+		if not _actions_blocked():
+			_toggle_crouch())
 	mobile_buttons["DRAW"] = _mobile_button(field, "DRAW", -105, -165, _toggle_drawing)
 	mobile_buttons["FIND"] = _mobile_button(field, "FIND", -215, -165, _request_interact)
 	mobile_buttons["ARGUE"] = _mobile_button(field, "ARGUE", -105, -85, _request_argument)
@@ -1537,15 +1551,10 @@ func _animate_coin_flip() -> void:
 		return
 	coin_panel.show()
 	coin_panel.scale = Vector2.ONE
+	coin_landed=false
 	coin_face_label.text = "TOSS..."
-	if coin_tween != null and coin_tween.is_running():
-		coin_tween.kill()
-	coin_tween = create_tween()
-	var flip_time := coin_result_seconds * 0.12
-	coin_tween.tween_property(coin_panel, "scale:x", 0.05, flip_time)
-	coin_tween.tween_callback(func() -> void: coin_face_label.text = "HEADS" if coin_face == 0 else "TAILS")
-	coin_tween.tween_property(coin_panel, "scale:x", 1.0, flip_time)
-	coin_tween.tween_callback(func() -> void: coin_face_label.text = ("HEADS" if coin_face == 0 else "TAILS") + "\n" + ("YOU FIRST" if first_searcher == HUMAN_ID else "CPU FIRST"))
+	# The panel, HUD and 3D coin use one match clock. An independent UI
+	# tween previously revealed the face before the coin landed.
 
 func _make_result_visual() -> void:
 	var layer := CanvasLayer.new()
@@ -1888,12 +1897,8 @@ func _set_match_paused(paused: bool) -> void:
 			rig.set_process(not paused)
 	if paused:
 		_reset_match_input()
-		if coin_tween != null and coin_tween.is_running():
-			coin_tween.pause()
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	else:
-		if coin_tween != null and coin_tween.is_valid() and phase == "COIN_RESULT":
-			coin_tween.play()
 		_set_game_cursor()
 
 func _reset_match_input(clear_motion: bool = true) -> void:
@@ -2048,7 +2053,7 @@ func _call_coin(face: int) -> void:
 	_advance_phase()
 
 func _request_interact() -> void:
-	if _actions_blocked():
+	if _actions_blocked() or not camera_rig.view_valid:
 		return
 	if _toggle_aimed_cover():
 		return
@@ -2428,6 +2433,13 @@ func _update_physical_coin() -> void:
 	# Presentation follows the authoritative result; physics visuals never choose the winner.
 	physical_coin.position = Vector3(0, 1.25 + 1.4 * 4.0 * t * (1.0 - t), 0)
 	physical_coin.rotation = Vector3(TAU * 3.0 * t + (PI * t if coin_face == 1 else 0.0), 0, 0)
+	if coin_panel!=null and coin_face_label!=null:
+		coin_panel.scale.x=maxf(.05,absf(cos(TAU*3.0*t)))
+		if t>=1.0 and not coin_landed:
+			coin_landed=true
+			coin_panel.scale=Vector2.ONE
+			coin_face_label.text=("HEADS" if coin_face==0 else "TAILS")+"\n"+("YOU FIRST" if first_searcher==HUMAN_ID else "CPU FIRST")
+			message=coin_summary
 	if t >= 1.0:
 		var human := _chalk_rig(HUMAN_ID)
 		var robot := _chalk_rig(CPU_ID)

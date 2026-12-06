@@ -97,6 +97,24 @@ func _run() -> void:
 	game.phase = "MEETING"
 	game._update_hud()
 	_check(game.interaction_hint.text.contains("HEADS") and game.interaction_hint.text.contains("TAILS"), "MEETING hint names the coin call")
+	# Actual phase transition, seeded authoritative result and visual
+	# coin clock must not reveal winner before the physical landing.
+	for face in [0,1]:
+		game.phase="MEETING"
+		game.coin_call=face
+		game._advance_phase()
+		_check(game.phase=="COIN_RESULT" and not game.coin_landed,"Coin starts unrevealed")
+		game.phase_left=game.coin_result_seconds*.55
+		game._update_physical_coin()
+		game._update_hud()
+		_check(not game.coin_landed and game.coin_face_label.text=="TOSS..." and not game.interaction_hint.text.contains("Toss:") and game.message!=game.coin_summary,"No result leakage during actual toss")
+		game.phase_left=game.coin_result_seconds*.34
+		game._update_physical_coin()
+		game._update_hud()
+		_check(game.coin_landed and game.interaction_hint.text==game.coin_summary and game.coin_face_label.text.begins_with("HEADS" if game.coin_face==0 else "TAILS"),"Result revealed only after landing")
+	game.coin_panel.hide()
+	game.physical_coin.hide()
+	game.phase_banner_seconds=0.0
 	game.phase = "SEARCHING"
 	game.searcher = game.HUMAN_ID
 	game._update_hud()
@@ -128,6 +146,24 @@ func _run() -> void:
 		game.hint_feedback_left = 0.0
 		game._update_hud(game.HUD_CONTEXT_SECONDS + 0.1)
 		_check(not game.action_panel.visible, "Rejected action notification expires")
+	# Explicit structural test of the actual touch controls, while the
+	# normal headless scene keeps desktop hints and no mobile overlay.
+	game._make_touch_controls(true)
+	game.phase="DRAWING"
+	game._update_mobile_buttons()
+	_check(game.mobile_buttons.has("PAUSE") and game.mobile_buttons.has("JUMP") and game.mobile_buttons.has("CROUCH"),"All movement controls registered for lifecycle")
+	_check(game.mobile_buttons["JUMP"].visible and game.mobile_buttons["CROUCH"].visible,"Drawing has usable movement controls")
+	game.phase="COIN_RESULT"
+	game._update_mobile_buttons()
+	_check(not game.mobile_buttons["JUMP"].visible and game.mobile_buttons["JUMP"].disabled and not game.mobile_buttons["CROUCH"].visible,"Coin toss freezes movement buttons")
+	game.phase="RESULT"
+	game._update_mobile_buttons()
+	for caption in ["PAUSE","JUMP","CROUCH","DRAW","FIND","ARGUE","HEADS","TAILS"]:
+		_check(not game.mobile_buttons[caption].visible and game.mobile_buttons[caption].disabled,"Result hides and disables "+caption)
+	game.phase="DRAWING"
+	game.camera_rig.view_valid=false
+	game._request_interact()
+	_check(not game.find_interact_requested,"Invalid camera cannot request a physical action")
 	if failures.is_empty():
 		print("CHALK_GAON_3D_PRODUCTION_PRESENTATION: PASS (structure/audio synthesis/poses/UI)")
 		quit(0)
