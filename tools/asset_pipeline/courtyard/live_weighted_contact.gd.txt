@@ -16,6 +16,7 @@ var rendered := false
 var grounding_study := false
 var grounding_v2 := false
 var grounding_start := false
+var grounding_reset := false
 var transition_study := false
 var capture_records: Array[Dictionary] = []
 var review_camera: Camera3D
@@ -74,6 +75,7 @@ func _capture_pose(game: Node, model: DirectionalHumanCandidate3D, label: String
 			sample.append(_xyz(point))
 		soles.append({"side":side,"support":support,"world_points":sample})
 	var original := human.global_transform
+	_check(not game.waiting_for_ready and not game.readiness_panel.visible,label+": actual briefing dismissed")
 	_check(camera.global_transform.is_finite(),label+": gameplay camera finite")
 	_check(rig.visible and not game.camera_fallback,label+": open fixture keeps avatar visible")
 	var q := PhysicsShapeQueryParameters3D.new()
@@ -90,6 +92,13 @@ func _capture_pose(game: Node, model: DirectionalHumanCandidate3D, label: String
 			review_camera.make_current()
 		else:
 			camera.make_current()
+		var active_camera := review_camera if view=="side" else camera
+		# Verify the visible imported character is actually inside the view,
+		# not merely that the camera itself has a valid transform.
+		var viewport_rect := root.get_visible_rect()
+		for key in ["head","hips","leftfoot","rightfoot"]:
+			var joint := model.skeleton.to_global(model._bone(key).origin)
+			_check(not active_camera.is_position_behind(joint) and viewport_rect.has_point(active_camera.unproject_position(joint)),label+": "+view+" frames "+key)
 		await RenderingServer.frame_post_draw
 		var image := root.get_texture().get_image()
 		var path := "res://3d-candidate-terrain-frames/%s_%s.png" % [label,view]
@@ -107,7 +116,7 @@ func _standing_evidence(game: Node, human: CharacterBody3D, model: DirectionalHu
 		var report := probe.sample_foot(human,points[side],supported,human.global_position.y-.85)
 		if report.get("supported",false):
 			clearances[str(side)]=float(report["clearance"])
-	return {"position":_xyz(human.position),"velocity":_xyz(human.velocity),"supported":supported,"state":model.driver.state,"lift":model.grounding_lift,"clearances":clearances}
+	return {"position":_xyz(human.position),"velocity":_xyz(human.velocity),"supported":supported,"state":model.driver.state,"lift":model.grounding_lift,"seed":model.grounding_reset_applied,"clearances":clearances}
 
 func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> void:
 	if is_instance_valid(fixture):
@@ -154,6 +163,9 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 		rig._process(DT)
 		if transition_study:
 			start_frames.append(_standing_evidence(game,human,model))
+		if rendered and grounding_reset and i==0:
+			game._update_player_camera(DT,true)
+			await _capture_pose(game,model,name+"_reset_first")
 		await physics_frame
 	_check(game.human_step_motor.motor_supported(human),name+": grounded start")
 	if rendered:
@@ -215,6 +227,7 @@ func _route(game: Node, name: String, ramp: bool, reverse: bool, flat: bool) -> 
 			peak_lift_step=maxf(peak_lift_step,absf(lift-previous_lift))
 			previous_lift=lift
 			_check(is_finite(lift) and lift>=0.0 and lift<=.1001,name+": bounded upward-only visual lift")
+			_check(not model.grounding_reset_applied,name+": reset seed never during ordinary movement")
 			if not supported:
 				_check(lift==0.0,name+": no grounding lift in air")
 		if weighted and not supported:
@@ -303,6 +316,7 @@ func _run() -> void:
 	grounding_study="--grounding-study" in OS.get_cmdline_user_args()
 	grounding_v2="--grounding-v2" in OS.get_cmdline_user_args()
 	grounding_start="--grounding-start" in OS.get_cmdline_user_args()
+	grounding_reset="--grounding-reset" in OS.get_cmdline_user_args()
 	transition_study="--grounding-transition-study" in OS.get_cmdline_user_args()
 	if rendered:
 		if DisplayServer.get_name()=="headless":
@@ -317,11 +331,23 @@ func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_weighted_contact",weighted)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_v2",grounding_v2)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_start",grounding_start)
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_grounding_reset",grounding_reset)
 	var scene := load("res://scenes/3d/game_world_3d.tscn") as PackedScene
 	var game = scene.instantiate()
 	root.add_child(game)
 	await physics_frame
 	await process_frame
+	if rendered:
+		# Use the actual Ready action, not merely a flag assignment which
+		# previously left the briefing visibly covering the entire avatar.
+		for i in range(120):
+			if game.navigation_ready:
+				break
+			await process_frame
+		if game.waiting_for_ready:
+			game._start_ready_match()
+		await process_frame
+		_check(not game.waiting_for_ready and not game.readiness_panel.visible,"Actual Ready flow closes briefing before capture")
 	game.set_process(false)
 	game.set_physics_process(false)
 	game.waiting_for_ready=false
@@ -332,7 +358,7 @@ func _run() -> void:
 	game.drawing_mode=false
 	var rig := game.walker.get_node("HumanAvatar") as CharacterRig3D
 	var model := rig.production_human as DirectionalHumanCandidate3D
-	if model==null or model.weighted_contact_enabled!=weighted or model.grounding_v2_enabled!=grounding_v2 or model.grounding_start_enabled!=grounding_start:
+	if model==null or model.weighted_contact_enabled!=weighted or model.grounding_v2_enabled!=grounding_v2 or model.grounding_start_enabled!=grounding_start or model.grounding_reset_enabled!=grounding_reset:
 		push_error("LIVE_WEIGHTED_CONTACT: incorrect actual model/mode")
 		quit(1)
 		return
@@ -354,7 +380,7 @@ func _run() -> void:
 	await _route(game,"step_up",false,false,false)
 	await _route(game,"step_down",false,true,false)
 	if rendered:
-		_check(capture_records.size()==30,"All five routes have six paired captures")
+		_check(capture_records.size()==(35 if grounding_reset else 30),"All five routes have complete paired captures")
 		var capture_file := FileAccess.open("res://3d-candidate-terrain-frames/pose-evidence.json",FileAccess.WRITE)
 		_check(capture_file!=null,"Write synchronized camera/skin evidence")
 		if capture_file!=null:
@@ -363,7 +389,7 @@ func _run() -> void:
 	var out := FileAccess.open(OS.get_environment("CONTACT_WEIGHTED_OUT"),FileAccess.WRITE)
 	_check(out!=null,"Write qualification evidence")
 	if out!=null:
-		out.store_string(JSON.stringify({"weighted":weighted,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"checks":checks,"routes":reports,"failures":failures}))
+		out.store_string(JSON.stringify({"weighted":weighted,"grounding_v2":grounding_v2,"grounding_start":grounding_start,"grounding_reset":grounding_reset,"checks":checks,"routes":reports,"failures":failures}))
 		out.close()
 	for name in reports:
 		var summary: Dictionary=reports[name].duplicate()

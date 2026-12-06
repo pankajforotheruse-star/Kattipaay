@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, writing, full-match, full-match-v2, full-match-start]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, full-match, full-match-v2, full-match-start, full-match-reset]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -72,15 +72,16 @@ jobs:
           args=()
           engine_args=()
           case "$GATE" in
-            terrain-reference|terrain-candidate|terrain-v2|terrain-start)
+            terrain-reference|terrain-candidate|terrain-v2|terrain-start|terrain-reset)
               script=LiveWeightedContactCandidate
               marker='LIVE_WEIGHTED_CONTACT: PASS'
               export CONTACT_WEIGHTED_OUT="$PWD/candidate-terrain.json"
               args+=(--rendered-candidate)
               engine_args+=(--verbose)
               if [[ "$GATE" != terrain-reference ]]; then args+=(--weighted-contact); fi
-              if [[ "$GATE" == terrain-v2 || "$GATE" == terrain-start ]]; then args+=(--grounding-study --grounding-v2); fi
-              if [[ "$GATE" == terrain-start ]]; then args+=(--grounding-start --grounding-transition-study); fi
+              if [[ "$GATE" == terrain-v2 || "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-study --grounding-v2); fi
+              if [[ "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-start --grounding-transition-study); fi
+              if [[ "$GATE" == terrain-reset ]]; then args+=(--grounding-reset); fi
               ;;
             writing)
               script=ChalkGaon3DWritingQA
@@ -88,12 +89,13 @@ jobs:
               args+=(--directional-human-candidate)
               engine_args+=(--verbose)
               ;;
-            full-match|full-match-v2|full-match-start)
+            full-match|full-match-v2|full-match-start|full-match-reset)
               script=FullCandidateRendered
               marker='FULL_CANDIDATE_MATCH: PASS'
               args+=(--rounds=1 --difficulty=1 --rendered-acceptance)
               if [[ "$GATE" != full-match ]]; then args+=(--grounding-v2); fi
-              if [[ "$GATE" == full-match-start ]]; then args+=(--grounding-start); fi
+              if [[ "$GATE" == full-match-start || "$GATE" == full-match-reset ]]; then args+=(--grounding-start); fi
+              if [[ "$GATE" == full-match-reset ]]; then args+=(--grounding-reset); fi
               ;;
             *) exit 1 ;;
           esac

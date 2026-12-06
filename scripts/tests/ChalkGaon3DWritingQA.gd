@@ -166,6 +166,8 @@ func _human_fixture() -> void:
 		_check(bool(model.writing_pose_report.get("flat",false)) and float(model.writing_pose_report.get("lowest_sole_clearance_m",-INF))>=-.006,"Wall writing stance does not bury actual shoe skin")
 		_verify_writing_support(model,actor,"wall")
 	await _capture("01_human_wall_contact")
+	if rendered and directional:
+		await _capture_writing_profile(camera,human,actor,"01_human_wall_contact")
 	drawer.reset_input()
 	_check(drawer.strokes.size() == 1 and human.writing_state == "hover", "Release scores one mark and retains the writing posture")
 	for i in range(3):
@@ -217,6 +219,8 @@ func _human_fixture() -> void:
 		_check(bool(model.writing_pose_report.get("flat",false)) and clearance>=-.006 and clearance<=.04,"Floor writing stance grounds actual shoe skin without penetration")
 		_verify_writing_support(model,actor,"floor")
 	await _capture("04_human_ground_contact")
+	if rendered and directional:
+		await _capture_writing_profile(camera,human,actor,"04_human_ground_contact")
 	_check(not CharacterRig3D.can_reach_contact(actor.global_position, actor.global_position + Vector3(1.5, 0, 0)), "Remote painting is rejected")
 	_check(is_instance_valid(wall), "Real wall remained present")
 	if directional:
@@ -362,6 +366,21 @@ func _cpu_live() -> void:
 				retained.append(key)
 		print("WRITING_AUDIO_RELEASE retained=",retained)
 		_check(retained.is_empty(),"Rendered writing audio released")
+
+# A high three-quarter view can conceal knees, feet and extreme torso
+# folding. Capture the same committed pose from both lateral viewpoints
+# and preserve the original gameplay-ray camera for subsequent actions.
+func _capture_writing_profile(camera: Camera3D,human: CharacterRig3D,actor: CharacterBody3D,label: String) -> void:
+	var original := camera.global_transform
+	var processing := human.is_processing()
+	human.set_process(false)
+	var center := actor.global_position
+	for side in [-1.0,1.0]:
+		camera.global_position=center+Vector3(side*2.7,.32,.20)
+		camera.look_at(center+Vector3.DOWN*.20)
+		await _capture(label+"_profile_"+("left" if side<0.0 else "right"))
+	camera.global_transform=original
+	human.set_process(processing)
 
 func _capture(label: String) -> void:
 	if not rendered:

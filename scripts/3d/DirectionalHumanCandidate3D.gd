@@ -18,6 +18,11 @@ var grounding_v2_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_dire
 var grounding_lift := 0.0
 # Stationary-to-gait support study. Keep the qualified V2 behavior as control.
 var grounding_start_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_start",false))
+# Explicit reposition boundary only; never use a stale ground sample or
+# bypass the ordinary walking/stopping correction rate.
+var grounding_reset_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_grounding_reset",false))
+var grounding_reset_ticks := 0
+var grounding_reset_applied := false
 const GROUNDING_MAX_LIFT := .10
 var weighted_contact := NativeFootContact3D.new()
 var weighted_solver := NativeFootLock3D.new()
@@ -354,8 +359,11 @@ func _clear_weighted_contact(mode: String) -> void:
 	weighted_last_us=0
 
 func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bool) -> void:
+	grounding_reset_applied=false
 	if not weighted_contact_enabled:
 		return
+	var reset_window := grounding_reset_ticks>0
+	grounding_reset_ticks=maxi(0,grounding_reset_ticks-1)
 	var actor := proxy.get_parent() as CharacterBody3D
 	var standing_eligible := bool(proxy.get("terrain_motion_valid")) and bool(proxy.get("terrain_physical_supported")) and not writing and str(proxy.get("pose"))=="idle" and not bool(actor.get_meta("crouched",false)) and leg_pose_weight<=.00001 and driver.state in NativeLocomotion3D.STANDING_GAITS
 	var eligible := standing_eligible and moving and driver.state!="idle"
@@ -368,7 +376,10 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	var classification := weighted_support.classify_ground(actor,floor_y)
 	var lift_report: Dictionary={}
 	if grounding_v2_enabled and classification in ["flat","uneven"]:
-		lift_report=_apply_grounding_lift(actor,floor_y,delta)
+		var seed := grounding_reset_enabled and grounding_start_enabled and stationary_lift and reset_window and driver.state=="idle"
+		lift_report=_apply_grounding_lift(actor,floor_y,delta,seed)
+		if grounding_reset_applied:
+			grounding_reset_ticks=0
 	if classification!="uneven" or stationary_lift:
 		# Do not install flat root-lift or backward locking here. Their
 		# transition contract is a separate qualification. Unknown support
@@ -394,7 +405,7 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 
 ## Upward-only visual compensation before the existing uneven leg solve.
 ## Acquire only from measured static sole support; never move the capsule.
-func _apply_grounding_lift(actor: CharacterBody3D, floor_y: float, delta: float) -> Dictionary:
+func _apply_grounding_lift(actor: CharacterBody3D, floor_y: float, delta: float, seed: bool = false) -> Dictionary:
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
 	var samples := weighted_contact.sole_world_points()
@@ -410,11 +421,16 @@ func _apply_grounding_lift(actor: CharacterBody3D, floor_y: float, delta: float)
 	desired=clampf(desired,0.0,GROUNDING_MAX_LIFT)
 	var prior := grounding_lift
 	var rate := 3.0 if desired>prior else 1.8
-	grounding_lift=move_toward(prior,desired,rate*delta)
+	# Explicit reposition already breaks spatial pose continuity. Initialize
+	# the new stationary visual pose from freshly witnessed support rather
+	# than displaying a transient embedded shoe after the teleport. This
+	# exception is consumed once and capped by the same 10cm visual budget.
+	grounding_reset_applied=seed and witnessed>0
+	grounding_lift=desired if grounding_reset_applied else move_toward(prior,desired,rate*delta)
 	position.y+=grounding_lift
 	force_update_transform()
 	skeleton.force_update_all_bone_transforms()
-	return {"lift_m":grounding_lift,"target_m":desired,"previous_m":prior,"witnesses":witnessed,"raw_support":before}
+	return {"lift_m":grounding_lift,"target_m":desired,"previous_m":prior,"witnesses":witnessed,"reset_seed":grounding_reset_applied,"raw_support":before}
 
 ## The pinned locomotion library does not contain the old argument/cheer
 ## clips. Preserve the existing action intention using a bounded upper-body
@@ -443,6 +459,8 @@ func _apply_authored_action(proxy: Node3D, delta: float, moving: bool, writing: 
 		_align("rightforearm","righthand",-right_elbow.global_basis.y,action_weight)
 
 func reset_authored_motion() -> void:
+	grounding_reset_ticks=3 if grounding_reset_enabled and grounding_start_enabled and grounding_v2_enabled and weighted_contact_enabled else 0
+	grounding_reset_applied=false
 	jump_consumed=false
 	action_weight=0.0
 	writing_height_offset=0.0
