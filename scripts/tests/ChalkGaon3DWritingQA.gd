@@ -9,6 +9,7 @@ var combined_refinement := false
 var jump_arm_study := false
 var natural_stance := false
 var writing_matrix := false
+var writing_pose_trace := false
 var composition := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
@@ -32,6 +33,8 @@ func _run() -> void:
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_slope_leg_priority_study",combined_refinement)
 	natural_stance="--natural-writing-stance" in OS.get_cmdline_user_args()
 	writing_matrix="--writing-matrix" in OS.get_cmdline_user_args()
+	writing_pose_trace="--writing-pose-trace" in OS.get_cmdline_user_args()
+	_check(not writing_pose_trace or (writing_matrix and directional and full_speed and combined_refinement and jump_arm_study and rendered),"Pose trace requires actual integrated rendered matrix")
 	composition="--camera-composition" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_camera_composition_v2",composition)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",natural_stance)
@@ -473,6 +476,28 @@ func _live_human_world() -> void:
 
 ## Real camera, actual input samples and accepted scores across writing
 ## heights, azimuths and reachable floor distances. No direct IK targets.
+## Independent, read-only geometry witness at the fixture's fixed 60Hz cadence.
+## Wrist target is the already accepted proxy grip; no IK or physics injection.
+func _writing_trace_sample(model: DirectionalHumanCandidate3D, human: CharacterRig3D, actor: CharacterBody3D, previous: Dictionary, phase: String, tick: int) -> Dictionary:
+	model.skeleton.force_update_all_bone_transforms()
+	var points: Dictionary = {}
+	var steps: Dictionary = {}
+	for key in ["hips","spine","head","leftupleg","leftleg","leftfoot","rightupleg","rightleg","rightfoot","rightarm","rightforearm","righthand"]:
+		var point: Vector3 = model.skeleton.to_global(model._bone(key).origin)-actor.global_position
+		var rotation: Quaternion = model.skeleton.get_bone_pose_rotation(int(model.bones[key]))
+		_check(point.is_finite() and rotation.is_finite() and rotation.is_normalized(),"Writing trace finite actual bone "+key)
+		var prior: Quaternion = previous.get(key,rotation)
+		steps[key]=prior.angle_to(rotation)
+		previous[key]=rotation
+		points[key]=_xyz(point)
+	var shoulder: Vector3 = model.skeleton.to_global(model._bone("rightarm").origin)
+	var elbow: Vector3 = model.skeleton.to_global(model._bone("rightforearm").origin)
+	var wrist: Vector3 = model.skeleton.to_global(model._bone("righthand").origin)
+	var target: Vector3 = human.right_wrist.global_position+human.right_wrist.global_basis.y.normalized()*.045
+	var arm_length: float = shoulder.distance_to(elbow)+elbow.distance_to(wrist)
+	var deficit: float = maxf(0.0,shoulder.distance_to(target)-arm_length)
+	return {"phase":phase,"tick":tick,"contact_active":human.contact_active,"writing_state":human.writing_state,"tip_m":human.contact_error if is_finite(human.contact_error) else null,"wrist_m":wrist.distance_to(target),"reach_deficit_m":deficit,"excess_over_deficit_m":wrist.distance_to(target)-deficit,"arm_length_m":arm_length,"target":_xyz(target-actor.global_position),"bones":points,"local_pose_step_rad":steps,"root_offset_m":model.writing_height_offset,"squat_weight":model.writing_squat_weight,"spine_bend_rad":model.writing_spine_additive.angle_to(Quaternion.IDENTITY)}
+
 func _live_writing_matrix() -> void:
 	# Explicitly exercise real onboarding even in headless mode.
 	ProjectSettings.set_setting("chalk_gaon/3d_test_onboarding",true)
@@ -531,6 +556,7 @@ func _live_writing_matrix() -> void:
 		["floor_return",Vector3(-.18,-.85,-.43),Vector3.RIGHT*.12,-.8]
 	]
 	var matrix: Array=[]
+	var trace_cases: Array=[]
 	for entry in cases:
 		var name: String=entry[0]
 		var point := actor.global_position+(entry[1] as Vector3)
@@ -548,6 +574,10 @@ func _live_writing_matrix() -> void:
 			matrix.append({"case":name,"rejection":drawer.last_reject_reason})
 			continue
 		var previous: int=game.saved_human_lines.size()
+		var previous_rotations: Dictionary={}
+		var trace: Array=[]
+		if writing_pose_trace:
+			trace.append(_writing_trace_sample(model,human,actor,previous_rotations,"before",-1))
 		var press := InputEventScreenTouch.new()
 		press.index=8
 		press.pressed=true
@@ -561,10 +591,14 @@ func _live_writing_matrix() -> void:
 		for i in range(42):
 			game._physics_process(1.0/60.0)
 			human._process(1.0/60.0)
+			if writing_pose_trace:
+				trace.append(_writing_trace_sample(model,human,actor,previous_rotations,"contact",i))
 			await physics_frame
 		_check(human.contact_active and human.contact_error<.045,name+": authoritative chalk tip contact")
 		_check(is_finite(model.grip_error) and model.grip_error<=.12,name+": imported wrist within 12cm")
 		_verify_writing_support(model,actor,name)
+		if writing_pose_trace:
+			_grip_geometry(human,name)
 		var projected_head: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("head").origin))
 		var projected_hip: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("hips").origin))
 		var projected_foot: Vector2=game.camera.unproject_position(model.skeleton.to_global(model._bone("leftfoot").origin))
@@ -582,7 +616,18 @@ func _live_writing_matrix() -> void:
 		human.cancel_writing()
 		for i in range(20):
 			human._process(1.0/60.0)
+			if writing_pose_trace:
+				trace.append(_writing_trace_sample(model,human,actor,previous_rotations,"release",i))
 			await physics_frame
+		if writing_pose_trace:
+			trace_cases.append({"case":name,"samples":trace})
+	if writing_pose_trace:
+		_check(trace_cases.size()==cases.size(),"Every writing pose trace case completed")
+		var output := FileAccess.open("res://candidate-writing-pose-trace.json",FileAccess.WRITE)
+		_check(output!=null,"Writing trace output available")
+		if output!=null:
+			output.store_string(JSON.stringify({"cadence_hz":60,"cases":trace_cases}))
+			output.close()
 	directional_evidence["writing_matrix"]={"composition":composition,"cases":matrix}
 	game.queue_free()
 	await process_frame

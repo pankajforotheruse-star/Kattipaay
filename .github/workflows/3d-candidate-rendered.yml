@@ -122,7 +122,7 @@ jobs:
               if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--camera-composition); fi
               if [[ "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--full-speed-candidate); fi
               if [[ "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated ]]; then args+=(--combined-movement-refinement); fi
-              if [[ "$GATE" == writing-matrix-integrated ]]; then args+=(--jump-arm-study); fi
+              if [[ "$GATE" == writing-matrix-integrated ]]; then args+=(--jump-arm-study --writing-pose-trace); fi
               engine_args+=(--verbose)
               ;;
             full-match|full-match-v2|full-match-start|full-match-reset|full-match-final|full-match-full-speed|full-match-sprint|full-match-refined|full-match-integrated)
@@ -144,6 +144,30 @@ jobs:
           grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' candidate-rendered.log
           grep -Fq "$marker" candidate-rendered.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' candidate-rendered.log; then exit 1; fi
+          if [[ "$GATE" == writing-matrix-integrated ]]; then
+            python3 - <<'PY'
+          import json,math,pathlib
+          r=json.loads(pathlib.Path("candidate-writing-pose-trace.json").read_text())
+          assert r["cadence_hz"]==60
+          assert [c["case"] for c in r["cases"]]==["floor_left","floor_right","floor_far","wall_low","wall_mid","wall_high","floor_return"]
+          report=[]
+          for case in r["cases"]:
+              rows=case["samples"]
+              assert [(s["phase"],s["tick"]) for s in rows]==[("before",-1)]+[("contact",i) for i in range(42)]+[("release",i) for i in range(20)]
+              for s in rows:
+                  assert all(math.isfinite(s[k]) for k in ("wrist_m","reach_deficit_m","excess_over_deficit_m","arm_length_m","root_offset_m","squat_weight","spine_bend_rad"))
+                  assert s["arm_length_m"]>0 and s["wrist_m"]>=0 and s["reach_deficit_m"]>=0 and 0<=s["squat_weight"]<=1
+                  assert len(s["bones"])==len(s["local_pose_step_rad"])==12
+                  assert all(len(v)==3 and all(math.isfinite(x) for x in v) for v in s["bones"].values())
+                  assert all(math.isfinite(v) and 0<=v<=math.pi+.001 for v in s["local_pose_step_rad"].values())
+              settled=rows[42]
+              assert settled["contact_active"] and settled["tip_m"] is not None and settled["tip_m"]<.045
+              peak=max((v,s["phase"],s["tick"],k) for s in rows[1:] for k,v in s["local_pose_step_rad"].items())
+              report.append({"case":case["case"],"settled_wrist_m":settled["wrist_m"],"settled_reach_deficit_m":settled["reach_deficit_m"],"settled_excess_over_deficit_m":settled["excess_over_deficit_m"],"settled_root_offset_m":settled["root_offset_m"],"settled_squat_weight":settled["squat_weight"],"peak_local_pose_step_rad":peak[0],"peak_phase":peak[1],"peak_tick":peak[2],"peak_bone":peak[3],"release_final_squat_weight":rows[-1]["squat_weight"]})
+          pathlib.Path("candidate-writing-pose-summary.json").write_text(json.dumps({"status":"diagnostic_only","cases":report},indent=2,allow_nan=False))
+          print("WRITING_POSE_TRACE: complete",len(report),"cases",sum(len(c["samples"]) for c in r["cases"]),"samples")
+          PY
+          fi
           if [[ "$GATE" == full-match* ]]; then
             grep -Fq 'CHALK_GAON_3D_FULL_CLOCK_RENDERED: PASS' candidate-rendered.log
             grep -Fq 'CHALK_GAON_3D_SCRIPTED_MATCH_BATCH: PASS' candidate-rendered.log
