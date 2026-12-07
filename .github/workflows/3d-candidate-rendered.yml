@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, writing-matrix-full-speed, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final, full-match-full-speed, full-match-sprint, writing-matrix-refined, full-match-refined, writing-matrix-integrated, full-match-integrated, writing-matrix-reach-study]
+        gate: [terrain-reference, terrain-candidate, terrain-v2, terrain-start, terrain-reset, writing, writing-natural, writing-matrix-reference, writing-matrix-camera, writing-matrix-full-speed, full-match, full-match-v2, full-match-start, full-match-reset, full-match-final, full-match-full-speed, full-match-sprint, writing-matrix-refined, full-match-refined, writing-matrix-integrated, full-match-integrated, writing-matrix-reach-study, writing-matrix-transition-study]
     env:
       LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
@@ -71,14 +71,14 @@ jobs:
           shutil.copyfile(glb,'assets/3d/production/human-directional-candidate.glb')
           PY
       - uses: actions/download-artifact@v4
-        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated' || matrix.gate == 'writing-matrix-reach-study'
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated' || (matrix.gate == 'writing-matrix-reach-study' || matrix.gate == 'writing-matrix-transition-study')
         with:
           name: full-speed-gait-study
           run-id: 47639466352
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/full-speed
       - name: Verify and provision exact full-speed profile
-        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated' || matrix.gate == 'writing-matrix-reach-study'
+        if: matrix.gate == 'writing-matrix-full-speed' || matrix.gate == 'full-match-full-speed' || matrix.gate == 'full-match-sprint' || matrix.gate == 'writing-matrix-refined' || matrix.gate == 'full-match-refined' || matrix.gate == 'writing-matrix-integrated' || matrix.gate == 'full-match-integrated' || (matrix.gate == 'writing-matrix-reach-study' || matrix.gate == 'writing-matrix-transition-study')
         run: |
           set -euo pipefail
           python3 - "$RUNNER_TEMP/full-speed" <<'PY'
@@ -113,16 +113,16 @@ jobs:
               if [[ "$GATE" == terrain-start || "$GATE" == terrain-reset ]]; then args+=(--grounding-start --grounding-transition-study); fi
               if [[ "$GATE" == terrain-reset ]]; then args+=(--grounding-reset); fi
               ;;
-            writing|writing-natural|writing-matrix-reference|writing-matrix-camera|writing-matrix-full-speed|writing-matrix-refined|writing-matrix-integrated|writing-matrix-reach-study)
+            writing|writing-natural|writing-matrix-reference|writing-matrix-camera|writing-matrix-full-speed|writing-matrix-refined|writing-matrix-integrated|writing-matrix-reach-study|writing-matrix-transition-study)
               script=ChalkGaon3DWritingQA
               marker='CHALK_GAON_3D_WRITING_QA: PASS'
               args+=(--directional-human-candidate)
               if [[ "$GATE" != writing ]]; then args+=(--natural-writing-stance); fi
               if [[ "$GATE" == writing-matrix-* ]]; then args+=(--writing-matrix); fi
-              if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study ]]; then args+=(--camera-composition); fi
-              if [[ "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study ]]; then args+=(--full-speed-candidate); fi
-              if [[ "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study ]]; then args+=(--combined-movement-refinement); fi
-              if [[ "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study ]]; then args+=(--jump-arm-study --writing-pose-trace); fi
+              if [[ "$GATE" == writing-matrix-camera || "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then args+=(--camera-composition); fi
+              if [[ "$GATE" == writing-matrix-full-speed || "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then args+=(--full-speed-candidate); fi
+              if [[ "$GATE" == writing-matrix-refined || "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then args+=(--combined-movement-refinement); fi
+              if [[ "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then args+=(--jump-arm-study --writing-pose-trace); fi
               engine_args+=(--verbose)
               ;;
             full-match|full-match-v2|full-match-start|full-match-reset|full-match-final|full-match-full-speed|full-match-sprint|full-match-refined|full-match-integrated)
@@ -144,16 +144,18 @@ jobs:
           grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' candidate-rendered.log
           grep -Fq "$marker" candidate-rendered.log
           if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' candidate-rendered.log; then exit 1; fi
-          if [[ "$GATE" == writing-matrix-reach-study ]]; then
+          if [[ "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then
             cp candidate-writing-pose-trace.json candidate-writing-pose-control.json
             mv candidate-rendered.log candidate-rendered-control.log
             mv 3d-writing-frames 3d-writing-control-frames
-            timeout 1200s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" "${engine_args[@]}" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/$script.gd" --log-file candidate-rendered.log -- "${args[@]}" --writing-reach-study
+            study_args=(--writing-transition-study)
+            if [[ "$GATE" == writing-matrix-reach-study ]]; then study_args+=(--writing-reach-study); fi
+            timeout 1200s xvfb-run -a -s '-screen 0 1280x720x24' "$godot" "${engine_args[@]}" --audio-driver Dummy --rendering-method gl_compatibility --resolution 1280x720 --fixed-fps 60 --path . --script "res://scripts/tests/$script.gd" --log-file candidate-rendered.log -- "${args[@]}" "${study_args[@]}"
             grep -Fq 'LIVE_DIRECTIONAL_HUMAN: installed' candidate-rendered.log
             grep -Fq "$marker" candidate-rendered.log
             if grep -E 'ERROR:|SCRIPT ERROR|Parse Error|FATAL|Segmentation fault|ObjectDB instances leaked|resources still in use' candidate-rendered.log; then exit 1; fi
           fi
-          if [[ "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study ]]; then
+          if [[ "$GATE" == writing-matrix-integrated || "$GATE" == writing-matrix-reach-study || "$GATE" == writing-matrix-transition-study ]]; then
             python3 - <<'PY'
           import json,math,pathlib
           r=json.loads(pathlib.Path("candidate-writing-pose-trace.json").read_text())
@@ -179,6 +181,8 @@ jobs:
           fi
           if [[ "$GATE" == writing-matrix-reach-study ]]; then
             python3 scripts/tests/compare_writing_reach.py
+          elif [[ "$GATE" == writing-matrix-transition-study ]]; then
+            python3 scripts/tests/compare_writing_reach.py --transition-only
           fi
           if [[ "$GATE" == full-match* ]]; then
             grep -Fq 'CHALK_GAON_3D_FULL_CLOCK_RENDERED: PASS' candidate-rendered.log

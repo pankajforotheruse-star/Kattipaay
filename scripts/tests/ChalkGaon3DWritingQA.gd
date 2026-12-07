@@ -11,6 +11,7 @@ var natural_stance := false
 var writing_matrix := false
 var writing_pose_trace := false
 var writing_reach_study := false
+var writing_transition_study := false
 var composition := false
 var grip_diagnostic := false
 var directional_evidence: Dictionary = {}
@@ -39,6 +40,9 @@ func _run() -> void:
 	writing_reach_study="--writing-reach-study" in OS.get_cmdline_user_args()
 	_check(not writing_reach_study or (writing_pose_trace and natural_stance),"Reach study requires integrated rendered natural stance trace")
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_reach_study",writing_reach_study)
+	writing_transition_study="--writing-transition-study" in OS.get_cmdline_user_args()
+	_check(not writing_transition_study or (writing_pose_trace and natural_stance),"Transition study requires integrated rendered natural stance trace")
+	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_transition_study",writing_transition_study)
 	composition="--camera-composition" in OS.get_cmdline_user_args()
 	ProjectSettings.set_setting("chalk_gaon/3d_camera_composition_v2",composition)
 	ProjectSettings.set_setting("chalk_gaon/3d_directional_writing_stance",natural_stance)
@@ -485,6 +489,7 @@ func _live_human_world() -> void:
 ## Wrist target is the already accepted proxy grip; no IK or physics injection.
 func _writing_trace_sample(model: DirectionalHumanCandidate3D, human: CharacterRig3D, actor: CharacterBody3D, previous: Dictionary, phase: String, tick: int) -> Dictionary:
 	_check(model.writing_reach_study==writing_reach_study,"Actual trace model reach study flag")
+	_check(model.writing_transition_study==writing_transition_study,"Actual trace model transition study flag")
 	model.skeleton.force_update_all_bone_transforms()
 	var points: Dictionary = {}
 	var steps: Dictionary = {}
@@ -502,7 +507,10 @@ func _writing_trace_sample(model: DirectionalHumanCandidate3D, human: CharacterR
 	var target: Vector3 = human.right_wrist.global_position+human.right_wrist.global_basis.y.normalized()*.045
 	var arm_length: float = shoulder.distance_to(elbow)+elbow.distance_to(wrist)
 	var deficit: float = maxf(0.0,shoulder.distance_to(target)-arm_length)
-	return {"phase":phase,"tick":tick,"actor_world":_xyz(actor.global_position),"contact_active":human.contact_active,"writing_state":human.writing_state,"tip_m":human.contact_error if is_finite(human.contact_error) else null,"wrist_m":wrist.distance_to(target),"reach_deficit_m":deficit,"excess_over_deficit_m":wrist.distance_to(target)-deficit,"arm_length_m":arm_length,"target":_xyz(target-actor.global_position),"bones":points,"local_pose_step_rad":steps,"root_offset_m":model.writing_height_offset,"squat_weight":model.writing_squat_weight,"spine_bend_rad":model.writing_spine_additive.angle_to(Quaternion.IDENTITY)}
+	var sole := model.weighted_contact.sole_heights()
+	var floor_y := actor.global_position.y-.85
+	_check(sole.is_finite(),"Writing trace finite actual weighted soles")
+	return {"phase":phase,"tick":tick,"actor_world":_xyz(actor.global_position),"contact_active":human.contact_active,"writing_state":human.writing_state,"tip_m":human.contact_error if is_finite(human.contact_error) else null,"wrist_m":wrist.distance_to(target),"reach_deficit_m":deficit,"excess_over_deficit_m":wrist.distance_to(target)-deficit,"arm_length_m":arm_length,"target":_xyz(target-actor.global_position),"bones":points,"local_pose_step_rad":steps,"sole_clearances_m":[sole.x-floor_y,sole.y-floor_y],"transition_active":model.writing_transition_active,"root_offset_m":model.writing_height_offset,"squat_weight":model.writing_squat_weight,"spine_bend_rad":model.writing_spine_additive.angle_to(Quaternion.IDENTITY)}
 
 func _live_writing_matrix() -> void:
 	# Explicitly exercise real onboarding even in headless mode.
@@ -632,7 +640,7 @@ func _live_writing_matrix() -> void:
 		var output := FileAccess.open("res://candidate-writing-pose-trace.json",FileAccess.WRITE)
 		_check(output!=null,"Writing trace output available")
 		if output!=null:
-			output.store_string(JSON.stringify({"cadence_hz":60,"writing_reach_study":writing_reach_study,"cases":trace_cases}))
+			output.store_string(JSON.stringify({"cadence_hz":60,"writing_reach_study":writing_reach_study,"writing_transition_study":writing_transition_study,"cases":trace_cases}))
 			output.close()
 	directional_evidence["writing_matrix"]={"composition":composition,"cases":matrix}
 	game.queue_free()

@@ -66,6 +66,12 @@ var writing_leg_additives: Dictionary = {}
 var writing_stance_enabled := bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_stance",false))
 # Separate, default-off reach study; the accepted grip and motor stay unchanged.
 var writing_reach_study := full_speed_enabled and writing_stance_enabled and bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_reach_study",false))
+# Independent default-off lower-body continuity experiment. Cache the
+# evaluated local pose, not a quaternion sign chosen against a moving source.
+var writing_transition_study := full_speed_enabled and writing_stance_enabled and bool(ProjectSettings.get_setting("chalk_gaon/3d_directional_writing_transition_study",false))
+const WRITE_TRANSITION_RATE := 16.0
+var writing_transition_previous: Dictionary={}
+var writing_transition_active := false
 var writing_squat_weight := 0.0
 var writing_squat_solved := 0
 var writing_neutral_ankles: Array[Basis]=[]
@@ -212,7 +218,7 @@ func _install_weighted_contact() -> bool:
 ## reach. The grip IK misses its clamped theoretical target by <1mm;
 ## correct the actual stance and shoulder, not the physical chalk tip.
 func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> void:
-	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001 and writing_leg_additives.is_empty() and writing_squat_weight<=.00001:
+	if not writing and absf(writing_height_offset)<.000001 and writing_spine_additive.angle_to(Quaternion.IDENTITY)<.000001 and writing_leg_additives.is_empty() and writing_squat_weight<=.00001 and not writing_transition_active:
 		return
 	var actor := proxy.get_parent() as CharacterBody3D
 	var supported := bool(proxy.get("terrain_physical_supported")) if bool(proxy.get("terrain_motion_valid")) else actor.is_on_floor()
@@ -223,6 +229,8 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 	var squat := writing_stance_enabled and writing and flat and normal.y>.65 and contact.y<actor.global_position.y-.35
 	if writing_stance_enabled:
 		_apply_writing_squat(proxy,delta,squat,flat)
+	if writing_transition_study:
+		_smooth_writing_squat(delta,squat,flat)
 	var goal_height := 0.0
 	# The parent has just reset the model transform and procedural legs.
 	# Evaluate this fresh stance, not the preceding rendered pose.
@@ -286,25 +294,34 @@ func _prepare_authored_writing(proxy: Node3D, delta: float, writing: bool) -> vo
 				if u.dot(v)<-.99999:
 					var axis := u.cross(Vector3.RIGHT if absf(u.x)<.8 else Vector3.UP).normalized()
 					turn=Quaternion(axis,PI)
-				# Extend the existing lean only for a remaining anatomical deficit,
-				# on verified support. Do not change the actor or accepted chalk.
+				# Check the actual evaluated skeleton at every candidate bend,
+				# including the original cap: the baseline far-floor torso
+				# already violated the head/spine bound. Never infer the
+				# final pose solely from a predicted world-space rotation.
 				if writing_reach_study and flat and feet_verified:
 					var capped_reach: float = sqrt(maxf(0.0,radius*radius+distance*distance-2.0*radius*distance*cos(angle-bend)))
+					var extended := bend
 					if capped_reach>actual_reach+.005:
 						var upper_bend: float = .60 if squat else .72 if normal.y<=.65 and target.y>=actor.global_position.y-.35 else max_bend
-						var extended: float = clampf(angle-desired_angle,bend,maxf(bend,upper_bend))
-						var head_offset: Vector3 = skeleton.to_global(_bone("head").origin)-pivot
-						var pelvis: Vector3 = skeleton.to_global(_bone("hips").origin)
-						for fraction in [1.0, .75, .50, .25]:
-							var trial_bend: float = lerpf(bend,extended,float(fraction))
-							var predicted_head_offset: Vector3 = Quaternion.IDENTITY.slerp(turn,trial_bend/angle)*head_offset
-							if predicted_head_offset.normalized().dot(Vector3.UP)>=.40 and (pivot+predicted_head_offset).y-pelvis.y>=.24:
-								bend=trial_bend
-								break
-				var direction := Quaternion.IDENTITY.slerp(turn,bend/angle)*u
-				_align("spine","rightarm",direction)
-				goal=(before.inverse()*skeleton.get_bone_pose_rotation(spine_index)).normalized()
+						extended=clampf(angle-desired_angle,bend,maxf(bend,upper_bend))
+					for fraction in [1.0,.95,.90,.85,.80,.70,.60,.50,.25,0.0]:
+						var trial_bend := extended*float(fraction)
+						skeleton.set_bone_pose_rotation(spine_index,before)
+						skeleton.force_update_all_bone_transforms()
+						_align("spine","rightarm",Quaternion.IDENTITY.slerp(turn,trial_bend/angle)*u)
+						skeleton.force_update_all_bone_transforms()
+						var actual_head := skeleton.to_global(_bone("head").origin)
+						var actual_spine := skeleton.to_global(_bone("spine").origin)
+						var actual_pelvis := skeleton.to_global(_bone("hips").origin)
+						if (actual_head-actual_spine).normalized().dot(Vector3.UP)>=.405 and actual_head.y-actual_pelvis.y>=.245:
+							goal=(before.inverse()*skeleton.get_bone_pose_rotation(spine_index)).normalized()
+							break
+				else:
+					var direction := Quaternion.IDENTITY.slerp(turn,bend/angle)*u
+					_align("spine","rightarm",direction)
+					goal=(before.inverse()*skeleton.get_bone_pose_rotation(spine_index)).normalized()
 				skeleton.set_bone_pose_rotation(spine_index,before)
+				skeleton.force_update_all_bone_transforms()
 	# Keep the original authored/procedural source separate. Release the
 	# additive lean instead of freezing a writing pose into the next gait.
 	writing_spine_additive=weighted_solver.smooth_rotation_correction(writing_spine_additive,goal,delta)
@@ -362,7 +379,7 @@ func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -
 	# to the shoes, and the pelvis stays behind/over the foot support.
 	# A shallow pelvis-to-ankle height is intentional for a deep squat.
 	var world_to_rig := skeleton.global_basis.inverse()
-	var squat_depth: float = .065 if writing_reach_study else .10
+	var squat_depth: float = .045 if writing_reach_study else .10
 	var target_offset := world_to_rig*(forward*.17+Vector3.DOWN*squat_depth)
 	var pole_direction := (world_to_rig*forward).normalized()
 	for side in range(2):
@@ -414,6 +431,35 @@ func _apply_writing_squat(proxy: Node3D,delta: float,acquire: bool,flat: bool) -
 			else:
 				skeleton.set_bone_pose_rotation(bone,original)
 		skeleton.force_update_all_bone_transforms()
+
+## Smooth actual local leg poses before the weighted sole/root checks.
+## A fresh shortest arc from the preceding evaluated pose avoids the
+## antipodal branch change when the procedural/native source crosses 180°.
+## Release follows the fresh native target, not a frozen squat pose.
+func _smooth_writing_squat(delta: float, acquire: bool, flat: bool) -> void:
+	if not flat or not is_finite(delta) or delta<=0.0 or delta>.1:
+		writing_transition_previous.clear()
+		writing_transition_active=false
+		return
+	if not acquire and not writing_transition_active:
+		return
+	var pending := false
+	var budget := WRITE_TRANSITION_RATE*minf(delta,.05)
+	for chain in weighted_chains:
+		for bone in [chain.x,chain.y,chain.z]:
+			var goal := skeleton.get_bone_pose_rotation(bone)
+			var prior: Quaternion=writing_transition_previous.get(bone,goal)
+			if prior.dot(goal)<0.0:
+				goal=-goal
+			var distance := prior.angle_to(goal)
+			var applied := prior.slerp(goal,minf(1.0,budget/distance) if distance>.00001 else 1.0).normalized()
+			if not native_rotations.has(bone):
+				native_rotations[bone]=skeleton.get_bone_pose_rotation(bone)
+			skeleton.set_bone_pose_rotation(bone,applied)
+			writing_transition_previous[bone]=applied
+			pending=pending or applied.angle_to(goal)>.0001
+	writing_transition_active=acquire or pending
+	skeleton.force_update_all_bone_transforms()
 
 ## Stationary writing only: after the common visual root settles the
 ## lower shoe, independently lower the higher one with the validated
@@ -517,6 +563,11 @@ func _apply_authored_feet(proxy: Node3D, delta: float, moving: bool, writing: bo
 	_apply_standing_authored_feet(proxy,delta,moving,writing)
 	if full_speed_enabled:
 		_apply_full_speed_residual_clearance(proxy,delta,writing)
+	if writing_transition_study and not writing_transition_active:
+		# Seed from the actual last displayed idle/gait pose, after terrain.
+		for chain in weighted_chains:
+			for bone in [chain.x,chain.y,chain.z]:
+				writing_transition_previous[bone]=skeleton.get_bone_pose_rotation(bone)
 
 ## The standing solver deliberately excludes crouch/takeoff/landing.
 ## The high-speed slope can also outrun its temporal acquisition budget.
@@ -891,6 +942,8 @@ func reset_authored_motion() -> void:
 	writing_spine_additive=Quaternion.IDENTITY
 	writing_pose_report.clear()
 	writing_leg_additives.clear()
+	writing_transition_previous.clear()
+	writing_transition_active=false
 	writing_squat_weight=0.0
 	writing_squat_solved=0
 	if weighted_contact_enabled:
